@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SPA Shadow DOM (200x Web Components) + CSS-in-JS Fixture</title>
+  <style>
+    body { margin: 0; padding: 24px; font: 14px/1.5 system-ui, sans-serif; background: #ffffff; color: #18181b; }
+    h1 { margin-bottom: 14px; }
+    #feed { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  </style>
+  <style id="emotionSheet"></style>
+</head>
+<body>
+  <h1>SPA: 200 Cloned Shadow DOM Cards + Emotion insertRule()</h1>
+  <div id="emotionBanner" class="emo-banner">Styled dynamically via CSSStyleSheet.insertRule()</div>
+  <div id="feed"></div>
+  <script>
+    class CommentCard extends HTMLElement {
+      constructor() {
+        super();
+        const sr = this.attachShadow({ mode: 'open' });
+        sr.innerHTML = `
+          <style>
+            .card { background: #f8fafc; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; }
+            .author { color: #0969da; font-weight: 700; font-size: 12px; }
+            .body { color: #334155; font-size: 12px; margin-top: 4px; }
+          </style>
+          <div class="card">
+            <div class="author"></div>
+            <div class="body"></div>
+          </div>
+        `;
+        sr.querySelector('.author').textContent = '@' + (this.getAttribute('user') || 'user');
+        sr.querySelector('.body').textContent = this.getAttribute('text') || 'Hello from Shadow DOM!';
+      }
+    }
+    customElements.define('comment-card', CommentCard);
+
+    const feed = document.getElementById('feed');
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < 200; i++) {
+      const el = document.createElement('comment-card');
+      el.setAttribute('user', 'dev_' + i);
+      el.setAttribute('text', 'Shadow component #' + i + ' sharing identical stylesheet.');
+      frag.appendChild(el);
+    }
+    feed.appendChild(frag);
+
+    // Simulate Emotion / styled-components dynamic insertRule after load
+    setTimeout(() => {
+      const sheet = document.getElementById('emotionSheet').sheet;
+      sheet.insertRule('.emo-banner { background-color: #eff6ff; color: #1e3a8a; border: 1px solid #93c5fd; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-weight: 600; }', sheet.cssRules.length);
+      // Also attach a late dynamic shadow root!
+      const late = document.createElement('comment-card');
+      late.id = 'lateCard';
+      late.setAttribute('user', 'late_component');
+      late.setAttribute('text', 'Dynamically mounted after initial load!');
+      feed.prepend(late);
+    }, 80);
+  </script>
+</body>
+</html>

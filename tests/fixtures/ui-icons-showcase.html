@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>DarkLite v1.1.5 — UI Icons &amp; Hamburger Bars Showcase</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font: 14px/1.5 system-ui, -apple-system, sans-serif;
+      background-color: #ffffff;
+      color: #111827;
+      padding: 20px 24px;
+    }
+    h1 { font-size: 19px; margin-bottom: 4px; color: #0f172a; }
+    .sub { color: #64748b; margin-bottom: 14px; font-size: 12.5px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      max-width: 1150px;
+    }
+    .panel {
+      background-color: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 9px;
+      padding: 10px 12px;
+    }
+    .panel h2 { font-size: 12px; color: #475569; margin-bottom: 8px; font-weight: 600; }
+    .cat-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background-color: #eef0f2;
+      color: #111827;
+      border: 1px solid #d1d5db;
+      font-weight: 600;
+      font-size: 13.5px;
+      cursor: pointer;
+    }
+
+    /* 1. CSS 3-bar <span> hamburger (single rule) */
+    .burger-spans { display: inline-flex; flex-direction: column; gap: 4px; width: 18px; }
+    .burger-spans span {
+      display: block;
+      width: 18px;
+      height: 2px;
+      background-color: #181818;
+      border-radius: 1px;
+    }
+
+    /* 2. CSS stacked box-shadow hamburger bar */
+    .burger-shadow-wrap { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 18px; }
+    .burger-shadow {
+      display: block;
+      width: 18px;
+      height: 2px;
+      background-color: #111111;
+      box-shadow: 0 -6px 0 #111111, 0 6px 0 #111111;
+    }
+
+    /* 3. CSS mask-image icon + dark background-color (single rule) */
+    .burger-mask {
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      background-color: #111111;
+      -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect y='2' width='18' height='2'/%3E%3Crect y='8' width='18' height='2'/%3E%3Crect y='14' width='18' height='2'/%3E%3C/svg%3E");
+      mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect y='2' width='18' height='2'/%3E%3Crect y='8' width='18' height='2'/%3E%3Crect y='14' width='18' height='2'/%3E%3C/svg%3E");
+      -webkit-mask-size: contain;
+      mask-size: contain;
+      -webkit-mask-repeat: no-repeat;
+      mask-repeat: no-repeat;
+    }
+
+    /* 4. CSS fill: #111111 on inline SVG */
+    .css-svg-fill { fill: #111111; }
+
+    /* 5. CSS background-image data:image/svg+xml with implicit default-black fill */
+    .bg-svg-default {
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cpath d='M0 2h18v2H0zm0 6h18v2H0zm0 6h18v2H0z'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: contain;
+    }
+
+    /* 10. Multi-rule / Tailwind-split 3-bar <span> (NO inline style, dimensions & bg in SEPARATE rules!) */
+    .tw-stack { display: inline-flex; flex-direction: column; gap: 4px; width: 18px; }
+    .tw-block { display: block; }
+    .tw-w-4 { width: 18px; }
+    .tw-h-05 { height: 2px; }
+    .tw-bg-black { background-color: #000000; }
+
+    /* 11. Multi-rule ::before / ::after hamburger bars (geometry in rule A, black bg in rule B!) */
+    .pseudo-burger {
+      position: relative;
+      display: inline-block;
+      width: 18px;
+      height: 14px;
+    }
+    .pseudo-burger::before,
+    .pseudo-burger::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      width: 18px;
+      height: 2px;
+    }
+    .pseudo-burger::before { top: 2px; }
+    .pseudo-burger::after { bottom: 2px; }
+    .pseudo-dark-ink::before,
+    .pseudo-dark-ink::after {
+      background-color: #000000;
+    }
+
+    /* 12. Multi-rule mask-image + separate .tw-bg-black */
+    .mask-only-burger {
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect y='2' width='18' height='2'/%3E%3Crect y='8' width='18' height='2'/%3E%3Crect y='14' width='18' height='2'/%3E%3C/svg%3E");
+      mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Crect y='2' width='18' height='2'/%3E%3Crect y='8' width='18' height='2'/%3E%3Crect y='14' width='18' height='2'/%3E%3C/svg%3E");
+      -webkit-mask-size: contain;
+      mask-size: contain;
+      -webkit-mask-repeat: no-repeat;
+      mask-repeat: no-repeat;
+    }
+
+    /* 14. External cross-origin CSS background-image: url("CDN_BASE/burger.svg") */
+    .ext-bg-svg {
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      background-image: url("CDN_BASE/burger.svg");
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: contain;
+    }
+
+    /* Light-surface button (stays bright yellow in dark mode via light-dark()) — black bars inside MUST stay black! */
+    .light-surface-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 7px;
+      background-color: light-dark(#fde047, #fde047);
+      color: light-dark(#111111, #111111);
+      border: 1px solid #eab308;
+      font-weight: 700;
+      font-size: 13px;
+    }
+
+    /* Full-width dark bar control (MUST stay dark, NOT be mistaken for a thin icon bar!) */
+    .dark-banner {
+      margin-top: 12px;
+      max-width: 1150px;
+      background-color: #111827;
+      color: #f8fafc;
+      padding: 10px 16px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .preserve-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .avatar-img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; }
+    .photo-mini { width: 108px; height: 36px; border-radius: 6px; object-fit: cover; }
+  </style>
+</head>
+<body>
+  <!-- Hidden SVG sprite sheet -->
+  <svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-burger-dark" viewBox="0 0 18 18">
+      <path id="spritePathDark" fill="#181818" d="M0 2h18v2H0zm0 6h18v2H0zm0 6h18v2H0z"/>
+    </symbol>
+    <symbol id="icon-burger-default" viewBox="0 0 18 18">
+      <rect id="spriteRectDefault" y="2" width="18" height="2"/>
+      <rect y="8" width="18" height="2"/>
+      <rect y="14" width="18" height="2"/>
+    </symbol>
+  </svg>
+
+  <h1>DarkLite v1.1.5 — Complete Catalog Hamburger &amp; UI Icon Visibility (15 Patterns)</h1>
+  <p class="sub">All 15 dark button icon mechanisms (incl. Tailwind-split rules, split ::before/::after, split mask, cross-origin tainted SVG, external bg-SVG &amp; internal SVG &lt;style&gt;) must lift clearly, while colorful/cross-origin-color/light-surface icons stay untouched.</p>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>1. CSS 3-Bar &lt;span&gt;s (#181818)</h2>
+      <button class="cat-btn" id="btnSpans">
+        <span class="burger-spans"><span id="cssBar1"></span><span></span><span></span></span>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>2. CSS Stacked box-shadow Bars</h2>
+      <button class="cat-btn" id="btnShadow">
+        <span class="burger-shadow-wrap"><i id="shadowBar" class="burger-shadow"></i></span>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>3. CSS mask-image + Dark BG</h2>
+      <button class="cat-btn" id="btnMask">
+        <span id="maskIcon" class="burger-mask"></span>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>4. Inline &lt;svg&gt; Dark &lt;rect&gt; Bars</h2>
+      <button class="cat-btn" id="btnSvgRect">
+        <svg width="18" height="18" viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg">
+          <rect id="svgRectBar1" y="2" width="18" height="2" fill="#181818"/>
+          <rect y="8" width="18" height="2" fill="#181818"/>
+          <rect y="14" width="18" height="2" fill="#181818"/>
+        </svg>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>5. Inline &lt;svg&gt; Default-Black (No fill)</h2>
+      <button class="cat-btn" id="btnSvgDefault">
+        <svg id="svgDefaultIcon" width="18" height="18" viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg">
+          <rect id="svgDefaultBar1" y="2" width="18" height="2"/>
+          <rect y="8" width="18" height="2"/>
+          <rect y="14" width="18" height="2"/>
+        </svg>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>6. Inline &lt;svg&gt;&lt;use&gt; Local Sprite</h2>
+      <button class="cat-btn" id="btnSvgUse">
+        <svg id="svgUseDark" width="18" height="18" viewBox="0 0 18 18"><use href="#icon-burger-dark"/></svg>
+        <svg id="svgUseDefault" width="18" height="18" viewBox="0 0 18 18"><use href="#icon-burger-default"/></svg>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>7. Same-Origin Non-Logo &lt;img&gt;</h2>
+      <button class="cat-btn" id="btnImgIcon">
+        <img id="imgMenuSvg" src="/icons/menu.svg" width="18" height="18" alt="menu">
+        <img id="imgMenuPng" src="/icons/burger.png" width="18" height="18" alt="menu">
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>8. CSS fill:#111 &amp; data:SVG</h2>
+      <button class="cat-btn" id="btnCssSvg">
+        <svg width="18" height="18" viewBox="0 0 18 18">
+          <path id="cssFillPath" class="css-svg-fill" d="M0 2h18v2H0zm0 6h18v2H0zm0 6h18v2H0z"/>
+        </svg>
+        <span id="bgSvgDefault" class="bg-svg-default"></span>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>9. Inline Style Bars &amp; Mask</h2>
+      <button class="cat-btn" id="btnInlineBar">
+        <span style="display:inline-flex; flex-direction:column; gap:4px; width:18px;">
+          <span id="inlineBar1" style="display:block; width:18px; height:2px; background-color:#111111;"></span>
+          <span style="display:block; width:18px; height:2px; background-color:#111111;"></span>
+          <span style="display:block; width:18px; height:2px; background-color:#111111;"></span>
+        </span>
+        <span id="inlineMaskIcon" style="display:inline-block; width:18px; height:18px; background-color:#111111; mask-image:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 18 18%22%3E%3Crect y=%222%22 width=%2218%22 height=%222%22/%3E%3Crect y=%228%22 width=%2218%22 height=%222%22/%3E%3Crect y=%2214%22 width=%2218%22 height=%222%22/%3E%3C/svg%3E'); mask-size:contain;"></span>
+        Catalog
+      </button>
+    </div>
+
+    <!-- v1.1.5 NEW PATTERNS (10..15) -->
+    <div class="panel">
+      <h2>10. Tailwind-Split 3-Bar &lt;span&gt;s</h2>
+      <button class="cat-btn" id="btnTwSplit">
+        <span class="tw-stack">
+          <span id="twBar1" class="tw-block tw-w-4 tw-h-05 tw-bg-black"></span>
+          <span class="tw-block tw-w-4 tw-h-05 tw-bg-black"></span>
+          <span class="tw-block tw-w-4 tw-h-05 tw-bg-black"></span>
+        </span>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>11. Multi-Rule ::before/::after Bars</h2>
+      <button class="cat-btn" id="btnPseudoSplit">
+        <span id="pseudoSplit" class="pseudo-burger pseudo-dark-ink"></span>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>12. Multi-Rule mask + .tw-bg-black</h2>
+      <button class="cat-btn" id="btnMaskSplit">
+        <span id="maskSplitIcon" class="mask-only-burger tw-bg-black"></span>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>13. Cross-Origin &lt;img&gt; SVG (No CORS)</h2>
+      <button class="cat-btn" id="btnXoImg">
+        <img id="xoMenuSvg" src="CDN_BASE/menu.svg" width="18" height="18" alt="menu">
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>14. External CSS bg-image .svg</h2>
+      <button class="cat-btn" id="btnExtBgSvg">
+        <span id="extBgSvg" class="ext-bg-svg"></span>
+        Catalog
+      </button>
+    </div>
+
+    <div class="panel">
+      <h2>15. Inline SVG &lt;style&gt; &amp; External &lt;use&gt;</h2>
+      <button class="cat-btn" id="btnInternalStyleSvg">
+        <svg id="svgInternalStyle" width="18" height="18" viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg">
+          <style>.a{fill:#181818;}</style>
+          <path id="svgInternalPath" class="a" d="M0 2h18v2H0zm0 6h18v2H0zm0 6h18v2H0z"/>
+        </svg>
+        <svg id="svgExternalUse" width="18" height="18" viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg">
+          <use href="CDN_BASE/sprites.svg#burger"/>
+        </svg>
+        Catalog
+      </button>
+    </div>
+  </div>
+
+  <!-- Preservation Section -->
+  <div class="dark-banner" id="darkBanner">
+    <div style="display:flex; align-items:center; gap:12px;">
+      <span><strong>Preservation:</strong> Light-surface bars stay dark; colorful/XO-color icons, flag, avatar &amp; photo untouched.</span>
+      <button class="light-surface-btn" id="lightSurfaceBtn">
+        <span class="tw-stack">
+          <span id="lightSurfaceBar1" class="tw-block tw-w-4 tw-h-05 tw-bg-black"></span>
+          <span class="tw-block tw-w-4 tw-h-05 tw-bg-black"></span>
+          <span class="tw-block tw-w-4 tw-h-05 tw-bg-black"></span>
+        </span>
+        Yellow CTA
+      </button>
+    </div>
+    <div class="preserve-row">
+      <img id="xoColorSvg" src="CDN_BASE/color-badge.svg" width="24" height="24" alt="badge">
+      <img id="colorMiniIcon" src="/icons/star-color.png" width="24" height="24" alt="star">
+      <img id="flagIcon" src="/icons/flag-fr.png" width="24" height="16" alt="FR">
+      <img id="avatarImg" class="avatar-img" src="/icons/avatar.png" width="30" height="30" alt="user">
+      <img id="photoMini" class="photo-mini" src="/sample-photo.png" alt="photo">
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>DarkLite v1.2.0 — Text-on-Bright-Image Contrast Showcase</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font: 14px/1.45 system-ui, -apple-system, sans-serif;
+      background-color: #ffffff;
+      color: #0f172a;
+      padding: 20px 24px;
+    }
+    h1 { font-size: 19px; margin-bottom: 4px; color: #0f172a; }
+    .sub { color: #475569; font-size: 12.5px; margin-bottom: 14px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 14px;
+      max-width: 1160px;
+    }
+    .promo-card {
+      position: relative;
+      height: 180px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid #cbd5e1;
+      background-color: #0c2a28; /* dark teal top 20% strip like Optima promo card */
+    }
+    .wave-img-offset {
+      position: absolute;
+      top: 20%;
+      left: 0;
+      width: 100%;
+      height: 80%;
+      object-fit: cover;
+      z-index: 1;
+      display: block;
+    }
+    .wave-svg-offset {
+      position: absolute;
+      top: 20%;
+      left: 0;
+      width: 100%;
+      height: 80%;
+      z-index: 1;
+      display: block;
+    }
+    .promo-content {
+      position: relative;
+      z-index: 2;
+      padding: 46px 20px 16px;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+    .promo-tag {
+      position: absolute;
+      top: 8px;
+      left: 16px;
+      z-index: 2;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #a7f3d0;
+      text-transform: uppercase;
+    }
+    .promo-heading {
+      font-size: 18px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .promo-desc {
+      font-size: 13px;
+      color: #1e293b;
+      font-weight: 500;
+    }
+
+    /* CSS background-image mint wave cards (same-origin & cross-origin) */
+    .bg-wave-so {
+      position: relative;
+      height: 155px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid #cbd5e1;
+      background-image: url("/assets/mint-wave.png");
+      background-size: cover;
+      background-position: center;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+    .bg-wave-xo {
+      position: relative;
+      height: 155px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid #cbd5e1;
+      background-image: url("CDN_BASE/mint-wave.png");
+      background-size: cover;
+      background-position: center;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    /* Preservation row: standalone photo + dark heroes (same-origin & cross-origin) */
+    .preserve-grid {
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      max-width: 1160px;
+    }
+    .preserve-box {
+      position: relative;
+      height: 140px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid #cbd5e1;
+      background-color: #f8fafc;
+    }
+    .full-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .dark-hero-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 1;
+    }
+    .hero-white-overlay {
+      position: relative;
+      z-index: 2;
+      padding: 20px;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 4px;
+    }
+    .hero-white-overlay h3 { color: #ffffff; font-size: 16px; font-weight: 800; }
+    .hero-white-overlay p { color: #e2e8f0; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <h1>DarkLite v1.2.0 — Text-on-Bright-Backdrop Readability (Optima Mint-Wave Repro)</h1>
+  <p class="sub">Bright pastel backdrops behind dark-turned-white text dim smoothly for crisp contrast; standalone photos &amp; dark hero photos with white text stay 100% untouched.</p>
+
+  <div class="grid">
+    <!-- Variant 1: Same-origin mint wave <img> offset 20% below dark strip -->
+    <div class="promo-card" id="cardSameOriginImg">
+      <span class="promo-tag">1. Same-Origin &lt;img&gt; (Offset 20%)</span>
+      <img id="imgSameOriginWave" class="wave-img-offset" src="/assets/mint-wave.png" alt="Optima mint waves">
+      <div class="promo-content">
+        <svg id="optimaLogo1" width="94" height="22" viewBox="0 0 94 22" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="11" cy="11" r="8" fill="none" stroke="#0f172a" stroke-width="2.5"/>
+          <text x="24" y="16" fill="#0f172a" font-family="system-ui,sans-serif" font-size="16" font-weight="800">Optima</text>
+        </svg>
+        <div id="textSameOrigin" class="promo-heading">Build your own custom benchmark</div>
+        <div class="promo-desc">Evaluate models on domain-specific prompts with live telemetry.</div>
+      </div>
+    </div>
+
+    <!-- Variant 2: Cross-origin tainted <img> (NO CORS header -> SecurityError!) -->
+    <div class="promo-card" id="cardXoImg">
+      <span class="promo-tag">2. Cross-Origin &lt;img&gt; (Tainted Canvas)</span>
+      <img id="imgXoWave" class="wave-img-offset" src="CDN_BASE/mint-wave.png" alt="Cross-origin mint waves">
+      <div class="promo-content">
+        <div id="textXoImg" class="promo-heading">Build your own custom benchmark</div>
+        <div class="promo-desc">Cross-origin pastel backdrop rescued via original pre-DarkLite text check.</div>
+      </div>
+    </div>
+
+    <!-- Variant 3a: Same-origin CSS background-image: url(...) -->
+    <div class="bg-wave-so" id="cardBgSo">
+      <div id="tagBgSo" style="font-size:11px;font-weight:700;color:#0f766e;text-transform:uppercase;">3a. Same-Origin CSS background-image</div>
+      <div id="textBgSo" class="promo-heading">Build your own custom benchmark</div>
+      <div class="promo-desc">Dark translucent scrim prepended to background-image without dimming text.</div>
+    </div>
+
+    <!-- Variant 3b: Cross-origin CSS background-image: url(...) -->
+    <div class="bg-wave-xo" id="cardBgXo">
+      <div id="tagBgXo" style="font-size:11px;font-weight:700;color:#0f766e;text-transform:uppercase;">3b. Cross-Origin CSS background-image</div>
+      <div id="textBgXo" class="promo-heading">Build your own custom benchmark</div>
+      <div class="promo-desc">Cross-origin CSS backdrop scrim keeps overlaid white text razor-sharp.</div>
+    </div>
+
+    <!-- Variant 4: Large decorative inline <svg> pastel mint wave illustration -->
+    <div class="promo-card" id="cardSvgWave" style="grid-column: 1 / -1; height: 150px;">
+      <span class="promo-tag">4. Large Decorative Inline &lt;svg&gt; Wave Backdrop</span>
+      <svg id="svgMintWave" class="wave-svg-offset" viewBox="0 0 1100 120" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="mintGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#94d8c6"/>
+            <stop offset="50%" stop-color="#bcebe0"/>
+            <stop offset="100%" stop-color="#d8f5ee"/>
+          </linearGradient>
+        </defs>
+        <rect x="0" y="0" width="1100" height="120" fill="url(#mintGrad)"/>
+        <path d="M0 32 Q 260 4, 550 38 T 1100 22 L 1100 120 L 0 120 Z" fill="#a7e3d4"/>
+        <path d="M0 68 Q 300 42, 620 74 T 1100 58 L 1100 120 L 0 120 Z" fill="#8fd5c3"/>
+        <circle cx="960" cy="40" r="24" fill="#c7f2e7"/>
+      </svg>
+      <div class="promo-content" style="padding-top:34px;">
+        <div id="textSvgWave" class="promo-heading">Build your own custom benchmark (Inline SVG Illustration)</div>
+        <div class="promo-desc">Decorative pastel SVG waves behind overlaid text dim smoothly into rich dark emerald.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Preservation Row: MUST STAY 100% UNTOUCHED! -->
+  <div class="preserve-grid">
+    <!-- Standalone bright photo with NO overlaid text -->
+    <div class="preserve-box" id="boxStandalone">
+      <img id="standalonePhoto" class="full-img" src="/assets/mint-wave.png" alt="Standalone mint graphic">
+    </div>
+
+    <!-- Same-origin dark hero photo with originally-white text -->
+    <div class="preserve-box" id="boxDarkHeroSo">
+      <img id="darkHeroSo" class="dark-hero-img" src="/assets/dark-hero.png" alt="Dark night mountain">
+      <div class="hero-white-overlay">
+        <h3>Preserved: Same-Origin Dark Hero</h3>
+        <p>Originally white text on dark photo stays untouched.</p>
+      </div>
+    </div>
+
+    <!-- Cross-origin dark hero photo with originally-white text -->
+    <div class="preserve-box" id="boxDarkHeroXo">
+      <img id="darkHeroXo" class="dark-hero-img" src="CDN_BASE/dark-hero.png" alt="Cross-origin dark hero">
+      <div class="hero-white-overlay">
+        <h3>Preserved: Cross-Origin Dark Hero</h3>
+        <p>Originally white text on cross-origin dark photo stays untouched.</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

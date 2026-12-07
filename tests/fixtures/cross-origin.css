@@ -1,0 +1,39 @@
+:root {
+  --xo-bg: #ffffff;
+  --xo-card: #f1f5f9;
+  --xo-ink: #0f172a;
+  --xo-border: #cbd5e1;
+  --xo-link: #0369a1;
+}
+
+body {
+  margin: 0;
+  padding: 36px;
+  font: 15px/1.6 system-ui, sans-serif;
+  background-color: var(--xo-bg);
+  color: var(--xo-ink);
+}
+
+.xo-wrap {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px;
+  background-color: #ffffff;
+  border: 1px solid var(--xo-border);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+
+.xo-card {
+  background-color: var(--xo-card);
+  color: var(--xo-ink);
+  border: 1px solid var(--xo-border);
+  padding: 16px;
+  border-radius: 8px;
+  margin: 16px 0;
+}
+
+.xo-link {
+  color: var(--xo-link);
+  font-weight: 600;
+}

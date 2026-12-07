@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "DarkLite — Mode sombre dynamique rapide"
+  },
+  "extDescription": {
+    "message": "Assombrissement dynamique des pages (type Dark Reader) en OKLab perceptuel, ultra-rapide et léger grâce aux feuilles CSSOM delta."
+  },
+  "cmdToggleGlobal": {
+    "message": "Activer / désactiver DarkLite globalement"
+  },
+  "cmdToggleSite": {
+    "message": "Activer / désactiver DarkLite sur le site actuel"
+  }
+}

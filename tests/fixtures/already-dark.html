@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Already Native Dark App</title>
+  <style>
+    body { margin: 0; padding: 40px; font: 15px/1.6 system-ui, sans-serif; background-color: #0d1117; color: #e6edf3; }
+    main { max-width: 720px; margin: 0 auto; background-color: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 28px; }
+    h1 { color: #f0f6fc; margin-bottom: 12px; }
+    a { color: #58a6ff; }
+    .accent { background-color: #238636; color: #ffffff; border: none; padding: 8px 16px; border-radius: 6px; font-weight: 600; }
+    /* Switchable light class to verify live re-detection when user flips site toggle! */
+    html.light body { background-color: #ffffff; color: #1f2328; }
+    html.light main { background-color: #f6f8fa; border-color: #d0d7de; }
+    html.light h1 { color: #1f2328; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Native Dark Application</h1>
+    <p>This app is already styled in dark mode (<code>#0d1117</code> canvas, <code>#161b22</code> card, <code>#e6edf3</code> text). DarkLite must auto-detect it and stay completely paused.</p>
+    <p><a href="#">Exact brand link #58a6ff untouched</a></p>
+    <button class="accent" id="toggleThemeBtn" onclick="document.documentElement.classList.toggle('light'); document.documentElement.setAttribute('data-theme', document.documentElement.classList.contains('light') ? 'light' : 'dark');">Switch site theme</button>
+  </main>
+</body>
+</html>

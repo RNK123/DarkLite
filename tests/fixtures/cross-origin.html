@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cross-Origin Stylesheet Fixture</title>
+  <!-- Replaced dynamically by test HTTP server with second port URL (no CORS header -> triggers SecurityError!) -->
+  <link rel="stylesheet" href="CROSS_ORIGIN_CSS_URL">
+</head>
+<body>
+  <div class="xo-wrap" id="xoWrap">
+    <h1>Cross-Origin CDN Stylesheet</h1>
+    <p>This stylesheet comes from a different origin without <code>Access-Control-Allow-Origin</code>, forcing a real <code>SecurityError</code> on <code>sheet.cssRules</code> so DarkLite fetches and compiles it via the background service worker + streaming parser.</p>
+    <div class="xo-card" id="xoCard">Card styled exclusively by cross-origin CSS variables &amp; rules.</div>
+    <a class="xo-link" id="xoLink" href="#">Cross-origin styled link</a>
+  </div>
+</body>
+</html>

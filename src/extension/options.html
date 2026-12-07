@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DarkLite — Paramètres</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <div class="brand">
+        <img src="icons/icon-48.png" width="36" height="36" alt="">
+        <div>
+          <h1 data-i18n="optTitle">Paramètres DarkLite</h1>
+          <p class="muted" data-i18n="subtitle">Mode sombre dynamique</p>
+        </div>
+      </div>
+      <span id="toast" class="toast" data-i18n="optSaved">Enregistré</span>
+    </header>
+
+    <section class="card">
+      <h2 data-i18n="secGeneral">Général & Couleurs</h2>
+      <div class="grid2">
+        <label class="field">
+          <span data-i18n="language">Langue de l’interface</span>
+          <select id="selLang">
+            <option value="auto" data-i18n="langAuto">Automatique</option>
+            <option value="fr">Français</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <div class="colors-row">
+          <label class="field">
+            <span data-i18n="bgColor">Couleur de fond de base</span>
+            <div class="color-wrap"><input type="color" id="colBg"><code id="hexBg">#181a1b</code></div>
+          </label>
+          <label class="field">
+            <span data-i18n="textColor">Couleur de texte de base</span>
+            <div class="color-wrap"><input type="color" id="colText"><code id="hexText">#e8e6e3</code></div>
+          </label>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="chkSkipCanvas"><span data-i18n="skipCanvas">Ignorer les apps de dessin / canvas</span></label>
+      <label class="check"><input type="checkbox" id="chkSyncSettings"><span data-i18n="syncSettings">Synchroniser les réglages entre appareils (storage.sync)</span></label>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="secSchedule">Planification</h2>
+      <div class="radios">
+        <label class="check"><input type="radio" name="sched" value="manual"><span data-i18n="schedManual">Manuel</span></label>
+        <label class="check"><input type="radio" name="sched" value="system"><span data-i18n="schedSystem">Suivre le thème système</span></label>
+        <label class="check"><input type="radio" name="sched" value="time"><span data-i18n="schedTime">Plage horaire automatique</span></label>
+      </div>
+      <div class="time-row" id="timeRow">
+        <label class="field"><span data-i18n="schedStart">Début</span><input type="time" id="timeStart" value="20:00"></label>
+        <label class="field"><span data-i18n="schedEnd">Fin</span><input type="time" id="timeEnd" value="07:00"></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="secLists">Listes de sites</h2>
+      <div class="radios">
+        <label class="check"><input type="radio" name="listMode" value="exclude"><span data-i18n="listExclude">Liste d’exclusion</span></label>
+        <label class="check"><input type="radio" name="listMode" value="include"><span data-i18n="listInclude">Liste d’inclusion</span></label>
+      </div>
+      <form id="formAddSite" class="add-row">
+        <input type="text" id="inpHost" data-i18n-placeholder="addHostPlaceholder" placeholder="exemple.com">
+        <button type="submit" class="btn primary" data-i18n="add">Ajouter</button>
+      </form>
+      <ul id="siteList" class="tag-list"></ul>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="secOverrides">Réglages par site</h2>
+      <div id="overridesList" class="kv-list"></div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="secCss">CSS personnalisé</h2>
+      <p class="muted small" data-i18n="cssHint">Domaine (ex: wikipedia.org) ou * pour tous les sites.</p>
+      <div class="add-row">
+        <input type="text" id="inpCssHost" value="*" placeholder="*">
+        <button id="btnSaveCss" class="btn primary" data-i18n="cssSave">Enregistrer CSS</button>
+      </div>
+      <textarea id="txtCss" rows="5" spellcheck="false" placeholder="/* ex: .banner { background-color: #111 !important; } */"></textarea>
+      <div id="cssRulesList" class="kv-list"></div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="shortcuts">Raccourcis clavier</h2>
+      <div class="sc-row"><span data-i18n="scGlobal">Activer / désactiver globalement</span><kbd id="kbdGlobal">Alt + Shift + D</kbd></div>
+      <div class="sc-row"><span data-i18n="scSite">Activer / désactiver sur le site actuel</span><kbd id="kbdSite">Alt + Shift + S</kbd></div>
+      <p class="muted small" data-i18n="scHint">Modifiables dans les paramètres de raccourcis d’extensions du navigateur.</p>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="secCache">Cache & Sauvegarde</h2>
+      <div class="row-between">
+        <div>
+          <div data-i18n="cacheInfo">Cache CSS cross-origin en mémoire</div>
+          <div class="muted small" id="cacheStats">—</div>
+        </div>
+        <button id="btnClearCache" class="btn" data-i18n="clearCache">Vider le cache</button>
+      </div>
+      <div class="actions-bar">
+        <button id="btnExport" class="btn" data-i18n="exportBtn">Exporter JSON</button>
+        <button id="btnImport" class="btn" data-i18n="importBtn">Importer JSON</button>
+        <input type="file" id="fileImport" accept="application/json" hidden>
+        <button id="btnResetAll" class="btn danger" data-i18n="resetAll">Tout réinitialiser</button>
+      </div>
+    </section>
+  </div>
+  <script src="options.js"></script>
+</body>
+</html>

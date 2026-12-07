@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bare Unstyled HTML &amp; Math Fixture</title>
+</head>
+<body>
+  <h1>Bare HTML Document (No Author CSS)</h1>
+  <p>Classic plain HTML pages like RFCs, documentation indexes, or academic homepages should look crisp and comfortable automatically via zero-specificity <code>:where(...)</code> defaults.</p>
+  <p>Inline link: <a id="bareLink" href="https://example.org">Visit Example</a> · <code>const x = 42;</code> · <mark>Highlighted note</mark></p>
+  <hr>
+  <p>Wikipedia-style black math formula SVG image:
+    <img id="mathImg" class="mwe-math-fallback-image-inline" width="120" height="28" alt="E = mc^2"
+         src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 28'%3E%3Ctext x='4' y='21' font-family='serif' font-size='20' fill='%23000'%3EE = mc%C2%B2%3C/text%3E%3C/svg%3E">
+  </p>
+  <form>
+    <label>Search: <input id="bareInput" type="text" placeholder="Type query..."></label>
+    <select id="bareSelect"><option>Option A</option><option>Option B</option></select>
+    <button id="bareBtn" type="button">Submit</button>
+  </form>
+  <table border="1" cellpadding="6" style="margin-top:16px">
+    <tr><th>Item</th><th>Value</th></tr>
+    <tr><td>Alpha</td><td>100</td></tr>
+    <tr><td>Beta</td><td>200</td></tr>
+  </table>
+</body>
+</html>

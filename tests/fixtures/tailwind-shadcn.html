@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tailwind v3/v4 + shadcn/ui + CSS Color 4 Fixture</title>
+  <style>
+    @layer reset, tokens, components, utilities;
+
+    @layer tokens {
+      :root {
+        /* Tailwind v3 bare RGB triplets */
+        --tw-surface-rgb: 255 255 255;
+        --tw-card-rgb: 244, 246, 249;
+        --tw-ink-rgb: 15 23 42;
+        /* shadcn/ui bare HSL triplets */
+        --background: 0 0% 100%;
+        --foreground: 222.2 84% 4.9%;
+        --muted: 210 40% 96.1%;
+        --muted-foreground: 215.4 16.3% 46.9%;
+        --border: 214.3 31.8% 91.4%;
+        /* Tailwind v4 OKLCH tokens + alias chain */
+        --ok-base: oklch(0.985 0.002 247.8);
+        --ok-panel: var(--ok-base);
+        --ok-accent: oklch(0.546 0.245 262.881);
+        --ok-triplet: 0.967 0.003 264.542;
+        /* Shorthand pending-substitution var */
+        --sh-bg: #f8fafc;
+        --sh-border: #cbd5e1;
+        /* Unused var (must NOT emit shadow var!) */
+        --unused-token: #ff00ff;
+      }
+    }
+
+    @layer components {
+      body {
+        margin: 0; padding: 32px;
+        font: 15px/1.55 system-ui, sans-serif;
+        background-color: hsl(var(--background));
+        color: hsl(var(--foreground));
+      }
+      .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; max-width: 900px; margin: 0 auto; }
+      .tw-card {
+        background-color: rgb(var(--tw-card-rgb), 0.95);
+        color: rgb(var(--tw-ink-rgb) / 1);
+        border: 1px solid hsl(var(--border));
+        border-radius: 12px; padding: 20px;
+      }
+      .sh-card {
+        background: var(--sh-bg);
+        border: 2px solid var(--sh-border);
+        border-radius: 12px; padding: 20px;
+      }
+      .ok-card {
+        background-color: var(--ok-panel);
+        border: 1px solid color-mix(in oklab, var(--ok-accent) 45%, #d1d5db);
+        border-radius: 12px; padding: 20px;
+      }
+      .ok-card a { color: var(--ok-accent); font-weight: 600; }
+      .ok-triplet-card {
+        background-color: oklch(var(--ok-triplet) / 100%);
+        color: light-dark(#111111, #e2e8f0);
+        border-radius: 12px; padding: 20px;
+        border: 1px solid #d1d5db;
+      }
+      .muted-box {
+        background-color: hsl(var(--muted));
+        color: hsl(var(--muted-foreground));
+        padding: 12px; border-radius: 8px; margin-top: 10px;
+      }
+      .p3-badge {
+        display: inline-block; padding: 4px 10px; border-radius: 99px;
+        background-color: color(display-p3 0.92 0.95 1);
+        color: color(display-p3 0.08 0.25 0.72);
+        font-weight: 600; font-size: 12px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <div class="tw-card" id="twCard">
+      <h2>Tailwind v3 RGB Triplet</h2>
+      <p>Uses <code>rgb(var(--tw-card-rgb), 0.95)</code> and <code>rgb(var(--tw-ink-rgb) / 1)</code>.</p>
+      <div class="muted-box" id="mutedBox">shadcn/ui <code>hsl(var(--muted))</code> surface &amp; foreground.</div>
+    </div>
+    <div class="sh-card" id="shCard">
+      <h2>Shorthand Pending-Substitution</h2>
+      <p>Uses <code>background: var(--sh-bg)</code> and <code>border: 2px solid var(--sh-border)</code>.</p>
+      <span class="p3-badge" id="p3Badge">Display-P3 Color 4</span>
+    </div>
+    <div class="ok-card" id="okCard">
+      <h2>Tailwind v4 OKLCH + Alias Chain</h2>
+      <p>Chained <code>--ok-panel -&gt; --ok-base</code> with <a href="#" id="okLink">OKLCH accent link</a>.</p>
+    </div>
+    <div class="ok-triplet-card" id="okTripletCard">
+      <h2>OKLCH Triplet + light-dark()</h2>
+      <p>Uses <code>oklch(var(--ok-triplet) / 100%)</code> and <code>light-dark(#111, #e2e8f0)</code>.</p>
+    </div>
+  </div>
+</body>
+</html>

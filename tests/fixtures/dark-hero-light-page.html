@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Dark Hero on Light Page (Must NOT false-positive as dark!)</title>
+  <style>
+    body { margin: 0; font: 15px/1.6 system-ui, sans-serif; background: #ffffff; color: #111827; }
+    .hero { background: #0f172a; color: #f8fafc; padding: 64px 32px; text-align: center; }
+    main { max-width: 820px; margin: 32px auto; padding: 24px; background: #ffffff; color: #1f2937; }
+    .card { background: #f8fafc; border: 1px solid #e2e8f0; padding: 18px; border-radius: 10px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <header class="hero" id="hero">
+    <h1>Product Launch</h1>
+    <p>Dark hero header above a white marketing page.</p>
+  </header>
+  <main id="mainContent">
+    <h2>Features</h2>
+    <p>This page has a dark hero header, but the body and main content are bright white (#ffffff), so DarkLite must darken it while keeping the dark hero dark!</p>
+    <div class="card" id="featureCard">Feature card on subtle gray surface (#f8fafc).</div>
+  </main>
+</body>
+</html>

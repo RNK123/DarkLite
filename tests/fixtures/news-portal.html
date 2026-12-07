@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Le Journal Moderne — News Portal Fixture</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font: 15px/1.6 system-ui, -apple-system, sans-serif;
+      background-color: #ffffff;
+      color: #1f2937;
+    }
+    header {
+      background: linear-gradient(180deg, #ffffff 0%, #f3f4f6 100%);
+      border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+      padding: 14px 32px;
+      display: flex; align-items: center; justify-content: space-between;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06), inset 0 1px 0 #ffffff;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; color: #111827; }
+    nav { display: flex; gap: 20px; }
+    nav a { color: #374151; text-decoration: none; font-weight: 600; padding: 6px 10px; border-radius: 6px; }
+    nav a:hover { background-color: rgba(0, 0, 0, 0.06); }
+    nav a.active { color: #0969da; background-color: #eff6ff; }
+    .container { max-width: 1120px; margin: 28px auto; padding: 0 24px; display: grid; grid-template-columns: 2fr 1fr; gap: 24px; }
+    .article-card {
+      background-color: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+    }
+    .article-card h1 { font-size: 28px; color: #0f172a; margin-bottom: 10px; line-height: 1.25; }
+    .meta { color: #6b7280; font-size: 13px; margin-bottom: 16px; }
+    .hero-photo { width: 100%; height: 220px; border-radius: 8px; object-fit: cover; display: block; margin-bottom: 16px; }
+    .article-card p { margin-bottom: 14px; color: #334155; }
+    .article-card a { color: #0000ee; }
+    .callouts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 18px 0; }
+    .callout { padding: 12px 14px; border-radius: 8px; font-size: 13.5px; }
+    .callout.info { background-color: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+    .callout.warn { background-color: #fef08a; color: #854d0e; border: 1px solid #fde047; }
+    .callout.ok { background-color: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+    .callout.err { background-color: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+    .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .btn { padding: 9px 16px; border-radius: 8px; border: 1px solid #d1d5db; font-weight: 600; cursor: pointer; background-color: #f9fafb; color: #111827; }
+    .btn.primary { background-color: #1a73e8; color: #ffffff; border-color: #1a73e8; }
+    .btn.danger { background-color: #dc2626; color: #ffffff; border-color: #dc2626; }
+    .btn.success { background-color: #16a34a; color: #ffffff; border-color: #16a34a; }
+    .btn.yellow { background-color: #facc15; color: #000000; border-color: #eab308; }
+    .box { background-color: #ffffff; padding: 10px; margin-top: 12px; border: 1px dashed #cbd5e1; }
+    .plain { background: none; }
+    aside { display: flex; flex-direction: column; gap: 16px; }
+    .side-panel { background-color: #f3f4f6; border: 1px solid #e5e7eb; border-radius: 12px; padding: 18px; }
+    .side-panel h2 { font-size: 15px; color: #111827; margin-bottom: 10px; }
+    .side-panel input { width: 100%; padding: 8px 10px; background: #fff; color: #111; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 8px; }
+    .side-item { padding: 8px 0; border-bottom: 1px solid rgba(0, 0, 0, 0.09); font-size: 13.5px; }
+    .side-item:last-child { border-bottom: none; }
+    .data-arrow { display: inline-block; width: 14px; height: 14px; vertical-align: middle; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23000000' d='M5 3l6 5-6 5z'/%3E%3C/svg%3E") no-repeat center/contain; }
+    footer { background-color: #111827; color: #e5e7eb; padding: 24px 32px; margin-top: 32px; text-align: center; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <!-- Monochrome black inline SVG logo -->
+      <svg id="brandSvg" width="28" height="28" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">
+        <path id="brandPath" fill="#000000" d="M4 5h20v4H16v14h-4V9H4z"/>
+      </svg>
+      <span>Le Journal Moderne</span>
+      <!-- Small monochrome black SVG data-URI logo image -->
+      <img id="monoLogoImg" width="22" height="22" alt="mark"
+           src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='%23111111'/%3E%3C/svg%3E">
+      <!-- Transparent monochrome black PNG logo (tested by lazy 16x16 idle canvas probe!) -->
+      <img id="pngLogoImg" width="90" height="24" alt="wordmark" src="/dark-logo.png">
+    </div>
+    <nav>
+      <a class="active" href="#">Accueil</a>
+      <a href="#">Technologie <span class="data-arrow"></span></a>
+      <a href="#">Sciences</a>
+      <a href="#">Culture</a>
+    </nav>
+  </header>
+
+  <div class="container">
+    <main class="article-card" id="mainCard">
+      <h1>Optimiser les moteurs de rendu CSS dynamiques en 2026</h1>
+      <div class="meta">Par Alice Martin · 6 décembre 2026 · 4 min de lecture</div>
+      <!-- Rich colorful photographic-style PNG served from fixture server -->
+      <img id="heroPhoto" class="hero-photo" src="/sample-photo.png" alt="Sunset photo">
+      <p>Les feuilles de style constructibles (<code>adoptedStyleSheets</code>) permettent d'appliquer un <a id="classicLink" href="#">mode sombre perceptuel OKLab</a> sans cloner les nœuds <code>&lt;style&gt;</code> ni bloquer le thread principal.</p>
+      <p id="inlinePara" style="background-color: #ffffff; color: #222222; padding: 10px 12px; border-left: 3px solid #1a73e8;">
+        Paragraphe avec style inline explicite (<code>background-color: #ffffff; color: #222222</code>) qui doit être assombri ET restauré à l'identique lors de la désactivation.
+      </p>
+      <div class="callouts">
+        <div class="callout info" id="calloutInfo"><strong>Info :</strong> Teinte bleue subtile préservée.</div>
+        <div class="callout warn" id="calloutWarn"><strong>Attention :</strong> Contraste élevé garanti sur ambre.</div>
+        <div class="callout ok" id="calloutOk"><strong>Succès :</strong> 0 lecture pixel forcée sur les photos.</div>
+        <div class="callout err" id="calloutErr"><strong>Erreur :</strong> Alerte rouge lisible WCAG AA.</div>
+      </div>
+      <div class="btns">
+        <button class="btn primary" id="btnPrimary">Action principale</button>
+        <button class="btn success" id="btnSuccess">Valider</button>
+        <button class="btn danger" id="btnDanger">Supprimer</button>
+        <button class="btn yellow" id="btnYellow">Alerte jaune</button>
+        <button class="btn" id="btnNeutral">Annuler</button>
+      </div>
+      <div class="box plain" id="resetCascadeBox">Test cascade reset : <code>.box { bg: #fff }</code> + <code>.plain { background: none }</code></div>
+    </main>
+
+    <aside>
+      <div class="side-panel" id="sidePanel">
+        <h2>Newsletter quotidienne</h2>
+        <input type="email" placeholder="votre@email.fr">
+        <button class="btn primary" style="width:100%">S'abonner</button>
+      </div>
+      <div class="side-panel">
+        <h2>Articles populaires</h2>
+        <div class="side-item"><a href="#" style="color:#0645ad">Comprendre l'espace OKLab / OKLCH</a></div>
+        <div class="side-item"><a href="#" style="color:#116329">Benchmark Blink vs Gecko CSSOM</a></div>
+        <div class="side-item"><a href="#" style="color:#cf222e">Éviter le flash blanc au chargement</a></div>
+        <div class="side-item"><a href="#" style="color:#8250df">Déduplication Shadow DOM à grande échelle</a></div>
+      </div>
+      <div class="side-panel">
+        <h2>Tableau legacy (bgcolor)</h2>
+        <table width="100%" cellpadding="6" style="border-collapse:collapse">
+          <tr bgcolor="#e2e8f0"><th>Moteur</th><th>Temps</th></tr>
+          <tr bgcolor="#ffffff" id="legacyRow"><td>DarkLite</td><td>~1.5 ms</td></tr>
+        </table>
+      </div>
+    </aside>
+  </div>
+
+  <footer id="darkFooter">
+    © 2026 Le Journal Moderne — Pied de page déjà sombre conservé sombre.
+  </footer>
+</body>
+</html>

@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>DarkLite v1.1.3 — Proactive Readability, SVG &amp; UI Showcase</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font: 14px/1.5 system-ui, -apple-system, sans-serif;
+      background-color: #ffffff;
+      color: #1f2937;
+      padding-top: 64px;
+    }
+    /* Frosted glass header with white translucent backdrop */
+    .glass-header {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 56px;
+      background-color: rgba(255, 255, 255, 0.82);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid #e5e7eb;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      z-index: 20;
+    }
+    .brand-logos { display: flex; align-items: center; gap: 14px; }
+    .brand-title {
+      font-weight: 800;
+      font-size: 16px;
+      color: #0f172a;
+      text-shadow: 0 1px 0 #ffffff;
+    }
+    .halo-heading {
+      font-size: 18px;
+      font-weight: 700;
+      color: #111827;
+      text-shadow: 0 0 6px #ffffff, 0 1px 0 rgba(255, 255, 255, 0.9);
+      margin-bottom: 8px;
+    }
+    .grid {
+      max-width: 1240px;
+      margin: 16px auto;
+      padding: 0 20px 28px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+    .card {
+      background-color: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      padding: 16px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08), inset 0 1px 0 #ffffff;
+    }
+    .elev-card {
+      background-color: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 16px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+    }
+    .muted-666 { color: #666666; }
+    .muted-71717a { color: #71717a; }
+    .muted-767676 { color: #767676; }
+    .links-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 12px; font-weight: 600; }
+    .lnk-classic { color: #0000ee; }
+    .lnk-visited { color: #551a8b; }
+    .lnk-blue700 { color: #1d4ed8; }
+    .lnk-red800 { color: #991b1b; }
+    .lnk-green800 { color: #166534; }
+
+    /* Badges & CTA buttons */
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge-blue { background-color: #dbeafe; color: #1e40af; }
+    .badge-yellow { background-color: #fef9c3; color: #854d0e; }
+    .badge-green { background-color: #dcfce7; color: #166534; }
+    .badge-red { background-color: #fee2e2; color: #991b1b; }
+    .badge-purple { background-color: #f3e8ff; color: #6b21a8; }
+
+    .ctas { display: flex; gap: 8px; margin-top: 10px; }
+    .cta { padding: 7px 14px; border: none; border-radius: 6px; font-weight: 600; color: #ffffff; cursor: pointer; }
+    .cta-blue { background-color: #2563eb; }
+    .cta-green { background-color: #16a34a; }
+    .cta-red { background-color: #dc2626; }
+
+    /* White ring avatar cutout + inset highlight + CSS tooltip triangle + fade-out gradient */
+    .ui-tricks { display: flex; align-items: center; gap: 18px; margin-top: 12px; flex-wrap: wrap; }
+    .avatar-ring {
+      width: 38px; height: 38px; border-radius: 50%;
+      background-color: #2563eb; color: #ffffff;
+      display: flex; align-items: center; justify-content: center; font-weight: 700;
+      box-shadow: 0 0 0 3px #ffffff, 0 2px 6px rgba(0, 0, 0, 0.2);
+    }
+    .inset-box {
+      padding: 6px 10px; border-radius: 6px; background: #f3f4f6; color: #111827;
+      box-shadow: inset 0 1px 0 #ffffff, inset 0 0 0 1px #e5e7eb;
+    }
+    .tooltip-wrap { position: relative; display: inline-block; }
+    .tooltip-box {
+      background: #ffffff; color: #111827; padding: 6px 10px; border-radius: 6px;
+      border: 1px solid #d1d5db; font-size: 12px;
+    }
+    .tooltip-arrow {
+      width: 0; height: 0; margin: 0 auto;
+      border-left: 7px solid transparent;
+      border-right: 7px solid transparent;
+      border-top: 7px solid #ffffff;
+    }
+    .fade-wrap {
+      position: relative; width: 220px; overflow: hidden; white-space: nowrap;
+      padding: 4px 6px; background: #ffffff; border: 1px solid #e5e7eb; border-radius: 6px;
+    }
+    .fade-mask {
+      position: absolute; top: 0; right: 0; bottom: 0; width: 48px;
+      background: linear-gradient(to right, rgba(255, 255, 255, 0), #ffffff);
+      pointer-events: none;
+    }
+
+    /* Forms & Typography & Table */
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+    .form-grid input, .form-grid select, .form-grid textarea {
+      width: 100%; padding: 6px 8px; border-radius: 6px;
+      font: inherit;
+    }
+    .form-grid textarea { grid-column: 1 / -1; height: 48px; }
+    .typo-line { margin: 10px 0; line-height: 1.8; }
+    table.data-tbl { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+    table.data-tbl th, table.data-tbl td { border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; }
+    table.data-tbl th { background-color: #f3f4f6; color: #111827; }
+    table.data-tbl tr:nth-child(even) td { background-color: #f9fafb; }
+
+    /* CSS-styled SVG chart rules */
+    .css-chart-line { stroke: #000000; fill: none; stroke-width: 2; }
+    .css-chart-halo { stroke: #ffffff; stroke-width: 3px; paint-order: stroke; fill: #111827; font-size: 11px; font-weight: 700; }
+
+    .media-row { display: flex; gap: 14px; align-items: center; margin-top: 10px; }
+    .photo-box { width: 220px; height: 90px; object-fit: cover; border-radius: 6px; display: block; }
+  </style>
+</head>
+<body>
+  <header class="glass-header" id="glassHeader">
+    <div class="brand-logos">
+      <span class="brand-title" id="brandTitle">DarkLite v1.1.3 Showcase</span>
+      <!-- Dark navy SVG data-URI logo -->
+      <img id="navyLogoImg" width="24" height="24" alt="navy-logo"
+           src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%230f172a' d='M3 4h18v4H14v12h-4V8H3z'/%3E%3C/svg%3E">
+      <!-- Dark charcoal PNG logo -->
+      <img id="charcoalLogoImg" width="84" height="22" alt="charcoal-logo" src="/dark-logo.png">
+      <!-- Lazy-loaded dark logo whose src is assigned dynamically after load -->
+      <img id="lazyLogoImg" width="84" height="22" alt="lazy-logo" loading="lazy">
+    </div>
+    <span class="muted-71717a">Frosted Glass Header</span>
+  </header>
+
+  <div class="grid">
+    <!-- Card 1: Contrast, Links, Badges, CTAs, UI tricks -->
+    <section class="elev-card" id="elevCard">
+      <h2 class="halo-heading" id="haloHeading">Links, Muted Text &amp; UI Tricks</h2>
+      <p class="muted-666" id="muted666">Muted #666 text on elevated card surface.</p>
+      <p class="muted-71717a" id="muted71717a">Muted #71717a (Tailwind zinc-500) secondary copy.</p>
+      <p class="muted-767676" id="muted767676">Muted #767676 WCAG baseline gray text.</p>
+
+      <div class="links-row">
+        <a id="lnkClassic" class="lnk-classic" href="#c">#0000ee Link</a>
+        <a id="lnkVisited" class="lnk-visited" href="#v">#551a8b Visited</a>
+        <a id="lnkBlue700" class="lnk-blue700" href="#b">#1d4ed8 Blue-700</a>
+        <a id="lnkRed800" class="lnk-red800" href="#r">#991b1b Red-800</a>
+        <a id="lnkGreen800" class="lnk-green800" href="#g">#166534 Green-800</a>
+      </div>
+
+      <div class="badges">
+        <span id="badgeBlue" class="badge badge-blue">Info Blue</span>
+        <span id="badgeYellow" class="badge badge-yellow">Warn Yellow</span>
+        <span id="badgeGreen" class="badge badge-green">Pass Green</span>
+        <span id="badgeRed" class="badge badge-red">Error Red</span>
+        <span id="badgePurple" class="badge badge-purple">Beta Purple</span>
+      </div>
+
+      <div class="ctas">
+        <button id="ctaBlue" class="cta cta-blue">Deploy</button>
+        <button id="ctaGreen" class="cta cta-green">Approve</button>
+        <button id="ctaRed" class="cta cta-red">Delete</button>
+      </div>
+
+      <div class="ui-tricks">
+        <div id="avatarRing" class="avatar-ring">DL</div>
+        <div id="insetBox" class="inset-box">Inset highlight</div>
+        <div class="tooltip-wrap">
+          <div class="tooltip-box">Tooltip</div>
+          <div id="tooltipArrow" class="tooltip-arrow"></div>
+        </div>
+        <div class="fade-wrap">
+          Long truncated text fading cleanly to the right edge
+          <div id="fadeMask" class="fade-mask"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Card 2: Forms, Tables, Typography defaults -->
+    <section class="card" id="formsCard">
+      <h2 style="font-size:16px; color:#111827; margin-bottom:6px;">Forms, Tables &amp; Typography</h2>
+      <div class="form-grid">
+        <input id="inpText" type="text" placeholder="Search documentation...">
+        <input id="inpDisabled" type="text" value="Disabled input" disabled>
+        <select id="selBox">
+          <option id="optOne" value="1">Option Alpha</option>
+          <option id="optTwo" value="2">Option Beta</option>
+        </select>
+        <input id="inpEmail" type="email" value="user@example.com">
+        <textarea id="txtArea" placeholder="Write a comment..."></textarea>
+      </div>
+
+      <div class="typo-line">
+        Highlight <mark id="elMark">important match</mark>, press <kbd id="elKbd">Alt+Shift+D</kbd>, run <code id="elCode">darklite.enable()</code>.
+      </div>
+      <hr id="elHr" style="margin:8px 0;">
+
+      <table class="data-tbl">
+        <thead>
+          <tr><th id="tblTh">Metric</th><th>Value</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          <tr><td id="tblTdOdd">Init Time</td><td>2.1 ms</td><td>Fast</td></tr>
+          <tr><td id="tblTdEven">Contrast</td><td>9.4:1</td><td>AAA</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- Card 3: SVG Charts (White Backdrop + Pareto Line + White Text Halo) -->
+    <section class="card" id="chartCard">
+      <h2 style="font-size:16px; color:#111827; margin-bottom:8px;">SVG Chart (White Backdrop + Pareto + Halo)</h2>
+      <svg id="chartSvg" width="540" height="170" viewBox="0 0 540 170" xmlns="http://www.w3.org/2000/svg">
+        <rect id="chartBackdrop" x="0" y="0" width="100%" height="100%" fill="#ffffff"/>
+        <line x1="40" y1="140" x2="510" y2="140" stroke="#cbd5e1" stroke-width="1"/>
+        <line x1="40" y1="20" x2="40" y2="140" stroke="#cbd5e1" stroke-width="1"/>
+        <path id="paretoPath" d="M 60 120 L 180 85 L 320 55 L 470 30" fill="none" stroke="#000000" stroke-width="2.5"/>
+        <path id="cssChartPath" class="css-chart-line" d="M 60 130 L 180 105 L 320 90 L 470 65"/>
+        <circle id="dataDot1" cx="180" cy="85" r="5" fill="#111111"/>
+        <circle id="dataDot2" cx="320" cy="55" r="5" fill="#111111"/>
+        <text id="chartLabelHalo" x="192" y="82" fill="#111111" stroke="#ffffff" stroke-width="3" paint-order="stroke" font-size="12" font-weight="700">Frontier A</text>
+        <text id="cssChartHaloText" class="css-chart-halo" x="332" y="52">Frontier B</text>
+      </svg>
+    </section>
+
+    <!-- Card 4: Mermaid-Style Flowchart + Untouched Photo & Colorful Illustration -->
+    <section class="card" id="diagramCard">
+      <h2 style="font-size:16px; color:#111827; margin-bottom:8px;">Mermaid Flowchart &amp; Media Preservation</h2>
+      <svg id="mermaidSvg" width="540" height="100" viewBox="0 0 540 100" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arrowHead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path id="markerPath" d="M 0 0 L 10 5 L 0 10 z" fill="#000000"/>
+          </marker>
+        </defs>
+        <rect id="mermaidBg" width="100%" height="100%" fill="#ffffff"/>
+        <rect id="nodeBox1" x="20" y="25" width="130" height="46" rx="6" fill="#ffffff" stroke="#333333" stroke-width="1.5"/>
+        <text id="nodeText1" x="85" y="53" text-anchor="middle" fill="#000000" font-size="13">Parse CSS</text>
+        <path id="flowArrow" d="M 150 48 L 218 48" stroke="#111111" stroke-width="2" fill="none" marker-end="url(#arrowHead)"/>
+        <rect id="nodeBox2" x="220" y="25" width="140" height="46" rx="6" fill="#ffffff" stroke="#333333" stroke-width="1.5"/>
+        <text id="nodeText2" x="290" y="53" text-anchor="middle" fill="#000000" font-size="13">OKLab Map</text>
+        <path d="M 360 48 L 418 48" stroke="#111111" stroke-width="2" fill="none" marker-end="url(#arrowHead)"/>
+        <rect id="nodeBox3" x="420" y="25" width="100" height="46" rx="6" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.5"/>
+        <text id="nodeText3" x="470" y="53" text-anchor="middle" fill="#1e40af" font-size="13">Render</text>
+      </svg>
+
+      <div class="media-row">
+        <img id="showcasePhoto" class="photo-box" src="/sample-photo.png" alt="Colorful sunset photo">
+        <!-- Colorful multi-color SVG illustration (must NOT be inverted/clobbered!) -->
+        <svg id="colorIllust" width="110" height="90" viewBox="0 0 110 90" xmlns="http://www.w3.org/2000/svg">
+          <rect x="4" y="4" width="102" height="82" rx="10" fill="#38bdf8"/>
+          <circle id="illustSun" cx="80" cy="26" r="14" fill="#facc15"/>
+          <path id="illustHill" d="M 4 70 Q 35 38 66 64 T 106 58 L 106 86 L 4 86 Z" fill="#22c55e"/>
+          <circle id="illustFlower" cx="32" cy="68" r="6" fill="#f43f5e"/>
+        </svg>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // Simulate a lazy-loaded dark logo arriving 120ms after load
+    window.addEventListener('load', () => {
+      setTimeout(() => {
+        const lazy = document.getElementById('lazyLogoImg');
+        if (lazy) lazy.src = '/dark-logo.png?lazy=1';
+      }, 120);
+    });
+  </script>
+</body>
+</html>

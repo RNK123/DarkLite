@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "DarkLite — Fast Dynamic Dark Mode"
+  },
+  "extDescription": {
+    "message": "Ultra-fast, lightweight dynamic dark mode (Dark Reader alternative) using perceptual OKLab color science and CSSOM delta stylesheets."
+  },
+  "cmdToggleGlobal": {
+    "message": "Toggle DarkLite globally"
+  },
+  "cmdToggleSite": {
+    "message": "Toggle DarkLite for current site"
+  }
+}

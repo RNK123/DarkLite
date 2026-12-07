@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DarkLite</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="hdr">
+    <div class="brand">
+      <img src="icons/icon-32.png" alt="" class="logo" width="22" height="22">
+      <div class="title">DarkLite <span class="ver" id="extVersion">1.3.3</span></div>
+    </div>
+    <div class="hdr-actions">
+      <button id="btnOptions" class="icon-btn" data-i18n-title="options" title="Options avancées" aria-label="Options">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7">
+          <circle cx="10" cy="10" r="3"/>
+          <path d="M10 2.2v1.6M10 16.2v1.6M2.2 10h1.6M16.2 10h1.6M4.5 4.5l1.1 1.1M14.4 14.4l1.1 1.1M15.5 4.5l-1.1 1.1M5.6 14.4l-1.1 1.1" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <label class="power-switch" aria-label="Toggle DarkLite">
+        <input type="checkbox" id="toggleGlobal">
+        <span class="track"><span class="thumb"></span></span>
+      </label>
+    </div>
+  </header>
+
+  <div id="permBanner" class="perm-banner hidden">
+    <span data-i18n="permBanner">Autorisez l’accès aux sites pour les CSS externes.</span>
+    <button id="btnGrantPerm" class="chip-btn primary" data-i18n="permBtn">Autoriser</button>
+  </div>
+
+  <section class="site-card" id="siteCard">
+    <div class="site-info">
+      <div class="site-host" id="siteHost">—</div>
+      <div class="site-status" id="siteStatus">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">—</span>
+      </div>
+    </div>
+    <div class="site-btns">
+      <button id="btnToggleSite" class="site-btn">—</button>
+    </div>
+  </section>
+
+  <nav class="toolbar" aria-label="Navigation">
+    <div class="pill-group" role="tablist">
+      <button id="tabMain" class="pill-btn active" role="tab" aria-selected="true" data-i18n="tabTheme">Thème</button>
+      <button id="tabAdvanced" class="pill-btn" role="tab" aria-selected="false" data-i18n="tabAdvanced">Avancé</button>
+    </div>
+    <div class="pill-group scope-group" id="scopeRow">
+      <button id="scopeGlobal" class="pill-btn active" data-i18n="scopeGlobalShort">Global</button>
+      <button id="scopeSite" class="pill-btn" data-i18n="scopeSiteShort">Ce site</button>
+    </div>
+  </nav>
+
+  <main id="controlsArea">
+    <div id="panelMain">
+      <section class="block row-between">
+        <span class="label" data-i18n="modeLabel">Moteur</span>
+        <div class="seg">
+          <button id="modeDynamic" class="seg-btn active" data-mode="dynamic" data-i18n="modeDynamic">Dynamique</button>
+          <button id="modeFilter" class="seg-btn" data-mode="filter" data-i18n="modeFilter">Filtre rapide</button>
+        </div>
+      </section>
+
+      <section class="block">
+        <div class="block-hdr">
+          <span class="label" data-i18n="presets">Thèmes</span>
+        </div>
+        <div class="presets-grid" id="presetsGrid"></div>
+      </section>
+
+      <section class="block sliders">
+        <div class="block-hdr">
+          <span class="label" data-i18n="adjustments">Ajustements</span>
+          <button id="btnReset" class="link-btn" data-i18n="reset">Réinit.</button>
+        </div>
+
+        <div class="slider-row">
+          <label for="sBrightness" data-i18n="brightness">Luminosité</label>
+          <input id="sBrightness" type="range" min="60" max="135" value="100">
+          <output id="vBrightness">100%</output>
+        </div>
+        <div class="slider-row">
+          <label for="sContrast" data-i18n="contrast">Contraste</label>
+          <input id="sContrast" type="range" min="75" max="135" value="100">
+          <output id="vContrast">100%</output>
+        </div>
+        <div class="slider-row">
+          <label for="sSepia" data-i18n="sepia">Sépia</label>
+          <input id="sSepia" type="range" min="0" max="60" value="0">
+          <output id="vSepia">0%</output>
+        </div>
+        <div class="slider-row">
+          <label for="sImageDim" data-i18n="imageDim">Images</label>
+          <input id="sImageDim" type="range" min="55" max="100" value="100">
+          <output id="vImageDim">100%</output>
+        </div>
+      </section>
+    </div>
+
+    <div id="panelAdvanced" class="hidden">
+      <section class="block">
+        <div class="color-grid">
+          <label class="color-field">
+            <span data-i18n="bgShort">Fond</span>
+            <div class="color-pill"><input type="color" id="pColBg"><code id="pHexBg">#181a1b</code></div>
+          </label>
+          <label class="color-field">
+            <span data-i18n="textShort">Texte</span>
+            <div class="color-pill"><input type="color" id="pColText"><code id="pHexText">#e8e6e3</code></div>
+          </label>
+        </div>
+      </section>
+
+      <section class="block checks">
+        <label class="check-row">
+          <input type="checkbox" id="chkAutoDetect">
+          <span data-i18n="autoDetect">Ignorer les sites déjà sombres</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="chkSmartIcons">
+          <span data-i18n="smartIcons">Inverser logos & formules sombres</span>
+        </label>
+        <div class="slider-row compact-slider">
+          <label for="sGrayscale" data-i18n="grayscale">Niveaux de gris</label>
+          <input id="sGrayscale" type="range" min="0" max="100" value="0">
+          <output id="vGrayscale">0%</output>
+        </div>
+      </section>
+
+      <section class="block quick-css">
+        <div class="quick-css-hdr">
+          <span class="label" id="quickCssTarget">CSS (*)</span>
+          <button id="btnQuickCssApply" class="chip-btn" data-i18n="quickCssApply">Appliquer</button>
+        </div>
+        <textarea id="txtQuickCss" rows="3" spellcheck="false" placeholder="/* ex: .banner { background: #111 !important; } */"></textarea>
+      </section>
+
+      <section class="perf" id="perfBox">
+        <div class="perf-summary" id="perfSummary">⚡ —</div>
+        <div class="perf-grid" id="perfGrid"></div>
+      </section>
+    </div>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

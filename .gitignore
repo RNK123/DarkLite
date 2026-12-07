@@ -1,0 +1,7 @@
+dist/
+node_modules/
+tests/e2e/screenshots/
+tests/e2e/benchmark-results.json
+tests/fixtures/sample-photo.png
+tests/fixtures/dark-logo.png
+.DS_Store

@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DarkLite v1.2.2 — Inverted Monochrome Selected Pills &amp; Buttons Showcase</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #111827;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  /* Dark header / nav — MUST NOT flip to light! */
+  header.site-header {
+    background: #111827;
+    color: #f9fafb;
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  header.site-header .brand {
+    font-weight: 700;
+    font-size: 16px;
+    color: #ffffff;
+  }
+  nav.top-nav {
+    display: flex;
+    gap: 18px;
+    background: #111827;
+    color: #ffffff;
+  }
+  nav.top-nav a {
+    color: #e5e7eb;
+    text-decoration: none;
+    font-weight: 500;
+  }
+
+  main {
+    max-width: 1120px;
+    margin: 22px auto;
+    padding: 0 24px 28px;
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 20px;
+  }
+
+  .card {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    padding: 18px 20px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 15px;
+    font-weight: 700;
+    color: #111827;
+  }
+  .card p.sub {
+    margin: 0 0 12px;
+    font-size: 12.5px;
+    color: #6b7280;
+  }
+
+  /* 1. Exact 3-pill selector list matching the product-tier screenshot */
+  .tier-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .tier-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 13px 18px;
+    border-radius: 9999px;
+    border: 1px solid #e4e4e7;
+    background: #f4f4f5;
+    color: #111111;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    text-align: left;
+  }
+  .tier-pill .price {
+    font-weight: 700;
+    font-size: 13px;
+  }
+  .tier-pill.active,
+  .tier-pill[aria-selected="true"] {
+    background: #111111;
+    color: #ffffff;
+    border-color: #111111;
+  }
+
+  /* 2. Tailwind-style multi-rule bg-black text-white pill */
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+  .tw-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 18px;
+    border-radius: 9999px;
+    border: 1px solid transparent;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tw-bg-gray { background-color: #f4f4f5; color: #18181b; border-color: #e4e4e7; }
+  .tw-bg-black { background-color: #000000; }
+  .tw-text-white { color: #ffffff; }
+
+  /* 2b. Compact square icon-only inverted button (e.g. Changelog ↗ button) */
+  .icon-btn-dark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 8px;
+    border: 1px solid #18181b;
+    background: #18181b;
+    color: #ffffff;
+    cursor: pointer;
+  }
+  .icon-btn-dark svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* 3. Segmented tabs with aria-selected="true" + nested <span> and monochrome SVG icon */
+  .tabs {
+    display: inline-flex;
+    padding: 4px;
+    border-radius: 10px;
+    background: #f4f4f5;
+    gap: 4px;
+  }
+  .tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: #3f3f46;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn[aria-selected="true"] {
+    background: #18181b;
+    color: #ffffff;
+  }
+  .tab-btn .tab-label {
+    color: inherit;
+  }
+  .tab-btn svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  /* 4. Colored CTA buttons — MUST NOT invert to light gray! */
+  .cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 9px 16px;
+    border-radius: 8px;
+    border: none;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .cta-blue { background: #2563eb; }
+  .cta-green { background: #16a34a; }
+  .cta-red { background: #dc2626; }
+
+  /* 5. Preservation blocks — dark hero banner, dark tooltip, dark code block */
+  .dark-hero {
+    background: #0f172a;
+    color: #ffffff;
+    border-radius: 10px;
+    padding: 18px 20px;
+    margin-bottom: 14px;
+  }
+  .dark-hero h3 {
+    margin: 0 0 6px;
+    font-size: 16px;
+    color: #ffffff;
+  }
+  .dark-hero p {
+    margin: 0;
+    font-size: 12.5px;
+    color: #cbd5e1;
+  }
+
+  .tooltip-wrap {
+    margin-bottom: 14px;
+  }
+  .dark-tooltip {
+    display: inline-block;
+    background: #111111;
+    color: #ffffff;
+    padding: 6px 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  pre.dark-code {
+    margin: 0;
+    background: #111111;
+    color: #f4f4f5;
+    padding: 12px 14px;
+    border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    overflow-x: auto;
+  }
+  pre.dark-code code {
+    color: #ffffff;
+    background: transparent;
+  }
+</style>
+</head>
+<body>
+  <header id="siteHeader" class="site-header">
+    <div class="brand">DarkLite Storefront</div>
+    <nav id="topNav" class="top-nav">
+      <a href="#plans">Plans</a>
+      <a href="#tabs">Tabs</a>
+      <a href="#docs">Docs</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="card" id="plansCard">
+      <h2>1. Plan Selector Pills (Selected Solid-Black Pill Inverts to Soft Light)</h2>
+      <p class="sub">Unselected pills stay dark gray with light text; selected monochrome black pill flips to soft light gray with dark charcoal ink.</p>
+
+      <div class="tier-list" role="listbox" aria-label="Plan duration">
+        <button id="pill1" type="button" class="tier-pill" role="option" aria-selected="false">
+          <span>GOOGLE AI ULTRA 30 DAYS (PRIVATE)</span>
+          <span class="price">$19.99</span>
+        </button>
+        <button id="pill2" type="button" class="tier-pill active" role="option" aria-selected="true">
+          <span>GOOGLE AI ULTRA 30 DAYS (SHARED)</span>
+          <span class="price">$9.99</span>
+        </button>
+        <button id="pill3" type="button" class="tier-pill" role="option" aria-selected="false">
+          <span>GOOGLE AI ULTRA 90 DAYS (PRIVATE)</span>
+          <span class="price">$49.99</span>
+        </button>
+      </div>
+
+      <h2>2. Tailwind Multi-Rule, Icon-Only ↗ &amp; ARIA Tab Selected Controls</h2>
+      <div class="row">
+        <button id="twUnselected" type="button" class="tw-pill tw-bg-gray">Standard</button>
+        <button id="twSelected" type="button" class="tw-pill tw-bg-black tw-text-white">Pro Active</button>
+        <button id="iconBtnArrow" type="button" class="icon-btn-dark" aria-label="Open Changelog" title="Changelog">
+          <svg id="iconBtnArrowSvg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path id="iconBtnArrowPath" d="M7 17L17 7M17 7H8M17 7V16" stroke="#ffffff"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="tabs" role="tablist" aria-label="Billing period">
+        <button id="tabInactive" type="button" class="tab-btn" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"></circle>
+          </svg>
+          <span class="tab-label">Monthly</span>
+        </button>
+        <button id="tabActive" type="button" class="tab-btn" role="tab" aria-selected="true">
+          <svg id="tabActiveIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 13l4 4L19 7"></path>
+          </svg>
+          <span id="tabActiveLabel" class="tab-label">Annual (Save 20%)</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="card" id="preserveCard">
+      <h2>3. Preservation Checks (Must Stay Dark / Colored)</h2>
+      <p class="sub">Dark headers, hero banners, tooltips, code blocks, and colored CTA buttons must NEVER invert to light gray.</p>
+
+      <div id="darkHero" class="dark-hero">
+        <h3>Enterprise Dark Hero Banner</h3>
+        <p>Large dark container with white copy must remain dark in DarkLite.</p>
+      </div>
+
+      <div class="tooltip-wrap">
+        <div id="darkTooltip" role="tooltip" class="dark-tooltip">Tooltip: includes 24/7 priority support</div>
+      </div>
+
+      <div class="row">
+        <button id="ctaBlue" type="button" class="cta cta-blue">Buy Now</button>
+        <button id="ctaGreen" type="button" class="cta cta-green">Confirm Order</button>
+        <button id="ctaRed" type="button" class="cta cta-red">Delete Plan</button>
+      </div>
+
+      <pre id="darkCode" class="dark-code"><code id="darkCodeInner">const plan = { tier: "ultra", active: true };</code></pre>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var pills = Array.prototype.slice.call(document.querySelectorAll('.tier-pill'));
+      pills.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          pills.forEach(function (other) {
+            var isThis = other === btn;
+            other.classList.toggle('active', isThis);
+            other.setAttribute('aria-selected', isThis ? 'true' : 'false');
+          });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

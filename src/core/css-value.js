@@ -1,0 +1,833 @@
+// CSS declaration value rewriter: colors, gradients, box/text shadows, shorthands,
+// var() with demand-driven role tracking, light-dark(), color-mix(), and SVG data URIs.
+
+import { ROLE, NAMED_COLORS, KEYWORD_PASSTHROUGH, shadowVarName, isShadowVar } from './constants.js';
+import {
+  parseColor,
+  findMatchingParen,
+  splitTopLevel,
+  splitWhitespaceTopLevel,
+  parseBareRgbTriplet,
+  parseBareHslTriplet,
+  parseBareOklchTriplet,
+} from './color-parse.js';
+import { formatCssColor, formatTriplet, relativeLuminance } from './color-math.js';
+
+const COLOR_FN_SET = new Set([
+  'rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color', 'color-mix', 'light-dark',
+]);
+
+const GRADIENT_FN_SET = new Set([
+  'linear-gradient', 'radial-gradient', 'conic-gradient',
+  'repeating-linear-gradient', 'repeating-radial-gradient', 'repeating-conic-gradient',
+  '-webkit-linear-gradient', '-webkit-radial-gradient', '-webkit-repeating-linear-gradient', '-webkit-gradient',
+]);
+
+const SHADOW_LEN_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|pt|cm|mm|in|vw|vh|%)?$/i;
+const GRAD_DIR_RE = /^(?:to\s+|in\s+|circle\b|ellipse\b|closest-|farthest-|at\s+|from\s+|[+-]?(?:\d+\.?\d*|\.\d+)(?:deg|rad|grad|turn)\b)/i;
+const FROM_REL_RE = /^\s*from\s+/i;
+const SHADOW_VAR_SKIP_RE = /(?:primary|accent|brand|success|error|warn|danger|info|green|blue|red|purple|yellow|orange|focus|ring)/i;
+const NON_COLOR_UNIT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:px|rem|em|vh|vw|dvh|svh|lvh|ch|ex|vmin|vmax|ms|s|fr|%|deg|rad|turn|pt|cm|mm|in)?$/i;
+const NON_TRIPLET_UNIT_RE = /(?:px|rem|em|vh|vw|ch|ex|vmin|vmax|ms|fr)\b/i;
+
+function isIdentChar(cc) {
+  return (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || (cc >= 48 && cc <= 57) || cc === 45 || cc === 95;
+}
+
+function tripletRoleFor(fn, role) {
+  const base =
+    role === ROLE.TEXT || role === ROLE.RGB_TEXT || role === ROLE.HSL_TEXT || role === ROLE.OKLCH_TEXT ? 'T' :
+    role === ROLE.BORDER || role === ROLE.RGB_BORDER || role === ROLE.HSL_BORDER || role === ROLE.OKLCH_BORDER || role === ROLE.SHADOW ? 'R' :
+    'B';
+  if (fn === 'rgb' || fn === 'rgba') return base === 'T' ? ROLE.RGB_TEXT : base === 'R' ? ROLE.RGB_BORDER : ROLE.RGB_BG;
+  if (fn === 'hsl' || fn === 'hsla') return base === 'T' ? ROLE.HSL_TEXT : base === 'R' ? ROLE.HSL_BORDER : ROLE.HSL_BG;
+  if (fn === 'oklch') return base === 'T' ? ROLE.OKLCH_TEXT : base === 'R' ? ROLE.OKLCH_BORDER : ROLE.OKLCH_BG;
+  return role;
+}
+
+/**
+ * Rewrite an inline data:image/svg+xml URI if it is a small monochrome dark icon/arrow/checkmark.
+ */
+function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
+  if (!smartIcons) return null;
+  const trimmed = urlInner.trim();
+  let quote = '';
+  let raw = trimmed;
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    quote = trimmed[0];
+    raw = trimmed.slice(1, -1);
+  }
+  if (raw.length > 6144 || !raw.toLowerCase().startsWith('data:image/svg+xml')) return null;
+
+  const comma = raw.indexOf(',');
+  if (comma === -1) return null;
+  const meta = raw.slice(0, comma);
+  const payload = raw.slice(comma + 1);
+  const isBase64 = /;base64$/i.test(meta);
+
+  let svgText;
+  try {
+    svgText = isBase64 ? atob(payload) : decodeURIComponent(payload);
+  } catch {
+    return null;
+  }
+  if (!/<svg\b/i.test(svgText)) return null;
+
+  let changed = false;
+  let colorCount = 0;
+  const seen = new Set();
+
+  let hasLightSvgColor = false;
+  const svgColorMatch = svgText.match(/<svg\b[^>]*\bcolor\s*[:=]\s*["']?([^;"'>\s]+)/i);
+  if (svgColorMatch) {
+    const cp = parseColor(svgColorMatch[1].trim().toLowerCase());
+    if (cp && relativeLuminance(cp[0], cp[1], cp[2]) > 0.35) hasLightSvgColor = true;
+  }
+
+  function rewriteSvgColor(attr, val) {
+    const lv = val.trim().toLowerCase();
+    if (!lv || lv === 'none' || lv === 'transparent' || lv.startsWith('url(')) return null;
+    if (lv === 'currentcolor') {
+      if (hasLightSvgColor) return null;
+      seen.add('currentcolor');
+      colorCount = seen.size;
+      changed = true;
+      return transformer.textCss;
+    }
+    const parsed = parseColor(lv);
+    if (!parsed) return null;
+    seen.add(lv);
+    colorCount = seen.size;
+    const isFill = attr.toLowerCase() === 'fill';
+    let svgRole = isFill ? ROLE.TEXT : ROLE.BORDER;
+    if (!isFill && parsed[3] >= 0.45) {
+      const lum = relativeLuminance(parsed[0], parsed[1], parsed[2]);
+      const spread = Math.max(parsed[0], parsed[1], parsed[2]) - Math.min(parsed[0], parsed[1], parsed[2]);
+      if ((lum < 0.20 && spread < 40) || (lum < 0.055 && spread < 92)) {
+        svgRole = ROLE.TEXT;
+      }
+    }
+    const out = transformer.transformCss(lv, svgRole);
+    if (out && out !== lv) {
+      changed = true;
+      return out;
+    }
+    return null;
+  }
+
+  let replaced = svgText.replace(/\b(fill|stroke)\s*=\s*(["'])([^"']+)\2/gi, (m, attr, q, val) => {
+    const out = rewriteSvgColor(attr, val);
+    return out ? `${attr}=${q}${out}${q}` : m;
+  });
+
+  if (/\b(?:fill|stroke)\s*:/i.test(replaced)) {
+    replaced = replaced.replace(/\b(fill|stroke)\s*:\s*([^;}"']+)/gi, (m, attr, val) => {
+      const out = rewriteSvgColor(attr, val);
+      return out ? `${attr}:${out}` : m;
+    });
+  }
+
+  let finalSvg = replaced;
+  if (!changed && colorCount === 0 && /<(?:path|rect|circle|ellipse|polygon|polyline|line|text)\b/i.test(svgText)) {
+    const openSvg = svgText.match(/<svg\b[^>]*>/i);
+    if (openSvg && !/\bfill\s*[:=]/i.test(openSvg[0])) {
+      finalSvg = svgText.replace(/<svg\b/i, `<svg fill="${transformer.textCss}"`);
+      changed = finalSvg !== svgText;
+    }
+  }
+
+  if (!changed || colorCount >= 6) return null;
+  let encoded;
+  try {
+    encoded = isBase64 ? btoa(finalSvg) : encodeURIComponent(finalSvg);
+  } catch {
+    return null;
+  }
+  return `url(${quote}${meta},${encoded}${quote})`;
+}
+
+/**
+ * Rewrite `var(--name[, fallback])` for a given semantic role, recording dependency in onVarUse.
+ */
+function rewriteVarCall(body, role, transformer, onVarUse, opts) {
+  // Fast path: no comma (no fallback) — covers ~85% of CSS var() calls with zero array allocation!
+  const commaIdx = body.indexOf(',');
+  if (commaIdx === -1) {
+    const varName = body.trim();
+    if (varName.charCodeAt(0) !== 45 || varName.charCodeAt(1) !== 45 || isShadowVar(varName)) return null;
+    if (onVarUse) onVarUse(varName, role);
+    return `var(${shadowVarName(varName, role)}, var(${varName}))`;
+  }
+
+  const args = splitTopLevel(body, ',');
+  const varName = args[0].trim();
+  if (!varName.startsWith('--') || isShadowVar(varName)) return null;
+
+  if (onVarUse) onVarUse(varName, role);
+  const shadow = shadowVarName(varName, role);
+
+  if (args.length >= 2) {
+    const fallbackRaw = args.slice(1).join(',').trim();
+    const fallbackRes = rewriteCssValue(fallbackRaw, role, transformer, onVarUse, opts);
+    const fb = fallbackRes.changed ? fallbackRes.value : fallbackRaw;
+    return `var(${shadow}, var(${varName}, ${fb}))`;
+  }
+  return `var(${shadow}, var(${varName}))`;
+}
+
+/**
+ * Rewrite a CSS value string containing colors, gradients, shadows, var(), light-dark(), color-mix().
+ * Returns `{ value, changed, isReset }`.
+ */
+export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = null) {
+  if (!raw) return { value: raw, changed: false, isReset: false };
+  const rawLen = raw.length;
+  const trimmed = (raw.charCodeAt(0) <= 32 || raw.charCodeAt(rawLen - 1) <= 32) ? raw.trim() : raw;
+  const len = trimmed.length;
+  if (len === 0) return { value: raw, changed: false, isReset: false };
+
+  const first = trimmed.charCodeAt(0);
+  const lastChar = trimmed.charCodeAt(len - 1);
+  const shadowColorTransform = opts && opts._shadowColorTransform ? opts._shadowColorTransform : null;
+
+  // Ultra-fast single-color path FIRST (1 Map lookup instead of 2; covers ~80% of all CSS color declarations!)
+  if (role !== ROLE.SHADOW && role !== ROLE.BG_IMG && !shadowColorTransform) {
+    if (first === 35 && trimmed.indexOf(' ') === -1) {
+      const direct = transformer.transformCss(trimmed, role);
+      return direct !== null
+        ? { value: direct, changed: true, isReset: false }
+        : { value: trimmed, changed: false, isReset: false };
+    }
+    // Single-token `var(--name)` without fallback (covers Tailwind/CSS-var heavy themes!)
+    if (
+      len >= 7 &&
+      (first === 118 || first === 86) &&
+      trimmed.charCodeAt(3) === 40 &&
+      lastChar === 41 &&
+      (trimmed.charCodeAt(1) | 32) === 97 &&
+      (trimmed.charCodeAt(2) | 32) === 114 &&
+      trimmed.indexOf(',', 4) === -1 &&
+      trimmed.indexOf('(', 4) === -1
+    ) {
+      const varName = trimmed.slice(4, len - 1).trim();
+      if (varName.charCodeAt(0) === 45 && varName.charCodeAt(1) === 45 && !isShadowVar(varName)) {
+        if (onVarUse) onVarUse(varName, role);
+        return { value: `var(${shadowVarName(varName, role)}, var(${varName}))`, changed: true, isReset: false };
+      }
+      return { value: trimmed, changed: false, isReset: false };
+    }
+    const parenIdx = trimmed.indexOf('(');
+    if (parenIdx === -1 && trimmed.indexOf(' ') === -1) {
+      const lower = trimmed.toLowerCase();
+      if (KEYWORD_PASSTHROUGH.has(lower)) {
+        return { value: trimmed, changed: false, isReset: true };
+      }
+      const direct = transformer.transformCss(trimmed, role);
+      return direct !== null
+        ? { value: direct, changed: true, isReset: false }
+        : { value: trimmed, changed: false, isReset: false };
+    }
+    // Single static color function without nested var() (e.g. `rgb(220,220,225)`, `rgba(0,0,0,0.1)`)
+    if (parenIdx > 0 && lastChar === 41 && trimmed.indexOf('(', parenIdx + 1) === -1) {
+      const fn = trimmed.slice(0, parenIdx).toLowerCase();
+      if (fn !== 'light-dark' && COLOR_FN_SET.has(fn)) {
+        const direct = transformer.transformCss(trimmed, role);
+        if (direct !== null) {
+          return { value: direct, changed: true, isReset: false };
+        }
+      }
+    }
+  } else if (trimmed.indexOf(' ') === -1 && trimmed.indexOf('(') === -1) {
+    if (KEYWORD_PASSTHROUGH.has(trimmed.toLowerCase())) {
+      return { value: trimmed, changed: false, isReset: true };
+    }
+  }
+
+  // Memoized cache for composite values (gradients, shadows, shorthands without var())
+  const isTextShadow = !!(opts && opts._isTextShadow);
+  const thinBarShadow = !!(opts && opts._thinBarShadow);
+  const hasSolidBorder = !!(opts && opts._hasSolidBorder);
+  const hasVar = trimmed.indexOf('var(') !== -1 || trimmed.indexOf('VAR(') !== -1;
+  const canMemo = !shadowColorTransform && len <= 220 && !hasVar && transformer.valCache;
+  let memoKey = '';
+  if (canMemo) {
+    memoKey = (isTextShadow ? 'ts' : thinBarShadow ? 'bsb' : (role === ROLE.SHADOW && hasSolidBorder ? 'sb' : role)) + '\0' + trimmed;
+    const hit = transformer.valCache.get(memoKey);
+    if (hit !== undefined) return hit;
+  }
+
+  // Smart box-shadow layer analyzer
+  if (role === ROLE.SHADOW && !isTextShadow && !shadowColorTransform) {
+    const bsRes = rewriteBoxShadowInternal(trimmed, transformer, onVarUse, opts, thinBarShadow);
+    if (canMemo) memoStore(transformer.valCache, memoKey, bsRes);
+    return bsRes;
+  }
+
+  // Single token `var(...)` with fallback fast path
+  if (
+    len >= 7 &&
+    (first === 118 || first === 86) &&
+    trimmed.charCodeAt(3) === 40 &&
+    lastChar === 41 &&
+    (trimmed.charCodeAt(1) | 32) === 97 &&
+    (trimmed.charCodeAt(2) | 32) === 114 &&
+    findMatchingParen(trimmed, 3) === len - 1
+  ) {
+    const rw = rewriteVarCall(trimmed.slice(4, -1), role, transformer, onVarUse, opts);
+    return rw ? { value: rw, changed: true, isReset: false } : { value: trimmed, changed: false, isReset: false };
+  }
+
+  // General single-pass scanner over tokens (handles shorthands, gradients, shadows, multiple layers, var())
+  let out = '';
+  let last = 0;
+  let changed = false;
+  let hasResetToken = false;
+  const smartIcons = opts ? opts.smartIcons !== false : true;
+  const tokenRole = role;
+  const varRole = role === ROLE.BG_IMG ? ROLE.BG : role;
+
+  let i = 0;
+  while (i < len) {
+    const c = trimmed.charCodeAt(i);
+
+    // Skip quoted strings
+    if (c === 34 || c === 39) {
+      const q = c;
+      i++;
+      while (i < len) {
+        if (trimmed.charCodeAt(i) === 92) i += 2;
+        else if (trimmed.charCodeAt(i) === q) { i++; break; }
+        else i++;
+      }
+      continue;
+    }
+
+    // Hex color: #rgb / #rgba / #rrggbb / #rrggbbaa
+    if (c === 35) {
+      let j = i + 1;
+      while (j < len && isIdentChar(trimmed.charCodeAt(j))) j++;
+      const tok = trimmed.slice(i, j);
+      const t = shadowColorTransform ? shadowColorTransform(tok, transformer) : transformer.transformCss(tok, tokenRole);
+      if (t !== null) {
+        out += trimmed.slice(last, i) + t;
+        last = j;
+        changed = true;
+      }
+      i = j;
+      continue;
+    }
+
+    // Identifiers and function calls
+    if ((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 45 || c === 95) {
+      const prev = i > 0 ? trimmed.charCodeAt(i - 1) : 32;
+      if (prev >= 48 && prev <= 57) {
+        i++;
+        continue;
+      }
+      let j = i + 1;
+      while (j < len && isIdentChar(trimmed.charCodeAt(j))) j++;
+      const ident = trimmed.slice(i, j);
+      const lident = ident.toLowerCase();
+
+      if (j < len && trimmed.charCodeAt(j) === 40) {
+        const close = findMatchingParen(trimmed, j);
+        if (close === -1) { i = j + 1; continue; }
+        const body = trimmed.slice(j + 1, close);
+
+        if (lident === 'var') {
+          const rw = rewriteVarCall(body, varRole, transformer, onVarUse, opts);
+          if (rw) {
+            out += trimmed.slice(last, i) + rw;
+            last = close + 1;
+            changed = true;
+          }
+          i = close + 1;
+          continue;
+        }
+
+        if (lident === 'url') {
+          const rwSvg = rewriteSvgDataUri(body, transformer, smartIcons);
+          if (rwSvg) {
+            out += trimmed.slice(last, i) + rwSvg;
+            last = close + 1;
+            changed = true;
+          }
+          i = close + 1;
+          continue;
+        }
+
+        if (lident === 'light-dark') {
+          const parts = splitTopLevel(body, ',');
+          if (parts.length === 2) {
+            out += trimmed.slice(last, i) + parts[1].trim();
+            last = close + 1;
+            changed = true;
+          }
+          i = close + 1;
+          continue;
+        }
+
+        if (lident === 'color-mix') {
+          const whole = trimmed.slice(i, close + 1);
+          const direct = shadowColorTransform ? shadowColorTransform(whole, transformer) : transformer.transformCss(whole, tokenRole);
+          if (direct !== null) {
+            out += trimmed.slice(last, i) + direct;
+            last = close + 1;
+            changed = true;
+          } else {
+            const parts = splitTopLevel(body, ',');
+            if (parts.length === 3) {
+              const r1 = rewriteCssValue(parts[1], tokenRole, transformer, onVarUse, opts);
+              const r2 = rewriteCssValue(parts[2], tokenRole, transformer, onVarUse, opts);
+              if (r1.changed || r2.changed) {
+                out += trimmed.slice(last, i) + `color-mix(${parts[0]}, ${r1.value}, ${r2.value})`;
+                last = close + 1;
+                changed = true;
+              }
+            }
+          }
+          i = close + 1;
+          continue;
+        }
+
+        if (COLOR_FN_SET.has(lident)) {
+          const bodyHasVar = body.indexOf('var(') !== -1;
+          if (bodyHasVar) {
+            const trRole = tripletRoleFor(lident, tokenRole);
+            const inner = rewriteTripletVarInsideFn(body, trRole, transformer, onVarUse);
+            if (inner !== null) {
+              out += trimmed.slice(last, i) + `${ident}(${inner})`;
+              last = close + 1;
+              changed = true;
+              i = close + 1;
+              continue;
+            }
+          }
+          if (FROM_REL_RE.test(body)) {
+            const rwRel = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
+            if (rwRel.changed) {
+              out += trimmed.slice(last, i) + `${ident}(${rwRel.value})`;
+              last = close + 1;
+              changed = true;
+            }
+            i = close + 1;
+            continue;
+          }
+          const whole = trimmed.slice(i, close + 1);
+          const direct = bodyHasVar
+            ? null
+            : (shadowColorTransform ? shadowColorTransform(whole, transformer) : transformer.transformCss(whole, tokenRole));
+          if (direct !== null) {
+            out += trimmed.slice(last, i) + direct;
+            last = close + 1;
+            changed = true;
+            i = close + 1;
+            continue;
+          }
+          const dyn = rewriteStaticChannelsDynamicAlpha(lident, body, tokenRole, transformer, shadowColorTransform);
+          if (dyn !== null) {
+            out += trimmed.slice(last, i) + dyn;
+            last = close + 1;
+            changed = true;
+          }
+          i = close + 1;
+          continue;
+        }
+
+        if (GRADIENT_FN_SET.has(lident)) {
+          const gradRole = role === ROLE.TEXT ? ROLE.TEXT : ROLE.BG_IMG;
+          const rwGrad = rewriteGradientBody(body, gradRole, transformer, onVarUse, opts);
+          if (rwGrad.changed) {
+            out += trimmed.slice(last, i) + `${ident}(${rwGrad.value})`;
+            last = close + 1;
+            changed = true;
+          }
+          i = close + 1;
+          continue;
+        }
+
+        if (role === ROLE.BG_IMG && (lident === 'from' || lident === 'to' || lident === 'color-stop')) {
+          const rwStop = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
+          if (rwStop.changed) {
+            out += trimmed.slice(last, i) + `${ident}(${rwStop.value})`;
+            last = close + 1;
+            changed = true;
+          }
+          i = close + 1;
+          continue;
+        }
+
+        i = close + 1;
+        continue;
+      }
+
+      if (lident === 'none' || lident === 'transparent') {
+        hasResetToken = true;
+      } else if (NAMED_COLORS.has(lident)) {
+        const next = j < len ? trimmed.charCodeAt(j) : 32;
+        if (next !== 45 && next !== 95 && next !== 40) {
+          const direct = shadowColorTransform ? shadowColorTransform(lident, transformer) : transformer.transformCss(lident, tokenRole);
+          if (direct !== null) {
+            out += trimmed.slice(last, i) + direct;
+            last = j;
+            changed = true;
+          }
+        }
+      }
+      i = j;
+      continue;
+    }
+
+    i++;
+  }
+
+  const finalRes = changed
+    ? { value: out + trimmed.slice(last), changed: true, isReset: false }
+    : { value: trimmed, changed: false, isReset: hasResetToken && (role === ROLE.BG || role === ROLE.BG_IMG || role === ROLE.SHADOW) };
+  if (canMemo) {
+    memoStore(transformer.valCache, memoKey, finalRes);
+  }
+  return finalRes;
+}
+
+function memoStore(cache, key, val) {
+  if (cache.size >= 2048) {
+    let drop = 512;
+    for (const k of cache.keys()) {
+      cache.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  cache.set(key, val);
+}
+
+function parseShadowLengthPx(tok) {
+  const m = SHADOW_LEN_RE.exec(tok);
+  if (!m) return NaN;
+  const v = parseFloat(m[1]);
+  if (v === 0) return 0;
+  const u = m[2] ? m[2].toLowerCase() : '';
+  if (!u || u === 'px') return v;
+  if (u === 'rem' || u === 'em') return v * 16;
+  if (u === 'pt') return v * 1.333;
+  return v;
+}
+
+function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null) {
+  const toks = splitWhitespaceTopLevel(layer);
+  let isInset = false;
+  const lens = [];
+  for (let i = 0; i < toks.length; i++) {
+    const tk = toks[i];
+    const ltk = tk.toLowerCase();
+    if (ltk === 'inset') {
+      isInset = true;
+      continue;
+    }
+    const px = parseShadowLengthPx(tk);
+    if (!Number.isNaN(px)) {
+      lens.push(px);
+    } else if (ltk.startsWith('calc(')) {
+      lens.push(NaN);
+    }
+  }
+  const hasGeo = lens.length >= 2;
+  const x = hasGeo ? lens[0] : 0;
+  const y = hasGeo ? lens[1] : 0;
+  const blur = lens.length >= 3 ? lens[2] : 0;
+  const spread = lens.length >= 4 ? lens[3] : 0;
+  const isOuterRing = hasGeo && !isInset && blur === 0 && spread > 0;
+  const isInsetRing = hasGeo && isInset && x === 0 && y === 0 && blur === 0 && spread > 0;
+  const isInsetHighlight = hasGeo && isInset && !isInsetRing;
+  const isBarClone = thinBarShadow && hasGeo && !isInset && blur === 0 && (x !== 0 || y !== 0);
+  const isElevatedDropGeo = hasGeo && !isInset && (blur >= 3 || (blur >= 2 && (Math.abs(y) >= 1 || spread > 0)));
+
+  if (state && (isOuterRing || isInsetRing)) {
+    state.hasRing = true;
+  }
+  if (state && isElevatedDropGeo && layer.indexOf('var(') !== -1 && !SHADOW_VAR_SKIP_RE.test(layer)) {
+    state.hasElevatedDrop = true;
+  }
+
+  return function transformBoxShadowColor(rawColor, transformer, channelsOnly = false) {
+    const parsed = parseColor(rawColor);
+    if (!parsed) return null;
+    const [r, g, b, a] = parsed;
+    if (!channelsOnly && a <= 0.002) return 'transparent';
+    const spreadCh = Math.max(r, g, b) - Math.min(r, g, b);
+    const lum = relativeLuminance(r, g, b);
+
+    if (state && isElevatedDropGeo && lum < 0.55 && spreadCh <= 68 && (channelsOnly || a >= 0.015)) {
+      state.hasElevatedDrop = true;
+    }
+
+    let outRgba;
+    if (isBarClone && a >= 0.55 && ((lum < 0.18 && spreadCh <= 40) || (lum < 0.055 && spreadCh <= 92))) {
+      outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : a, ROLE.TEXT);
+    } else if (isOuterRing && lum >= 0.88 && spreadCh <= 24) {
+      outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : a, ROLE.BG);
+    } else if ((isOuterRing || isInsetRing) && lum >= 0.45 && spreadCh <= 36) {
+      const ringRole = isInsetRing && lum >= 0.92 && spreadCh <= 20 && spread >= 2 ? ROLE.BG : ROLE.BORDER;
+      outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : a, ringRole);
+    } else if (isInsetHighlight && lum >= 0.45 && spreadCh <= 36) {
+      outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : Math.min(a * 0.45, 0.42), ROLE.BORDER);
+    } else if (!isInset && !isOuterRing && lum >= 0.60 && spreadCh <= 32) {
+      outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : Math.min(a, 0.75), ROLE.BG);
+    } else {
+      outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : a, ROLE.SHADOW);
+    }
+
+    return channelsOnly
+      ? [outRgba[0], outRgba[1], outRgba[2]]
+      : formatCssColor(outRgba[0], outRgba[1], outRgba[2], outRgba[3]);
+  };
+}
+
+function rewriteBoxShadowInternal(trimmed, transformer, onVarUse, opts, thinBarShadow = false) {
+  const layers = splitTopLevel(trimmed, ',');
+  let changed = false;
+  let hasReset = false;
+  const state = { hasElevatedDrop: false, hasRing: false };
+  const out = new Array(layers.length);
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    const xform = makeBoxShadowColorTransform(layer, thinBarShadow, state);
+    const layerOpts = opts ? { ...opts, _shadowColorTransform: xform } : { _shadowColorTransform: xform };
+    const r = rewriteCssValue(layer, ROLE.SHADOW, transformer, onVarUse, layerOpts);
+    if (r.changed) changed = true;
+    if (r.isReset) hasReset = true;
+    out[i] = r.value;
+  }
+  if (!thinBarShadow && !(opts && opts._hasSolidBorder) && state.hasElevatedDrop && !state.hasRing && transformer.elevatedRimCss) {
+    out.unshift(`0 0 0 1px ${transformer.elevatedRimCss}`);
+    changed = true;
+  }
+  return {
+    value: changed ? out.join(', ') : trimmed,
+    changed,
+    isReset: !changed && hasReset,
+  };
+}
+
+function transformTextShadowColor(rawColor, transformer, channelsOnly = false) {
+  const parsed = parseColor(rawColor);
+  if (!parsed) return null;
+  const [r, g, b, a] = parsed;
+  if (!channelsOnly && a <= 0.002) return 'transparent';
+  const spreadCh = Math.max(r, g, b) - Math.min(r, g, b);
+  const lum = relativeLuminance(r, g, b);
+  if (lum >= 0.35 && spreadCh <= 38) {
+    const bg = transformer.bgRgb;
+    const dr = bg[0] * 0.72, dg = bg[1] * 0.72, db = bg[2] * 0.72;
+    return channelsOnly ? [dr, dg, db] : formatCssColor(dr, dg, db, a);
+  }
+  const outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : a, ROLE.SHADOW);
+  return channelsOnly
+    ? [outRgba[0], outRgba[1], outRgba[2]]
+    : formatCssColor(outRgba[0], outRgba[1], outRgba[2], outRgba[3]);
+}
+
+export function rewriteTextShadow(raw, transformer, onVarUse = null, opts = null) {
+  if (!raw) return { value: raw, changed: false, isReset: false };
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: raw, changed: false, isReset: false };
+  if (KEYWORD_PASSTHROUGH.has(trimmed.toLowerCase())) {
+    return { value: trimmed, changed: false, isReset: true };
+  }
+  const canMemo = trimmed.length <= 220 && trimmed.indexOf('var(') === -1 && transformer.valCache;
+  const memoKey = canMemo ? 'ts\0' + trimmed : '';
+  if (canMemo) {
+    const hit = transformer.valCache.get(memoKey);
+    if (hit !== undefined) return hit;
+  }
+  const tsOpts = opts
+    ? { ...opts, _isTextShadow: true, _shadowColorTransform: transformTextShadowColor }
+    : { _isTextShadow: true, _shadowColorTransform: transformTextShadowColor };
+  const res = rewriteCssValue(trimmed, ROLE.SHADOW, transformer, onVarUse, tsOpts);
+  if (canMemo) memoStore(transformer.valCache, memoKey, res);
+  return res;
+}
+
+function rewriteGradientBody(body, role, transformer, onVarUse, opts) {
+  const args = splitTopLevel(body, ',');
+  let changed = false;
+  const out = new Array(args.length);
+  for (let idx = 0; idx < args.length; idx++) {
+    const arg = args[idx];
+    if (idx === 0 && GRAD_DIR_RE.test(arg)) {
+      out[idx] = arg;
+      continue;
+    }
+    const r = rewriteCssValue(arg, role, transformer, onVarUse, opts);
+    if (r.changed) changed = true;
+    out[idx] = r.value;
+  }
+  return { value: out.join(', '), changed };
+}
+
+function rewriteTripletVarInsideFn(body, tripletRole, transformer, onVarUse) {
+  const trimmed = body.trim();
+  if (!trimmed.toLowerCase().startsWith('var(')) return null;
+  const close = findMatchingParen(trimmed, 3);
+  if (close === -1) return null;
+  const rest = trimmed.slice(close + 1).trim();
+  if (rest && !rest.startsWith('/') && !rest.startsWith(',')) return null;
+
+  const inner = trimmed.slice(4, close);
+  const parts = splitTopLevel(inner, ',');
+  const varName = parts[0].trim();
+  if (!varName.startsWith('--') || isShadowVar(varName)) return null;
+
+  if (onVarUse) onVarUse(varName, tripletRole);
+  const shadow = shadowVarName(varName, tripletRole);
+  let fallback = `var(${varName})`;
+  if (parts.length >= 2) {
+    const rawFb = parts.slice(1).join(',').trim();
+    const tFb = transformer ? transformCustomPropValue(rawFb, tripletRole, transformer, onVarUse) : null;
+    fallback = `var(${varName}, ${tFb || rawFb})`;
+  }
+  return `var(${shadow}, ${fallback})${rest ? (rest.startsWith(',') ? rest : ' ' + rest) : ''}`;
+}
+
+function rewriteStaticChannelsDynamicAlpha(fn, body, role, transformer, shadowColorTransform = null) {
+  const slashParts = splitTopLevel(body, '/');
+  if (slashParts.length === 2) {
+    const channels = slashParts[0].trim();
+    const alphaExpr = slashParts[1].trim();
+    if (!channels || !alphaExpr || channels.indexOf('var(') !== -1) return null;
+    const baseStr = `${fn}(${channels})`;
+    let rgb;
+    if (shadowColorTransform) {
+      rgb = shadowColorTransform(baseStr, transformer, true);
+      if (!rgb) return null;
+    } else {
+      const parsed = parseColor(baseStr);
+      if (!parsed) return null;
+      rgb = transformer.transformRgba(parsed[0], parsed[1], parsed[2], 1, role);
+    }
+    return `rgb(${Math.round(rgb[0])} ${Math.round(rgb[1])} ${Math.round(rgb[2])} / ${alphaExpr})`;
+  }
+  if (fn === 'rgb' || fn === 'rgba' || fn === 'hsl' || fn === 'hsla') {
+    const commaParts = splitTopLevel(body, ',');
+    if (commaParts.length === 4) {
+      const ch = `${commaParts[0].trim()}, ${commaParts[1].trim()}, ${commaParts[2].trim()}`;
+      const alphaExpr = commaParts[3].trim();
+      if (!alphaExpr || ch.indexOf('var(') !== -1) return null;
+      const baseFn = fn.startsWith('hsl') ? 'hsl' : 'rgb';
+      const baseStr = `${baseFn}(${ch})`;
+      let rgb;
+      if (shadowColorTransform) {
+        rgb = shadowColorTransform(baseStr, transformer, true);
+        if (!rgb) return null;
+      } else {
+        const parsed = parseColor(baseStr);
+        if (!parsed) return null;
+        rgb = transformer.transformRgba(parsed[0], parsed[1], parsed[2], 1, role);
+      }
+      return `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${alphaExpr})`;
+    }
+  }
+  return null;
+}
+
+export function rewriteScrollbarColor(raw, transformer, onVarUse, opts) {
+  const toks = splitWhitespaceTopLevel(raw.trim());
+  if (toks.length !== 2) return { value: raw, changed: false, isReset: false };
+  const t1 = rewriteCssValue(toks[0], ROLE.BORDER, transformer, onVarUse, opts);
+  const t2 = rewriteCssValue(toks[1], ROLE.BG, transformer, onVarUse, opts);
+  if (!t1.changed && !t2.changed) return { value: raw, changed: false, isReset: false };
+  return { value: `${t1.value} ${t2.value}`, changed: true, isReset: false };
+}
+
+export function transformCustomPropValue(raw, role, transformer, onVarUse = null, opts = null) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER) {
+    const parsed = parseBareRgbTriplet(trimmed);
+    if (parsed) {
+      const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
+      const sep = parsed.comma ? ', ' : ' ';
+      return `${Math.round(r)}${sep}${Math.round(g)}${sep}${Math.round(b)}`;
+    }
+    if (trimmed.toLowerCase().startsWith('var(')) {
+      const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
+      return rw.changed ? rw.value : null;
+    }
+    return null;
+  }
+
+  if (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER) {
+    const parsed = parseBareHslTriplet(trimmed);
+    if (parsed) {
+      const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
+      const out = formatTriplet(r, g, b, role);
+      return parsed.comma ? out.replace(/ /g, ', ') : out;
+    }
+    if (trimmed.toLowerCase().startsWith('var(')) {
+      const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
+      return rw.changed ? rw.value : null;
+    }
+    return null;
+  }
+
+  if (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER) {
+    const parsed = parseBareOklchTriplet(trimmed);
+    if (parsed) {
+      const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
+      return formatTriplet(r, g, b, role);
+    }
+    if (trimmed.toLowerCase().startsWith('var(')) {
+      const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
+      return rw.changed ? rw.value : null;
+    }
+    return null;
+  }
+
+  const res = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
+  return res.changed ? res.value : null;
+}
+
+/**
+ * Fast heuristic check whether a custom property declaration could possibly contain a color,
+ * triplet, gradient, or var() reference (skips ~85% of spacing/font/z-index tokens immediately).
+ */
+export function mightBeColorVarValue(val) {
+  const s = val.trim();
+  const len = s.length;
+  if (len < 3) return false;
+  const c0 = s.charCodeAt(0);
+  if (c0 === 35) return true; // #hex
+  // Ultra-fast rejection of single-token numeric/dimension tokens (e.g. `12px`, `1.5rem`, `400`, `100%`)
+  if (((c0 >= 48 && c0 <= 57) || c0 === 45 || c0 === 43 || c0 === 46) && s.indexOf(' ') === -1 && s.indexOf(',') === -1 && s.indexOf('(') === -1) {
+    if (NON_COLOR_UNIT_RE.test(s)) return false;
+  }
+  const sl = s.toLowerCase();
+  if (
+    sl.includes('var(') || sl.includes('rgb') || sl.includes('hsl') || sl.includes('okl') ||
+    sl.includes('lab(') || sl.includes('lch(') || sl.includes('hwb(') || sl.includes('color(') ||
+    sl.includes('color-mix(') || sl.includes('light-dark(') || sl.includes('gradient(') || sl.includes('data:image/svg')
+  ) {
+    return true;
+  }
+  if (sl === 'transparent' || sl === 'currentcolor' || sl === 'none' || sl === 'inherit' || sl === 'initial' || sl === 'unset') {
+    return true;
+  }
+  if (((c0 >= 48 && c0 <= 57) || c0 === 46) && !NON_TRIPLET_UNIT_RE.test(s)) {
+    if ((s.indexOf(' ') !== -1 || s.indexOf(',') !== -1) &&
+        (parseBareRgbTriplet(s) || parseBareHslTriplet(s) || parseBareOklchTriplet(s))) {
+      return true;
+    }
+  }
+  if (s.indexOf('#') !== -1) return true;
+  if (len <= 24 && s.indexOf(' ') === -1 && NAMED_COLORS.has(sl)) return true;
+  if (s.indexOf(' ') !== -1) {
+    const words = sl.split(/[\s,]+/);
+    for (let i = 0; i < words.length; i++) {
+      if (NAMED_COLORS.has(words[i])) return true;
+    }
+  }
+  return false;
+}
+
+export { formatCssColor };

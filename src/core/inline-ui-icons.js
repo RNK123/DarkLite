@@ -11,6 +11,16 @@ const MAX_UI_ICON_CHECKS = 650;
 export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],summary,label,header,nav,aside';
 const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
 
+const ACTIVE_TAB_SELECTOR = '[aria-selected="true"],[aria-current="page"],[aria-current="true"],[data-state="active"]';
+
+function isSelectedTabEl(el) {
+  if (!el || !el.getAttribute) return false;
+  return el.getAttribute('aria-selected') === 'true' ||
+    el.getAttribute('aria-current') === 'page' ||
+    el.getAttribute('aria-current') === 'true' ||
+    el.getAttribute('data-state') === 'active';
+}
+
 export const inlineUiIconMethods = {
   _isDarkNeutralColor(cssColor, maxLum = 0.18, maxSpread = 38, minAlpha = 0.4) {
     if (!cssColor || cssColor === 'none' || cssColor === 'transparent') return false;
@@ -163,7 +173,7 @@ export const inlineUiIconMethods = {
     }
   },
 
-  _inspectPseudoBars(el, isChromeSelf, surfaceCache, writes) {
+  _inspectPseudoBars(el, isChromeSelf, surfaceCache, writes, isSelectedTab = false) {
     const tokens = [];
     for (const [pName, bgTok, bdTok] of [['::before', 'before', 'before-bd'], ['::after', 'after', 'after-bd']]) {
       let pcs;
@@ -188,6 +198,21 @@ export const inlineUiIconMethods = {
           tokens.push(p && p[3] < 0.72 ? `${bgTok}-muted` : bgTok);
         }
         continue;
+      }
+
+      // Active tab / nav indicator bar (`height: 3px; background-color: #fff` darkened to `#181a1b` on dark tab bars,
+      // e.g. Gmail "Principale" `.aAy::before`, Material/YouTube tabs). Reversible via active-state CSS selector!
+      if (isSelectedTab && isEmptyPseudo && !isThinPseudo) {
+        const isRoundedBar = (parseFloat(pcs.borderTopLeftRadius) || 0) >= 1 ||
+          (parseFloat(pcs.borderTopRightRadius) || 0) >= 1 ||
+          (parseFloat(brStr) || 0) >= 1;
+        const isTabIndicator =
+          (ph >= 2 && ph <= 5 && pw >= 16 && pw <= 380 && (ph >= 2.5 || isRoundedBar)) ||
+          (pw >= 2 && pw <= 5 && ph >= 14 && ph <= 72 && (pw >= 2.5 || isRoundedBar));
+        if (isTabIndicator && this._isDarkNeutralColor(pcs.backgroundColor, 0.14, 28, 0.75) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
+          tokens.push(`${bgTok}-tab`);
+          continue;
+        }
       }
 
       // Border-drawn pseudo hamburger (`border-top: 2px solid #111; border-bottom: 2px solid #111` or `double`)
@@ -221,14 +246,32 @@ export const inlineUiIconMethods = {
     const h = rect.height;
     if (w <= 0 || h <= 0) return;
 
-    // For buttons/links/headers themselves: check ::before / ::after up to normal button size (260x64)
+    // For buttons/links/tabs/headers themselves: check ::before / ::after up to normal control size
     if (isChromeSelf) {
-      if (w <= 260 && h <= 64) {
-        this._inspectPseudoBars(el, true, surfaceCache, writes);
+      const isSelectedTab = isSelectedTabEl(el);
+      if (w <= (isSelectedTab ? 380 : 260) && h <= (isSelectedTab ? 72 : 64)) {
+        this._inspectPseudoBars(el, true, surfaceCache, writes, isSelectedTab);
       }
       if (w > 48 || h > 48) return;
       if (el.childElementCount > 0 || (el.textContent && el.textContent.trim().length > 0)) return;
     } else {
+      // Child active tab indicator bar (e.g. 3px-tall <span>/<div> inside `[aria-selected="true"]`)
+      if (!el.childElementCount && ((h >= 2 && h <= 5 && w >= 16 && w <= 380) || (w >= 2 && w <= 5 && h >= 14 && h <= 72)) &&
+          el.closest && el.closest(ACTIVE_TAB_SELECTOR)) {
+        let tcs;
+        try { tcs = window.getComputedStyle(el); } catch { tcs = null; }
+        if (tcs && tcs.visibility !== 'hidden' && parseFloat(tcs.opacity) > 0.02) {
+          const isRoundedBar = (parseFloat(tcs.borderTopLeftRadius) || 0) >= 1 ||
+            (parseFloat(tcs.borderTopRightRadius) || 0) >= 1 ||
+            (parseFloat(tcs.borderRadius) || 0) >= 1;
+          const thickEnough = (h >= 2.5 && h <= 5) || (w >= 2.5 && w <= 5) || isRoundedBar;
+          if (thickEnough && this._isDarkNeutralColor(tcs.backgroundColor, 0.14, 28, 0.75) && this._isOnDarkSurface(el, false, surfaceCache)) {
+            if (writes) writes.push([1, el, ['self-tab']]);
+            else this._markPseudoBar(el, ['self-tab']);
+            return;
+          }
+        }
+      }
       if (w > 48 || h > 48) return;
       // Check ::before / ::after on small icon wrappers (even if they hold a center bar child)
       if (w <= 44 && h <= 44) {

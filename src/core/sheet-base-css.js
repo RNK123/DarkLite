@@ -16,11 +16,15 @@ export function buildOverlayCss(transformer, smartIcons = true) {
   const mutedText = trgb
     ? `rgba(${trgb[0]},${trgb[1]},${trgb[2]},0.44)`
     : 'rgba(232,230,227,0.44)';
+  const activeSel = ':is([aria-selected="true"],[aria-current="page"],[aria-current="true"],[data-state="active"])';
   let css =
     `[data-dl-pseudo-bar~="before"]::before{background-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="after"]::after{background-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="before-muted"]::before{background-color:${mutedText}!important;}` +
     `[data-dl-pseudo-bar~="after-muted"]::after{background-color:${mutedText}!important;}` +
+    `[data-dl-pseudo-bar~="before-tab"]${activeSel}::before,${activeSel} [data-dl-pseudo-bar~="before-tab"]::before{background-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after-tab"]${activeSel}::after,${activeSel} [data-dl-pseudo-bar~="after-tab"]::after{background-color:${text}!important;}` +
+    `${activeSel} [data-dl-pseudo-bar~="self-tab"]{background-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="before-bd"]::before{border-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="after-bd"]::after{border-color:${text}!important;}` +
     `[data-dl-inv-ctrl="1"]{background-color:${invBg}!important;color:${invFg}!important;}` +

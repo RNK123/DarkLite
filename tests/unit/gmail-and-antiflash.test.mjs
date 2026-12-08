@@ -8,7 +8,7 @@ import { ThemeTransformer } from '../../src/core/color-math.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
 import { curtainMethods } from '../../src/core/engine-curtain.js';
-import { buildBaseCss } from '../../src/core/sheet-base-css.js';
+import { buildBaseCss, buildOverlayCss } from '../../src/core/sheet-base-css.js';
 import { compileCssText, compileCssomSheet } from '../../src/core/sheet-engine.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -362,5 +362,74 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
       `Rules after .bmJ must compile intact, got: ${res.css}`);
     assert.ok(res.css.includes('.T-I-ax7.T-I-JW:active{background:transparent;}'),
       `Button hover/active reset after .bmJ must compile intact, got: ${res.css}`);
+  });
+
+  it('rescues darkened active tab indicator bars (::before and child leaf) reversibly via active-state CSS selectors', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const overlayCss = buildOverlayCss(tr, true);
+    assert.ok(overlayCss.includes('[data-dl-pseudo-bar~="before-tab"]:is([aria-selected="true"]'),
+      'Overlay CSS must gate before-tab rescue on active/selected state for instant tab-switch reversibility');
+    assert.ok(overlayCss.includes('[data-dl-pseudo-bar~="self-tab"]{background-color:#e8e6e3!important;}'),
+      'Overlay CSS must include reversible self-tab child indicator rescue');
+
+    const tabBar = makeMockEl('div', { cs: { backgroundColor: 'rgb(34, 36, 39)' } });
+    const activeTab = makeMockEl('div', {
+      attrs: { role: 'tab', 'aria-selected': 'true' },
+      parentElement: tabBar,
+      rect: { width: 251, height: 56 },
+      cs: { backgroundColor: 'rgba(0, 0, 0, 0)', visibility: 'visible', opacity: '1' },
+    });
+    const inactiveTab = makeMockEl('div', {
+      attrs: { role: 'tab', 'aria-selected': 'false' },
+      parentElement: tabBar,
+      rect: { width: 251, height: 56 },
+      cs: { backgroundColor: 'rgba(0, 0, 0, 0)', visibility: 'visible', opacity: '1' },
+    });
+    const childBar = makeMockEl('span', {
+      parentElement: activeTab,
+      rect: { width: 220, height: 3 },
+      cs: { backgroundColor: 'rgb(24, 26, 27)', visibility: 'visible', opacity: '1', borderTopLeftRadius: '3px', borderTopRightRadius: '3px' },
+    });
+    childBar.closest = (sel) => (sel.includes('aria-selected') ? activeTab : null);
+    activeTab.querySelectorAll = (sel) => (sel.includes('span') ? [childBar] : []);
+    inactiveTab.querySelectorAll = () => [];
+    const root = {
+      nodeType: 1,
+      isConnected: true,
+      matches: () => false,
+      closest: () => null,
+      querySelectorAll: () => [activeTab, inactiveTab],
+    };
+
+    const prevWin = globalThis.window;
+    globalThis.window = {
+      getComputedStyle: (el, pseudo) => {
+        if (pseudo === '::before' && (el === activeTab || el === inactiveTab)) {
+          return {
+            content: '""',
+            width: '235px',
+            height: '3px',
+            backgroundColor: 'rgb(24, 26, 27)',
+            borderTopLeftRadius: '3px',
+            borderTopRightRadius: '3px',
+            borderRadius: '3px 3px 0px 0px',
+          };
+        }
+        if (pseudo) return { content: 'none' };
+        return el._cs || {};
+      },
+    };
+    try {
+      const engine = new InlineEngine(tr, new VarGraph(), { smartIcons: true });
+      engine.scanUiIcons(root);
+      assert.equal(activeTab.getAttribute('data-dl-pseudo-bar'), 'before-tab',
+        'Active [role="tab"][aria-selected="true"] with darkened 3px ::before indicator must get before-tab');
+      assert.equal(inactiveTab.getAttribute('data-dl-pseudo-bar'), null,
+        'Inactive tab must NOT be marked');
+      assert.equal(childBar.getAttribute('data-dl-pseudo-bar'), 'self-tab',
+        'Darkened 3px child leaf indicator inside active tab must get self-tab');
+    } finally {
+      globalThis.window = prevWin;
+    }
   });
 });

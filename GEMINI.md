@@ -11,9 +11,11 @@ Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual
 - Full suite: `bg-build bash -c 'node scripts/build.mjs && node --test tests/unit/*.test.mjs && node tests/e2e/cdp-test.mjs && node tests/e2e/chromium-reload-cache.mjs && node tests/e2e/chromium-v130-mv3.mjs && node tests/e2e/firefox-test.mjs && python3 tests/e2e/verify-screenshots.py'`
 
 ## Architecture & Hot Paths
-- `src/core/`:
-  - Largest hot-path engines: `inline-engine.js` (~119 KB), `engine.js` (~102 KB), `sheet-engine.js` (~48 KB), `css-value.js` (~33 KB).
-  - Supporting modules: `color-parse.js`, `css-text-parser.js`, `color-math.js`, `dark-detect.js`, `site-rules.js`, `var-graph.js`, `constants.js`, `config.js`.
+- `src/core/` (modular, <700 lines/file except `css-value.js` 833L):
+  - Engine orchestration: `engine.js`, `engine-dom.js`, `engine-sheets.js`, `engine-curtain.js`, `engine-remote.js`.
+  - Inline engine: `inline-engine.js`, `inline-style.js`, `inline-backdrops.js`, `inline-svg.js`, `inline-logos.js`, `inline-ui-icons.js`, `inline-controls.js`.
+  - Stylesheet compiler: `sheet-engine.js`, `sheet-decl.js`, `sheet-base-css.js`, `css-value.js`, `css-text-parser.js`, `var-graph.js`.
+  - Color & site detection: `color-parse.js`, `color-math.js`, `dark-detect.js`, `site-rules.js`, `constants.js`, `config.js`.
 - `src/extension/`: `content.js`, `background.js`, `page-hook.js`, `storage.js`, `i18n.js`, `popup.{html,css,js}`, `options.{html,css,js}`, `manifest.{chromium,firefox}.json`.
 - `dist/`: generated build output — never edit directly.
 

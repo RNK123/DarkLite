@@ -8,7 +8,7 @@ import { rewriteCssValue } from './css-value.js';
 
 const UI_ICON_BUDGET_MS = 8.0;
 const MAX_UI_ICON_CHECKS = 650;
-export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],summary,label,header,nav';
+export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],summary,label,header,nav,aside';
 const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
 
 export const inlineUiIconMethods = {
@@ -321,6 +321,20 @@ export const inlineUiIconMethods = {
         } else if (/\.svg(?:[?#]|$)/i.test(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
           this.probedBgSvgs.add(el);
           this._inspectExternalSvgAndInvert(el, rawUrl, '');
+        } else if (w <= 40 && h <= 40 && /\.(?:png|webp)(?:[?#]|$)/i.test(rawUrl) && this.probeImage && this._isOnDarkSurface(el, false, surfaceCache)) {
+          this.probedBgSvgs.add(el);
+          let absUrl = rawUrl;
+          try {
+            const base = (typeof document !== 'undefined' && document.baseURI) || undefined;
+            absUrl = new URL(rawUrl, base).href;
+          } catch { absUrl = ''; }
+          if (absUrl && /^https?:\/\//i.test(absUrl)) {
+            const gen = this._gen;
+            Promise.resolve(this.probeImage({ url: absUrl, kind: 'logo', isSmallIcon: true, isSvgImg: false })).then((res) => {
+              if (gen !== this._gen || !this.transformer || !el.isConnected) return;
+              if (res && res.invert === true) this._markInverted(el);
+            }).catch(() => {});
+          }
         }
       }
     }

@@ -386,6 +386,18 @@ export class ThemeTransformer {
         outA = 0;
         outB = 0;
       }
+
+      // Cap high-luminance chromatic backgrounds (e.g. vivid orange/yellow/lime headers like HN #ff6600)
+      // at linear lum <= 0.088 so muted/light text rendered over them preserves >= 4.5:1 WCAG AA contrast.
+      if (chromaWeight > 0.25 && L > 0.34 && outL > 0.34) {
+        oklabToLinearGamutInto(outL, outA, outB);
+        let bgLinLum = 0.2126 * _glr + 0.7152 * _glg + 0.0722 * _glb;
+        for (let iter = 0; iter < 5 && bgLinLum > 0.088 && outL > 0.30; iter++) {
+          outL = Math.max(0.30, outL - 0.025);
+          oklabToLinearGamutInto(outL, outA, outB);
+          bgLinLum = 0.2126 * _glr + 0.7152 * _glg + 0.0722 * _glb;
+        }
+      }
     } else if (baseRole === ROLE.TEXT) {
       const isChromatic = C > 0.038;
       if (L <= 0.62) {
@@ -419,7 +431,7 @@ export class ThemeTransformer {
         outB = ob * 0.8 + this.textB * tintBlend;
       }
 
-      if (a >= 0.55) {
+      if (a >= 0.995) {
         const elevLum = this.elevatedLum ?? this.bgLum;
         const minElev = this.minElevatedContrast ?? 4.5;
         if (!this.hasPostFilter) {
@@ -447,6 +459,38 @@ export class ThemeTransformer {
           lum = relativeLuminance(rgb[0], rgb[1], rgb[2]);
           ratioBg = (Math.max(lum, this.bgLum) + 0.05) / (Math.min(lum, this.bgLum) + 0.05);
           ratioElev = (Math.max(lum, elevLum) + 0.05) / (Math.min(lum, elevLum) + 0.05);
+        }
+        return [rgb[0], rgb[1], rgb[2], outAlpha];
+      }
+      if (a >= 0.25) {
+        // Alpha-composited WCAG AA contrast enforcement for translucent text (e.g. rgba(0,0,0,0.40) -> W3C summary)
+        const elevLum = this.elevatedLum ?? this.bgLum;
+        const elevRgb = this.elevatedRgb || this.bgRgb;
+        const targetBg = a >= 0.55 ? this.minTextContrast : 4.55;
+        const targetElev = a >= 0.55 ? (this.minElevatedContrast ?? 4.5) : 4.1;
+        let rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
+        const compRatio = (fg, alpha, bgc, blum) => {
+          const inv = 1 - alpha;
+          const clum = relativeLuminance(
+            fg[0] * alpha + bgc[0] * inv,
+            fg[1] * alpha + bgc[1] * inv,
+            fg[2] * alpha + bgc[2] * inv
+          );
+          return clum > blum ? (clum + 0.05) / (blum + 0.05) : (blum + 0.05) / (clum + 0.05);
+        };
+        let ratioBg = compRatio(rgb, outAlpha, this.bgRgb, this.bgLum);
+        let ratioElev = compRatio(rgb, outAlpha, elevRgb, elevLum);
+        for (let iter = 0; iter < 12 && (ratioBg < targetBg || ratioElev < targetElev); iter++) {
+          if (outL < 0.97) {
+            outL = Math.min(0.97, outL + 0.045);
+            rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
+          } else if (outAlpha < 0.88) {
+            outAlpha = Math.min(0.88, +(outAlpha + 0.06).toFixed(3));
+          } else {
+            break;
+          }
+          ratioBg = compRatio(rgb, outAlpha, this.bgRgb, this.bgLum);
+          ratioElev = compRatio(rgb, outAlpha, elevRgb, elevLum);
         }
         return [rgb[0], rgb[1], rgb[2], outAlpha];
       }

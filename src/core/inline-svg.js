@@ -195,7 +195,7 @@ export const inlineSvgMethods = {
       if (isText && attr === 'fill' && hadLightStrokeHalo && lum > 0.72 && spread < 32) return ROLE.BG;
       if (attr === 'fill') {
         if (effKind === 'diagram' && lum < 0.28) return ROLE.TEXT;
-        if ((lum < 0.25 && spread < 45) || (lum < 0.08 && spread < 110)) return ROLE.TEXT;
+        if ((lum < 0.25 && spread < 45) || lum < 0.14) return ROLE.TEXT;
       }
       return 0;
     }
@@ -271,7 +271,7 @@ export const inlineSvgMethods = {
       if (w > 64 || h > 64) return ROLE.BG;
       return 0;
     }
-    if (isDarkNeutral) return ROLE.TEXT;
+    if (isDarkNeutral || lum < 0.13) return ROLE.TEXT;
     return 0;
   },
 
@@ -364,7 +364,7 @@ export const inlineSvgMethods = {
       if (!prev || !prev.has('fill')) {
         if (
           el.childElementCount > 0 &&
-          el.childElementCount <= 24 &&
+          el.childElementCount <= 48 &&
           !el.querySelector('style,linearGradient,radialGradient,image,marker,foreignObject') &&
           !this._svgHasExplicitPaint(el) &&
           el.querySelector('path,circle,rect,polygon,polyline,ellipse,line,text,use')
@@ -462,7 +462,7 @@ export const inlineSvgMethods = {
     // Rescue `<text>` that relies on default SVG black fill (either with white halo OR inside any chart/diagram SVG)!
     // Lower specificity than author CSS rules, and 100% reversible (`orig: null`).
     if (
-      (isText && hadLightStrokeHalo || (tagLower === 'text' && svgKind === 'diagram')) &&
+      (isText && hadLightStrokeHalo || (tagLower === 'text' && (svgKind === 'diagram' || svgKind === 'icon'))) &&
       !el.hasAttribute('fill') &&
       !(el.style && el.style.fill)
     ) {

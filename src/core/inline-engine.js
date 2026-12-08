@@ -49,6 +49,7 @@ export class InlineEngine {
     // Dimmed bright-backdrop elements (`data-dl-dim="1"`) & dark-ink overlaid text (`data-dl-on-light="1"`)
     this.dimmedEls = new Set();
     this.onLightEls = new Set();
+    this.keepColorEls = new Set();
     // Inverted monochrome selected controls (`data-dl-inv-ctrl="1"`)
     this.invCtrlEls = new Set();
     // Elements marked with reversible `data-dl-pseudo-bar` / `data-dl-blend-norm`
@@ -59,6 +60,7 @@ export class InlineEngine {
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
+    this.checkedBackdropSig = new WeakMap();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
     this.extMutatedEls = new WeakSet();
@@ -646,6 +648,7 @@ export class InlineEngine {
     clearAttrRefs(this.invertedImgs, 'data-dl-inv');
     clearAttrRefs(this.dimmedEls, 'data-dl-dim');
     clearAttrRefs(this.onLightEls, 'data-dl-on-light');
+    clearAttrRefs(this.keepColorEls, 'data-dl-keep-color');
     for (const ref of this.invCtrlEls) {
       const el = ref.deref();
       if (el) {
@@ -662,6 +665,7 @@ export class InlineEngine {
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
+    this.checkedBackdropSig = new WeakMap();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
     this.extMutatedEls = new WeakSet();

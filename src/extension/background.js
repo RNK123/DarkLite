@@ -288,7 +288,7 @@ async function probeRemoteImage(msg) {
   const isSvgImg = !!msg.isSvgImg;
   const region = msg.region && typeof msg.region === 'object' ? msg.region : null;
   const regKey = region ? `${region.rx},${region.ry},${region.rw},${region.rh}` : '';
-  const probeKey = `v2|${kind}|${isSmallIcon ? 1 : 0}|${isSvgImg ? 1 : 0}|${regKey}|${url}`;
+  const probeKey = `v3|${kind}|${isSmallIcon ? 1 : 0}|${isSvgImg ? 1 : 0}|${regKey}|${url}`;
 
   const l1 = lruGet(imgProbeCache, probeKey);
   if (l1 !== undefined) return l1;
@@ -388,6 +388,7 @@ async function probeRemoteImage(msg) {
             return { mean: count > 0 ? sum / count : 0, count };
           };
           const bw = bitmap.width, bh = bitmap.height;
+          const totalPx = sz * sz;
           let sampled = { mean: 0, count: 0 };
           if (region && region.rw > 0 && region.rh > 0) {
             const sx = Math.max(0, Math.min(bw - 1, region.rx * bw));
@@ -395,11 +396,15 @@ async function probeRemoteImage(msg) {
             const sw = Math.max(1, Math.min(bw - sx, region.rw * bw));
             const sh = Math.max(1, Math.min(bh - sy, region.rh * bh));
             sampled = sample(sx, sy, sw, sh);
-          }
-          if (sampled.count < 8) {
+          } else {
             sampled = sample(0, 0, bw, bh);
           }
-          const verdict = { kind: 'backdrop', meanLum: sampled.count >= 4 ? +sampled.mean.toFixed(4) : 0 };
+          const opaqueRatio = +(sampled.count / totalPx).toFixed(3);
+          const verdict = {
+            kind: 'backdrop',
+            meanLum: sampled.count >= 4 ? +sampled.mean.toFixed(4) : 0,
+            opaqueRatio,
+          };
           putImgCache(probeKey, verdict, true);
           return verdict;
         }

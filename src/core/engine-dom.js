@@ -36,9 +36,11 @@ const ROOT_THEME_ATTR_LIST = [
 const SUBTREE_OBSERVE_ATTRS = [
   'style', 'bgcolor', 'color', 'fill', 'stroke',
   'href', 'disabled', 'rel', 'media', 'class',
+  'open', 'hidden', 'aria-hidden', 'aria-expanded',
   'aria-selected', 'aria-current', 'aria-pressed', 'aria-checked',
   'data-state', 'data-active', 'data-selected',
 ];
+const VISIBILITY_WATCH_ATTRS = new Set(['open', 'hidden', 'aria-hidden', 'aria-expanded']);
 const THEME_WATCH_ATTRS = new Set([
   'class', 'dark', 'theme',
   'data-theme', 'data-color-mode', 'data-bs-theme', 'data-mode',
@@ -580,11 +582,14 @@ export const domMethods = {
           } else if (
             el !== this.doc.documentElement &&
             el !== this.doc.body &&
-            (m.attributeName === 'class' || SELECTION_WATCH_ATTRS.has(m.attributeName))
+            (m.attributeName === 'class' || SELECTION_WATCH_ATTRS.has(m.attributeName) || VISIBILITY_WATCH_ATTRS.has(m.attributeName))
           ) {
             const isSelAttr = SELECTION_WATCH_ATTRS.has(m.attributeName);
+            const isVisAttr = VISIBILITY_WATCH_ATTRS.has(m.attributeName);
             let scope = null;
-            if (isSelAttr || isInteractiveChromeEl(el)) {
+            if (isVisAttr) {
+              scope = el;
+            } else if (isSelAttr || isInteractiveChromeEl(el)) {
               scope = el.parentElement || el;
             } else {
               // Fast shallow ancestor walk (max 4 levels) instead of 11-selector `el.closest(...)` on every class tick!

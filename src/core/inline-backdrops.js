@@ -69,6 +69,23 @@ export const inlineBackdropMethods = {
         t.setAttribute('data-dl-on-light', '1');
         this.onLightEls.add(new WeakRef(t));
       }
+      // Protect nested dark-backed badges/buttons inside an on-light text container from getting black-on-black ink
+      if (t.childElementCount > 0 && typeof t.querySelectorAll === 'function') {
+        const kids = t.querySelectorAll('a,button,span,div,[role="button"]');
+        const klim = Math.min(kids.length, 16);
+        for (let k = 0; k < klim; k++) {
+          const kid = kids[k];
+          if (!kid || kid.getAttribute('data-dl-keep-color') === '1') continue;
+          try {
+            const kcs = window.getComputedStyle(kid);
+            const kbg = kcs && kcs.backgroundColor ? parseColor(kcs.backgroundColor) : null;
+            if (kbg && kbg[3] >= 0.65 && relativeLuminance(kbg[0], kbg[1], kbg[2]) < 0.22) {
+              kid.setAttribute('data-dl-keep-color', '1');
+              this.keepColorEls.add(new WeakRef(kid));
+            }
+          } catch {}
+        }
+      }
       this._normalizeInvertBlend(t);
       if (t.getAttribute('data-dl-inv') === '1') {
         t.removeAttribute('data-dl-inv');
@@ -599,25 +616,35 @@ export const inlineBackdropMethods = {
         if (eligibleEls.length === 0) continue;
         this._applyBackdropDimFilter(c.el);
         this._markOnLight(eligibleEls, c.el);
-      } else if (validCount > 0 && darkCount / validCount >= 0.5) {
-        // Author originally wrote dark text -> backdrop is bright -> gently soften backdrop & restore crisp dark ink!
-        if (c.kind === 'bg') {
-          this._applyBgImageScrim(c.el, c.bgImg, 0.12);
-        } else {
-          this._applyBackdropDimFilter(c.el);
+      } else if (c.kind === 'bg') {
+        if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
+          if (this.probeImage && c.bgUrl && /^https?:\/\//i.test(c.bgUrl)) {
+            // Pixel-verify CSS background-image via OffscreenCanvas before forcing dark ink
+            // (prevents transparent decorative PNGs over darkened cards from creating black-on-black text!)
+            this._probeRemoteBackdrop(c.el, eligibleEls, c.region, c.bgUrl, c.bgImg);
+          } else if (!this.probeImage && c.isCoverBg && !/data:image\/svg|\.svg(?:[?#")']|$)/i.test(c.bgImg)) {
+            this._applyBgImageScrim(c.el, c.bgImg, 0.12);
+            this._markOnLight(eligibleEls, c.el);
+          }
         }
-        if (eligibleEls.length > 0) this._markOnLight(eligibleEls, c.el);
-      } else if (c.kind === 'img' && this.probeImage && !this.probedRemoteBackdrops.has(c.el) && (validCount === 0 || minOrigLum < 0.55)) {
-        // Cross-origin raster backdrop where original text was NOT explicitly bright white (protects white-text game covers/banners!):
-        // probe exact pixel luminance in background via OffscreenCanvas
-        if (eligibleEls.length > 0) this._probeRemoteBackdrop(c.el, eligibleEls, c.region);
+      } else if (c.kind === 'img') {
+        if (this.probeImage && !this.probedRemoteBackdrops.has(c.el) && eligibleEls.length > 0 && (validCount === 0 || darkCount / validCount >= 0.5 || minOrigLum < 0.55)) {
+          // Always pixel-verify cross-origin raster backdrops via OffscreenCanvas (checks opaqueRatio >= 0.28 && meanLum >= 0.32)
+          this._probeRemoteBackdrop(c.el, eligibleEls, c.region);
+        } else if (!this.probeImage && validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
+          this._applyBackdropDimFilter(c.el);
+          this._markOnLight(eligibleEls, c.el);
+        }
+      } else if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
+        this._applyBackdropDimFilter(c.el);
+        this._markOnLight(eligibleEls, c.el);
       }
     }
   },
 
-  _probeRemoteBackdrop(el, textEls, region) {
+  _probeRemoteBackdrop(el, textEls, region, overrideUrl = null, bgImgForScrim = null) {
     if (!this.probeImage || !el || !el.isConnected) return;
-    const rawUrl = el.currentSrc || el.getAttribute('src') || '';
+    const rawUrl = overrideUrl || el.currentSrc || el.getAttribute('src') || '';
     if (!rawUrl || /^data:|^blob:/i.test(rawUrl)) return;
     let absUrl = rawUrl;
     try {
@@ -626,13 +653,18 @@ export const inlineBackdropMethods = {
     } catch { return; }
     if (!/^https?:\/\//i.test(absUrl)) return;
     this.probedRemoteBackdrops.add(el);
-    const cacheKey = 'bd|' + absUrl + '|' + (region ? `${region.rx},${region.ry},${region.rw},${region.rh}` : '');
+    const cacheKey = 'bd3|' + absUrl + '|' + (region ? `${region.rx},${region.ry},${region.rw},${region.rh}` : '');
     const gen = this._gen;
     const applyRes = (res) => {
       if (gen !== this._gen || !this.transformer || !el.isConnected) return;
       if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') return;
-      if (res && typeof res.meanLum === 'number' && res.meanLum >= 0.32) {
-        this._applyBackdropDimFilter(el);
+      const opaqueOk = res && (res.opaqueRatio === undefined || res.opaqueRatio >= 0.28);
+      if (res && opaqueOk && typeof res.meanLum === 'number' && res.meanLum >= 0.32) {
+        if (bgImgForScrim) {
+          this._applyBgImageScrim(el, bgImgForScrim, 0.12);
+        } else {
+          this._applyBackdropDimFilter(el);
+        }
         const liveTexts = textEls.filter((t) => t && t.isConnected);
         if (liveTexts.length > 0) this._markOnLight(liveTexts, el);
       }
@@ -684,7 +716,11 @@ export const inlineBackdropMethods = {
       if (checks >= MAX_BACKDROP_CHECKS || (mediaChecks >= 16 && performance.now() >= deadline)) break;
       const el = mediaNodes[i];
       if (!el || !el.isConnected) continue;
-      if (this.checkedBackdrops.has(el) || el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
+      const curSrc = el.tagName === 'IMG' ? (el.currentSrc || el.getAttribute('src') || '') : '';
+      const prevSig = this.checkedBackdropSig.get(el);
+      if (prevSig !== undefined && prevSig === curSrc) continue;
+      if (el.getAttribute('data-dl-inv') === '1') continue;
+      if (el.getAttribute('data-dl-dim') === '1' && prevSig === curSrc) continue;
       // Attach load listener BEFORE bRect size check: `width: auto; height: 100%` hero images (e.g. Apple.com)
       // report `bRect.width === 0` until the image finishes downloading!
       if (el.tagName === 'IMG' && !el.complete) {
@@ -715,7 +751,7 @@ export const inlineBackdropMethods = {
           this._attachBackdropImgLoadListener(el, container);
           continue;
         }
-        this.checkedBackdrops.add(el);
+        this.checkedBackdropSig.set(el, curSrc);
         const meanLum = this._sampleMediaLuminance(el, bRect, overlaid.textRects);
         if (meanLum === null) {
           let region = null;
@@ -739,7 +775,7 @@ export const inlineBackdropMethods = {
           }
         }
       } else if (el.namespaceURI === 'http://www.w3.org/2000/svg' && tag.toLowerCase() === 'svg') {
-        this.checkedBackdrops.add(el);
+        this.checkedBackdropSig.set(el, curSrc);
         const svgLum = this._sampleSvgBackdropLuminance(el, overlaid.textRects, bRect);
         if (svgLum === null) {
           needsOrigTextCheck.push({ kind: 'svg', el, textEls: overlaid.textEls });
@@ -770,7 +806,7 @@ export const inlineBackdropMethods = {
         if (checks >= MAX_BACKDROP_CHECKS || (((i & 31) === 31 || bgChecks >= 16) && performance.now() >= bgDeadline)) break;
         const el = bgContainers[i];
         if (!el || !el.isConnected || el.tagName === 'BODY' || el.tagName === 'HTML') continue;
-        if (this.checkedBackdrops.has(el) || this.checkedBgGen.get(el) === curGen) continue;
+        if (this.checkedBgGen.get(el) === curGen) continue;
         if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
         if (el.childElementCount === 0 && !(el.textContent && el.textContent.trim())) continue;
 
@@ -781,9 +817,15 @@ export const inlineBackdropMethods = {
           this.checkedBgGen.set(el, curGen);
           continue;
         }
-        // Repeating dot/grid textures or small non-cover SVG decorations are transparent patterns, NOT opaque bright photos!
-        // Note: CSS default `background-repeat` is `repeat`, so `background-size: cover|100%` is still a full-bleed backdrop.
-        const isCoverBg = /cover|100%/i.test(cs.backgroundSize || '');
+        if (this.checkedBackdropSig.get(el) === bgImg) continue;
+        // Repeating dot/grid textures, small fixed corner icons, or small non-cover SVG decorations are NOT full backdrops!
+        const bgSize = cs.backgroundSize || '';
+        const isCoverBg = /cover|100%/i.test(bgSize);
+        const pxSizeMatch = !isCoverBg ? bgSize.match(/^(\d+(?:\.\d+)?)px(?:\s+(\d+(?:\.\d+)?)px)?$/) : null;
+        if (pxSizeMatch && parseFloat(pxSizeMatch[1]) <= 48 && (!pxSizeMatch[2] || parseFloat(pxSizeMatch[2]) <= 48)) {
+          this.checkedBgGen.set(el, curGen);
+          continue;
+        }
         if ((cs.backgroundRepeat === 'repeat' && !isCoverBg) || (/(?:data:image\/svg|\.svg(?:[?#")']|$))/i.test(bgImg) && !isCoverBg)) {
           this.checkedBgGen.set(el, curGen);
           continue;
@@ -807,8 +849,22 @@ export const inlineBackdropMethods = {
         }
         if (!overlaid) continue;
 
-        this.checkedBackdrops.add(el);
-        needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg });
+        let region = null;
+        if (bRect.width > 0 && bRect.height > 0 && overlaid.textRects.length > 0) {
+          const union = this._computeOverlapUnion(bRect, overlaid.textRects);
+          if (union) {
+            region = {
+              rx: +Math.max(0, Math.min(1, (union[0] - bRect.left) / bRect.width)).toFixed(3),
+              ry: +Math.max(0, Math.min(1, (union[1] - bRect.top) / bRect.height)).toFixed(3),
+              rw: +Math.max(0.01, Math.min(1, (union[2] - union[0]) / bRect.width)).toFixed(3),
+              rh: +Math.max(0.01, Math.min(1, (union[3] - union[1]) / bRect.height)).toFixed(3),
+            };
+          }
+        }
+        const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
+        const bgUrl = urlMatch && urlMatch[1] ? urlMatch[1].trim() : '';
+        this.checkedBackdropSig.set(el, bgImg);
+        needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg, bgUrl, region, isCoverBg });
       }
     }
 

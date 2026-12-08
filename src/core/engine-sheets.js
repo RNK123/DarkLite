@@ -369,6 +369,10 @@ export const sheetMethods = {
           opts.seen.bg = true;
           opts.seen.bgImg = true;
           opts.seen.shadow = true;
+          opts.seen.textShadow = true;
+          opts.seen.border = true;
+          opts.seen.fill = true;
+          opts.seen.stroke = true;
         }
         return false;
       }

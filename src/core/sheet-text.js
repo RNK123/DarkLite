@@ -237,7 +237,16 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       else if (prop === 'border-right-color') brc = decl.slice(19);
       else if (prop === 'border-bottom-color') bbc = decl.slice(20);
       else if (prop === 'border-left-color') blc = decl.slice(18);
-      else body += decl;
+      else {
+        // Preserve declaration order when a later `border`/`border-color`/`border-<side>` overrides earlier side colors!
+        if (prop === 'border' || prop === 'border-color') {
+          btc = brc = bbc = blc = null;
+        } else if (prop === 'border-top') btc = null;
+        else if (prop === 'border-right') brc = null;
+        else if (prop === 'border-bottom') bbc = null;
+        else if (prop === 'border-left') blc = null;
+        body += decl;
+      }
     }
     if (btc !== null && btc === brc && btc === bbc && btc === blc) {
       body += 'border-color:' + btc;
@@ -421,7 +430,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
               const nextSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
                 (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0) | (seen.bgUrl ? 128 : 0);
               const addedMask = nextSeenMask & ~prevSeenMask;
-              if (body.indexOf('transparent') === -1 && body.indexOf(':none') === -1 && body.indexOf('currentcolor') === -1) {
+              if (body.indexOf('transparent') === -1 && body.indexOf(':none') === -1 && body.indexOf('currentcolor') === -1 && body.indexOf('filter:') === -1) {
                 storedIdx = uniqueBodies.length;
                 uniqueBodies.push({ decls: flatRes.decls, dFlags: flatRes.dFlags });
                 bodyCache.set(rawBody, { b: body, u: capUses, m: addedMask, idx: storedIdx });

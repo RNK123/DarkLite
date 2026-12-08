@@ -60,6 +60,37 @@ describe('Performance fast-path parity (zero compromise)', () => {
     assert.ok(!res.css.includes('border:none'), 'border:none is not a color reset and must be skipped');
   });
 
+  it('preserves border shorthand transparent/currentcolor resets and background shorthand cross-layer resets in cascade', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    // First rule has transparent border BEFORE any border was seen (populates dCache with \x02 sentinel)
+    // Second rule sets opaque border, third/fourth rules override with shorthand & multi-value transparent borders
+    const css = `
+      .early { border-top: 8px solid transparent; }
+      .tip { border: 1px solid #ffffff; }
+      .tip-mat { border-top: 8px solid transparent; border-bottom: 8px solid transparent; }
+      .tip-all { border: 0 solid transparent; }
+      .tip-multi { border-color: transparent transparent; }
+      .tip-same { border-top-color: #ffffff; border: 8px solid transparent; }
+      .grad-btn { background: linear-gradient(90deg, #ffffff, #f3f4f6); }
+      .grad-btn.flat { background: #fafafa; }
+      .translucent-grad { background: linear-gradient(rgba(0,0,0,0.4), transparent); }
+    `;
+    const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
+    assert.ok(!res.css.includes('.early{'), 'Transparent border before any seen border should be skipped');
+    assert.ok(res.css.includes('.tip-mat{border-top-color:transparent;border-bottom-color:transparent;}'),
+      `Shorthand transparent border sides must emit *-color:transparent resets, got: ${res.css}`);
+    assert.ok(res.css.includes('.tip-all{border-color:transparent;}'),
+      `border: 0 solid transparent must emit border-color:transparent, got: ${res.css}`);
+    assert.ok(res.css.includes('.tip-multi{border-color:transparent transparent;}'),
+      `Multi-token transparent border-color must be preserved, got: ${res.css}`);
+    assert.ok(res.css.includes('.tip-same{border-color:transparent;}') && !res.css.includes('.tip-same{border-color:transparent;border-top-color:'),
+      `Later border shorthand in same rule must not be overridden by earlier deferred border-top-color, got: ${res.css}`);
+    assert.match(res.css, /\.grad-btn\.flat\{background-color:#[0-9a-f]{6};background-image:none;\}/,
+      `Narrowed background:<color> after gradient must reset background-image:none, got: ${res.css}`);
+    assert.match(res.css, /\.translucent-grad\{background-image:linear-gradient\([^;]+\);background-color:transparent;\}/,
+      `Narrowed translucent background gradient after background must reset background-color:transparent, got: ${res.css}`);
+  });
+
   it('default ThemeTransformer fast path matches non-default constructor math exactly', () => {
     const fast = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3', brightness: 100, contrast: 100, sepia: 0, grayscale: 0 });
     // Force full constructor path using uppercase hex (same exact RGB!)

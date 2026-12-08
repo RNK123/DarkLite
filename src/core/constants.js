@@ -35,6 +35,9 @@ export const ROLE = Object.freeze({
   OKLCH_BG: 2048,
   OKLCH_TEXT: 4096,
   OKLCH_BORDER: 8192,
+  RGB_SHADOW: 16384,
+  HSL_SHADOW: 32768,
+  OKLCH_SHADOW: 65536,
 });
 
 const ROLE_TO_PREFIX = Object.freeze({
@@ -46,15 +49,18 @@ const ROLE_TO_PREFIX = Object.freeze({
   [ROLE.RGB_BG]: '--_dl-rb-',
   [ROLE.RGB_TEXT]: '--_dl-rt-',
   [ROLE.RGB_BORDER]: '--_dl-rr-',
+  [ROLE.RGB_SHADOW]: '--_dl-rs-',
   [ROLE.HSL_BG]: '--_dl-hb-',
   [ROLE.HSL_TEXT]: '--_dl-ht-',
   [ROLE.HSL_BORDER]: '--_dl-hr-',
+  [ROLE.HSL_SHADOW]: '--_dl-hs-',
   [ROLE.OKLCH_BG]: '--_dl-ob-',
   [ROLE.OKLCH_TEXT]: '--_dl-ot-',
   [ROLE.OKLCH_BORDER]: '--_dl-or-',
+  [ROLE.OKLCH_SHADOW]: '--_dl-os-',
 });
 
-const SHADOW_VAR_RE = /^--_dl-(?:[btris]|[rho][btr])-/;
+const SHADOW_VAR_RE = /^--_dl-(?:[btris]|[rho][btrs])-/;
 
 export function shadowVarName(varName, role) {
   const prefix = ROLE_TO_PREFIX[role] || '--_dl-b-';
@@ -68,9 +74,9 @@ export function isShadowVar(varName) {
 
 export const ALL_ROLE_BITS = [
   ROLE.BG, ROLE.TEXT, ROLE.BORDER, ROLE.BG_IMG, ROLE.SHADOW,
-  ROLE.RGB_BG, ROLE.RGB_TEXT, ROLE.RGB_BORDER,
-  ROLE.HSL_BG, ROLE.HSL_TEXT, ROLE.HSL_BORDER,
-  ROLE.OKLCH_BG, ROLE.OKLCH_TEXT, ROLE.OKLCH_BORDER,
+  ROLE.RGB_BG, ROLE.RGB_TEXT, ROLE.RGB_BORDER, ROLE.RGB_SHADOW,
+  ROLE.HSL_BG, ROLE.HSL_TEXT, ROLE.HSL_BORDER, ROLE.HSL_SHADOW,
+  ROLE.OKLCH_BG, ROLE.OKLCH_TEXT, ROLE.OKLCH_BORDER, ROLE.OKLCH_SHADOW,
 ];
 
 // All 148 standard CSS Color Level 4 named colors + system light-mode fallback equivalents.

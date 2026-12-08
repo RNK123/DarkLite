@@ -141,15 +141,18 @@ export class VarGraph {
           if (kind === 1) {
             if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.RGB_BG;
             if (curMask & ROLE.TEXT) addMask |= ROLE.RGB_TEXT;
-            if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.RGB_BORDER;
+            if (curMask & ROLE.BORDER) addMask |= ROLE.RGB_BORDER;
+            if (curMask & ROLE.SHADOW) addMask |= ROLE.RGB_SHADOW;
           } else if (kind === 2) {
             if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.HSL_BG;
             if (curMask & ROLE.TEXT) addMask |= ROLE.HSL_TEXT;
-            if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.HSL_BORDER;
+            if (curMask & ROLE.BORDER) addMask |= ROLE.HSL_BORDER;
+            if (curMask & ROLE.SHADOW) addMask |= ROLE.HSL_SHADOW;
           } else if (kind === 3) {
             if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.OKLCH_BG;
             if (curMask & ROLE.TEXT) addMask |= ROLE.OKLCH_TEXT;
-            if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.OKLCH_BORDER;
+            if (curMask & ROLE.BORDER) addMask |= ROLE.OKLCH_BORDER;
+            if (curMask & ROLE.SHADOW) addMask |= ROLE.OKLCH_SHADOW;
           }
           if (addMask) {
             const prev = this.roles.get(dep) || 0;

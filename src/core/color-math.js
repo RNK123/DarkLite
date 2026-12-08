@@ -124,14 +124,14 @@ export function formatCssColor(r, g, b, a = 1) {
 }
 
 export function formatTriplet(r, g, b, role) {
-  if (role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER) {
+  if (role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER || role === ROLE.RGB_SHADOW) {
     return `${Math.round(clamp(r, 0, 255))} ${Math.round(clamp(g, 0, 255))} ${Math.round(clamp(b, 0, 255))}`;
   }
-  if (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER) {
+  if (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER || role === ROLE.HSL_SHADOW) {
     const [h, s, l] = rgb255ToHsl(r, g, b);
     return `${Math.round(h * 10) / 10} ${Math.round(s * 10) / 10}% ${Math.round(l * 10) / 10}%`;
   }
-  if (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER) {
+  if (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER || role === ROLE.OKLCH_SHADOW) {
     const [L, a, ob] = rgb255ToOklab(r, g, b);
     const C = Math.sqrt(a * a + ob * ob);
     let h = Math.atan2(ob, a) * RAD_TO_DEG;
@@ -193,8 +193,8 @@ export class ThemeTransformer {
       this.elevatedRgb = [34, 38, 42, 1];
       this.elevatedLum = 0.01893474956396735;
       this.surfaceHoverCss = '#222427';
-      this.borderCss = '#3d4347';
-      this.elevatedRimCss = 'rgba(255,255,255,0.14)';
+      this.borderCss = '#2e3439';
+      this.elevatedRimCss = 'rgba(255,255,255,0.07)';
       this.linkCss = '#8fbcff';
       this.visitedCss = '#c9a6ff';
       this.invertedBgRgb = [213.83878798696952, 214.82300095068678, 215.31915767179123];
@@ -254,7 +254,7 @@ export class ThemeTransformer {
     this.surfaceHoverCss = this.transformCss('#e5e7eb', ROLE.BG);
     this.borderCss = this.transformCss('#d0d7de', ROLE.BORDER);
     const rimRgb = this._applyPostFilter([255, 255, 255]);
-    this.elevatedRimCss = formatCssColor(rimRgb[0], rimRgb[1], rimRgb[2], this.isOled ? 0.18 : 0.14);
+    this.elevatedRimCss = formatCssColor(rimRgb[0], rimRgb[1], rimRgb[2], this.isOled ? 0.10 : 0.07);
     this.linkCss = this.transformCss('#1a66d2', ROLE.TEXT);
     this.visitedCss = this.transformCss('#6b3fa0', ROLE.TEXT);
 
@@ -299,6 +299,7 @@ export class ThemeTransformer {
       role === ROLE.RGB_BG || role === ROLE.HSL_BG || role === ROLE.OKLCH_BG ? ROLE.BG :
       role === ROLE.RGB_TEXT || role === ROLE.HSL_TEXT || role === ROLE.OKLCH_TEXT ? ROLE.TEXT :
       role === ROLE.RGB_BORDER || role === ROLE.HSL_BORDER || role === ROLE.OKLCH_BORDER ? ROLE.BORDER :
+      role === ROLE.RGB_SHADOW || role === ROLE.HSL_SHADOW || role === ROLE.OKLCH_SHADOW ? ROLE.SHADOW :
       role;
 
     const lr = srgb255ToLinear(r);
@@ -452,23 +453,23 @@ export class ThemeTransformer {
     } else if (baseRole === ROLE.BORDER) {
       if (L < 0.28 && C < 0.03 && a < 0.52) {
         const lift = this.hairlineLiftRgb;
-        return [lift[0], lift[1], lift[2], clamp(a * 1.85, 0.13, 0.55)];
+        return [lift[0], lift[1], lift[2], a <= 0.015 ? a : clamp(a * 1.25, a, 0.42)];
       }
       if (C > 0.055) {
         outL = clamp(L > 0.72 ? 0.56 - (L - 0.72) * 0.35 : Math.max(0.46, L * 1.05), 0.42, 0.66);
         outA = oa * 0.88;
         outB = ob * 0.88;
       } else if (L >= 0.72) {
-        const t = Math.pow((1 - L) / 0.28, 0.70);
-        const lo = Math.max(0.24, this.bgL + 0.085);
-        const hi = Math.max(0.41, this.bgL + 0.22);
+        const t = Math.pow((1 - L) / 0.28, this.isOled ? 0.58 : 0.72);
+        const lo = this.bgL;
+        const hi = Math.max(0.39, this.bgL + 0.19);
         outL = lo + t * (hi - lo);
         outA = oa * 0.7 + this.bgA * 0.85;
         outB = ob * 0.7 + this.bgB * 0.85;
       } else {
         const t = L / 0.72;
-        const lo = Math.max(0.41, this.bgL + 0.22);
-        const hi = Math.max(0.50, this.bgL + 0.285);
+        const lo = Math.max(0.39, this.bgL + 0.19);
+        const hi = Math.max(0.48, this.bgL + 0.265);
         outL = hi - t * (hi - lo);
         outA = oa * 0.7 + this.bgA * 0.7;
         outB = ob * 0.7 + this.bgB * 0.7;

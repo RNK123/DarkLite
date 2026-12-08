@@ -20,14 +20,17 @@ const SHADOW_PREFIX_TO_ROLE = Object.freeze({
   rb: ROLE.RGB_BG,
   rt: ROLE.RGB_TEXT,
   rr: ROLE.RGB_BORDER,
+  rs: ROLE.RGB_SHADOW,
   hb: ROLE.HSL_BG,
   ht: ROLE.HSL_TEXT,
   hr: ROLE.HSL_BORDER,
+  hs: ROLE.HSL_SHADOW,
   ob: ROLE.OKLCH_BG,
   ot: ROLE.OKLCH_TEXT,
   or: ROLE.OKLCH_BORDER,
+  os: ROLE.OKLCH_SHADOW,
 });
-const CACHED_SHADOW_USE_RE = /var\(\s*--_dl-(rb|rt|rr|hb|ht|hr|ob|ot|or|[btris])-([a-zA-Z0-9_-]+)/g;
+const CACHED_SHADOW_USE_RE = /var\(\s*--_dl-(rb|rt|rr|rs|hb|ht|hr|hs|ob|ot|or|os|[btris])-([a-zA-Z0-9_-]+)/g;
 
 const SESSION_XCSS_KEY = '__dl_xc_v2__';
 const SESSION_XCSS_MAX_ITEM = 300000;
@@ -329,7 +332,15 @@ export const remoteMethods = {
       }
       this._fetchRemoteRaw(imp.url).then((raw) => {
         if (!raw || !this.active || this.mode !== 'dynamic' || this._teardownGen !== gen) return;
-        const opts = { smartIcons: this.transformer.theme.smartIcons, isSubframe: this.isSubframe };
+        const hasPriorDelta = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
+        const opts = {
+          smartIcons: this.transformer.theme.smartIcons,
+          isSubframe: this.isSubframe,
+          seen: {
+            bg: hasPriorDelta, bgImg: hasPriorDelta, shadow: hasPriorDelta,
+            textShadow: hasPriorDelta, border: hasPriorDelta, fill: hasPriorDelta, stroke: hasPriorDelta,
+          },
+        };
         const res = compileCssText(raw, entry.id, this.transformer, this.varGraph, opts, imp.url);
         let css = res.css;
         for (let w = slot.wrappers.length - 1; w >= 0; w--) {
@@ -371,7 +382,10 @@ export const remoteMethods = {
     const opts = {
       smartIcons: this.transformer.theme.smartIcons,
       isSubframe: this.isSubframe,
-      seen: { bg: hasPriorDelta, bgImg: hasPriorDelta, shadow: hasPriorDelta },
+      seen: {
+        bg: hasPriorDelta, bgImg: hasPriorDelta, shadow: hasPriorDelta,
+        textShadow: hasPriorDelta, border: hasPriorDelta, fill: hasPriorDelta, stroke: hasPriorDelta,
+      },
     };
     const rKey = 'r:' + hashString(raw);
     const cachedScan = this.scannedCache.get(rKey) || null;
@@ -446,9 +460,10 @@ export const remoteMethods = {
 
       if (raw === undefined && this.fetchCss) {
         try {
+          const hasPriorDelta = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
           const resp = await this.fetchCss(url, expectedHash);
           if (resp) {
-            if (resp.compiledCss !== undefined && resp.hasVars === false) {
+            if (!hasPriorDelta && resp.compiledCss !== undefined && resp.hasVars === false) {
               precompiled = resp.compiledCss;
             }
             if (typeof resp.css === 'string') {

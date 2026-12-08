@@ -269,9 +269,9 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
     const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
     assert.ok(res.css.includes('.T-ays{background:transparent;border-color:transparent;}'),
       `Gmail Material .T-ays override must emit border-color:transparent so 10px spacer borders stay invisible, got: ${res.css}`);
-    assert.ok(res.css.includes('.T-ays-iP{background:#2a2f32;}'),
+    assert.ok(res.css.includes('.T-ays-iP{background-color:#2a2f32;}'),
       `Gmail .T-ays-iP inner tooltip pill must compile cleanly, got: ${res.css}`);
-    assert.ok(res.css.includes('box-shadow:inset 0 0 0 1px rgba(44,46,47,0.7);'),
+    assert.ok(res.css.includes('box-shadow:inset 0 0 0 1px rgba(24,26,27,0.7);'),
       `Gmail .Di>.amH.J-JN-I-Kq:before inset ring must be darkened, got: ${res.css}`);
     assert.ok(res.css.includes('.after-ext{background-color:#181a1b;color:#e8e6e3;}'),
       `Rules after Closure @external directive must still compile, got: ${res.css}`);

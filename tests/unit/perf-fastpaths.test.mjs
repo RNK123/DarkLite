@@ -51,12 +51,14 @@ describe('Performance fast-path parity (zero compromise)', () => {
       .card { background: #ffffff; border: 1px solid #e5e7eb; border-bottom: 2px dashed rgba(0,0,0,0.15); outline: 1px solid #111111; }
       .grad { background: linear-gradient(90deg, #ffffff, #f3f4f6); }
       .var-border { border: 1px solid var(--bd); }
+      .var-shorthand { border: var(--full-bd); }
       .reset-border { border: none; background: transparent; }
     `;
     const res = compileCssText(css, 1, tr, vg, { smartIcons: true });
     assert.match(res.css, /\.card\{background-color:#[0-9a-f]{6};border-color:#[0-9a-f]{6};border-bottom-color:rgba\([^)]+\);outline-color:#[0-9a-f]{6};\}/);
     assert.match(res.css, /\.grad\{background-image:linear-gradient\(90deg, #[0-9a-f]{6}, #[0-9a-f]{6}\);\}/);
-    assert.match(res.css, /\.var-border\{border:1px solid var\(--_dl-r-bd, var\(--bd\)\);\}/);
+    assert.match(res.css, /\.var-border\{border-color:var\(--_dl-r-bd, var\(--bd\)\);\}/);
+    assert.match(res.css, /\.var-shorthand\{border:var\(--_dl-r-full-bd, var\(--full-bd\)\);\}/);
     assert.ok(!res.css.includes('border:none'), 'border:none is not a color reset and must be skipped');
   });
 

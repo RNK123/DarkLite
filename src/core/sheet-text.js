@@ -2,8 +2,8 @@
 // Lazy-loaded on demand when compiling >= 4 KB inline <style> sheets, cross-origin <link> CSS,
 // or lossy CSSOM pending-substitution shorthands (small pages skip parsing/compiling this module!).
 
-import { isShadowVar, PROP_ROLE } from './constants.js';
-import { splitWhitespaceTopLevel } from './color-parse.js';
+import { ROLE, isShadowVar, PROP_ROLE } from './constants.js';
+import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
 import {
   scanCssText,
   scanFlatBodySlice,
@@ -29,6 +29,8 @@ import {
   resolveRoleOverride,
   rewriteDeclaration,
   shouldSkipMaterialIconFilter,
+  isNonCardShadowSelector,
+  doesBorderMatchBg,
 } from './sheet-decl.js';
 
 const DF_BG_CLIP = 1;
@@ -59,6 +61,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     // Fast path (~95%+ of rules!): skip pre-scan when no geometry/mask/bg-clip/SVG/border-triangle/shadow-border interaction exists!
     const hasShadowAndBg = (dFlags & (DF_SHADOW | DF_BG)) === (DF_SHADOW | DF_BG);
     const hasShadowAndBorder = (dFlags & DF_SHADOW) !== 0 && (dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) !== 0;
+    const hasBgAndBorder = (dFlags & DF_BG) !== 0 && (dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) !== 0;
     const hasMultiBorderOrGeo =
       (dFlags & DF_BORDER_SIDE_MULTI) !== 0 ||
       ((dFlags & DF_BORDER_SIDE) !== 0 && (gFlags !== 0 || (dFlags & DF_BORDER_FULL) !== 0));
@@ -67,6 +70,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       gFlags !== 0 ||
       (dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_COLOR)) !== 0 ||
       hasShadowAndBorder ||
+      hasBgAndBorder ||
       hasMultiBorderOrGeo;
 
     if (!needsComplex) {
@@ -81,6 +85,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         if (hasWhiteBg && shadowVal && hasElevatedDropShadow(shadowVal)) elevateWhite = true;
       }
+      const skipFastShadowRim = (dFlags & DF_SHADOW) !== 0 && isNonCardShadowSelector(fullSel);
+      const fastShadowOpts = skipFastShadowRim
+        ? (opts ? { ...opts, _hasSolidBorder: true } : { _hasSolidBorder: true })
+        : opts;
       let body = '';
       let bgImgOpts = undefined;
       for (let i = 0; i < nDecls; i++) {
@@ -99,7 +107,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           body += `background-color:${transformer.elevatedCss}${d[2] ? '!important' : ''};`;
           continue;
         }
-        let declOpts = opts;
+        let declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow') ? fastShadowOpts : opts;
         if ((prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && (d[1].indexOf('url(') !== -1 || d[1].indexOf('URL(') !== -1)) {
           if (bgImgOpts === undefined) {
             let hasOwnBgOrColor = false;
@@ -122,6 +130,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     let isMaskIconRule = false;
     let rawStrokeVal = '';
     let rawFillVal = '';
+    let ruleBgRaw = '';
     let transpBorderSides = 0;
     let solidBorderSides = 0;
     let solidBorderVal = '';
@@ -143,16 +152,22 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         rawStrokeVal = v;
       } else if (p === 'fill') {
         rawFillVal = v;
+      } else if (p === 'background-color') {
+        ruleBgRaw = v.trim().toLowerCase();
+      } else if (p === 'background' && !ruleBgRaw) {
+        const tv = v.trim();
+        if (tv && tv.indexOf('url(') === -1 && tv.indexOf('gradient(') === -1) ruleBgRaw = tv.toLowerCase();
       } else if (BORDER_SIDE_ALL_PROPS.has(p)) {
         if (/\bdouble\b/i.test(v)) hasDoubleBorder = true;
         if (/\btransparent\b/i.test(v)) transpBorderSides++;
         else if (!/^\s*none\s*$/i.test(v)) { solidBorderSides++; solidBorderVal = v; }
-      } else if (p === 'border') {
+      } else if (p === 'border' || p === 'border-color') {
         if (/\btransparent\b/i.test(v)) transpBorderSides += 3;
         else if (!/^\s*(?:none|0(?:px)?)\s*$/i.test(v) && !/\bnone\b/i.test(v)) hasFullBorderDecl = true;
       }
     }
 
+    const ruleBgRgb = ruleBgRaw && ruleBgRaw.indexOf('var(') === -1 ? parseColor(ruleBgRaw) : null;
     const isZeroBox = !!(gFlags & G_ZERO);
     const isSmallIconBox = !!(gFlags & G_SMALL_W) && !!(gFlags & G_SMALL_H);
     const isThinBarRule = isThinBarGeometry(gFlags, fullSel);
@@ -169,14 +184,14 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       (isZeroBox && solidBorderSides >= 1 && transpBorderSides >= 1) ||
       (solidBorderSides === 1 && transpBorderSides >= 2 && hasThickOrMissingBorderWidth(solidBorderVal));
     const isPartialIconBorder = !isTriangleRule && isSmallIconBox && solidBorderSides >= 1 && (solidBorderSides <= 2 || hasDoubleBorder);
-    const hasSolidAllSidesBorder = hasFullBorderDecl || solidBorderSides >= 4;
+    const hasAnyBorderOrNonCard = hasFullBorderDecl || solidBorderSides >= 1 || isNonCardShadowSelector(fullSel);
     const needsRoleCtx = isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasSvgPaint;
     const roleCtx = needsRoleCtx ? {
       isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
       hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: true,
     } : null;
-    const shadowOpts = (isThinBarRule || hasSolidAllSidesBorder)
-      ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder })
+    const shadowOpts = (isThinBarRule || hasAnyBorderOrNonCard)
+      ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: hasAnyBorderOrNonCard } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: hasAnyBorderOrNonCard })
       : opts;
 
     let body = '';
@@ -194,7 +209,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(val)) {
         seen.bg = true;
-        body += `${prop}:${transformer.elevatedCss}${imp ? '!important' : ''};`;
+        body += `background-color:${transformer.elevatedCss}${imp ? '!important' : ''};`;
         continue;
       }
       if (prop === 'border-color') {
@@ -225,7 +240,21 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           continue;
         }
       }
-      const roleOverride = roleCtx ? resolveRoleOverride(prop, val, roleCtx) : 0;
+      let roleOverride = roleCtx ? resolveRoleOverride(prop, val, roleCtx) : 0;
+      if (!roleOverride && ruleBgRaw && prop.startsWith('border') && doesBorderMatchBg(ruleBgRaw, ruleBgRgb, prop, val)) {
+        if (elevateWhite && isPureWhiteBg(ruleBgRaw)) {
+          seen.border = true;
+          const targetProp = prop === 'border' ? 'border-color' : (prop.endsWith('-color') ? prop : prop + '-color');
+          const declVal = `${transformer.elevatedCss}${imp ? '!important' : ''};`;
+          if (targetProp === 'border-top-color') btc = declVal;
+          else if (targetProp === 'border-right-color') brc = declVal;
+          else if (targetProp === 'border-bottom-color') bbc = declVal;
+          else if (targetProp === 'border-left-color') blc = declVal;
+          else body += `${targetProp}:${declVal}`;
+          continue;
+        }
+        roleOverride = ROLE.BG;
+      }
       const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow')
         ? shadowOpts
         : (prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, decls.some((x) => x[0] === 'background-color' || x[0] === 'color'))
@@ -440,8 +469,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           const canCacheBody = rawBody !== null &&
             !flatRes.hasVarDef &&
             flatRes.gFlags === 0 &&
-            (flatRes.dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_COLOR | DF_BORDER_SIDE_MULTI)) === 0 &&
-            !((flatRes.dFlags & DF_SHADOW) !== 0 && (flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) !== 0) &&
+            (flatRes.dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_SHADOW | DF_BORDER_COLOR | DF_BORDER_SIDE_MULTI)) === 0 &&
+            !((flatRes.dFlags & DF_BG) !== 0 && (flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) !== 0) &&
             !((flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) === (DF_BORDER_SIDE | DF_BORDER_FULL)) &&
             bodyCache.size < 512;
 

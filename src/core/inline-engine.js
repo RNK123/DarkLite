@@ -646,7 +646,14 @@ export class InlineEngine {
     clearAttrRefs(this.invertedImgs, 'data-dl-inv');
     clearAttrRefs(this.dimmedEls, 'data-dl-dim');
     clearAttrRefs(this.onLightEls, 'data-dl-on-light');
-    clearAttrRefs(this.invCtrlEls, 'data-dl-inv-ctrl');
+    for (const ref of this.invCtrlEls) {
+      const el = ref.deref();
+      if (el) {
+        el.removeAttribute('data-dl-inv-ctrl');
+        el.removeAttribute('data-dl-inv-bd');
+      }
+    }
+    this.invCtrlEls.clear();
     clearAttrRefs(this.pseudoBarEls, 'data-dl-pseudo-bar');
     clearAttrRefs(this.blendNormEls, 'data-dl-blend-norm');
 

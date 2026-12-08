@@ -51,30 +51,89 @@ const BORDER_SHORTHAND_COLOR_PROP = new Map([
   ['border-inline-start', 'border-inline-start-color'],
   ['border-inline-end', 'border-inline-end-color'],
   ['outline', 'outline-color'],
+  ['column-rule', 'column-rule-color'],
 ]);
 const BORDER_STYLE_VISIBLE = new Set([
   'solid', 'dashed', 'dotted', 'double', 'groove', 'ridge', 'inset', 'outset', 'hidden',
 ]);
 const BORDER_WIDTH_RE = /^(?:0|(?:\d*\.?\d+)(?:px|em|rem|pt|%|cm|mm|in|ch|ex)|thin|medium|thick)$/i;
+const BORDER_WIDTH_FN_RE = /^(?:calc|min|max|clamp)\(/i;
+const COLOR_FN_PREFIX_RE = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\(/i;
 const BORDER_RESET_KW = new Set(['none', 'transparent', 'currentcolor', 'inherit', 'initial', 'unset', 'revert']);
+const TEXT_DEC_NON_COLOR_KW = new Set([
+  'underline', 'overline', 'line-through', 'blink',
+  'solid', 'double', 'dotted', 'dashed', 'wavy',
+  'auto', 'from-font',
+]);
+const NON_CARD_SHADOW_SEL_RE = /(?:^|[\s>+~,(])(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[>+~),\s])/i;
 
-function tryNarrowBorderColor(val, role, transformer) {
-  if (val.indexOf('var(') !== -1 || val.indexOf('VAR(') !== -1 || val.indexOf('calc(') !== -1) return null;
+export function isNonCardShadowSelector(sel) {
+  if (!sel) return false;
+  // Check the final compound selector(s) in a selector list: if every subject is media/nav/form/button/link, skip synthetic rim
+  const parts = sel.split(',');
+  for (let i = 0; i < parts.length; i++) {
+    const s = parts[i].trim();
+    if (!s) continue;
+    // Extract subject (after last combinator)
+    const m = s.match(/([a-zA-Z0-9_*:#.\[\]="'~\-()]+)$/);
+    const subject = m ? m[1] : s;
+    if (!/^(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[])/i.test(subject)) {
+      return false;
+    }
+  }
+  return parts.length > 0 && NON_CARD_SHADOW_SEL_RE.test(sel);
+}
+
+export function extractBorderColorToken(prop, val) {
+  if (!val) return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (!BORDER_SHORTHAND_COLOR_PROP.has(prop)) return trimmed;
+  const toks = splitWhitespaceTopLevel(trimmed);
+  let colorTok = '';
+  for (let i = 0; i < toks.length; i++) {
+    const lt = toks[i].toLowerCase();
+    if (BORDER_STYLE_VISIBLE.has(lt) || BORDER_WIDTH_RE.test(lt) || BORDER_WIDTH_FN_RE.test(lt)) continue;
+    if (BORDER_RESET_KW.has(lt)) return '';
+    if (colorTok) return '';
+    colorTok = toks[i];
+  }
+  return colorTok;
+}
+
+export function doesBorderMatchBg(bgVal, bgRgb, borderProp, borderVal) {
+  if (!bgVal || !borderVal) return false;
+  const cTok = extractBorderColorToken(borderProp, borderVal);
+  if (!cTok) return false;
+  if (cTok.toLowerCase() === bgVal) return true;
+  if (!bgRgb || cTok.indexOf('var(') !== -1 || cTok.indexOf('VAR(') !== -1) return false;
+  const bp = parseColor(cTok);
+  return !!bp && bp[3] >= 0.85 &&
+    Math.abs(bp[0] - bgRgb[0]) <= 2 &&
+    Math.abs(bp[1] - bgRgb[1]) <= 2 &&
+    Math.abs(bp[2] - bgRgb[2]) <= 2;
+}
+
+function tryNarrowBorderColor(val, role, transformer, onVarUse, opts) {
+  const hasVar = val.indexOf('var(') !== -1 || val.indexOf('VAR(') !== -1;
+  const hasMathFn = !hasVar && (val.indexOf('calc(') !== -1 || val.indexOf('min(') !== -1 || val.indexOf('max(') !== -1 || val.indexOf('clamp(') !== -1);
   // Zero-alloc fast path for the overwhelmingly common `1px solid #hex` / `1px solid rgba(...)` / `8px solid transparent` pattern!
-  const sp1 = val.indexOf(' ');
-  if (sp1 > 0) {
-    const t0 = val.slice(0, sp1);
-    const sp2 = val.indexOf(' ', sp1 + 1);
-    if (sp2 > sp1 + 1 && BORDER_WIDTH_RE.test(t0)) {
-      const t1 = val.slice(sp1 + 1, sp2).toLowerCase();
-      if (BORDER_STYLE_VISIBLE.has(t1)) {
-        const rest = val.slice(sp2 + 1).trim();
-        if (rest) {
-          const lrest = rest.toLowerCase();
-          if (lrest === 'transparent' || lrest === 'currentcolor') return '\x02' + lrest;
-          if (!BORDER_RESET_KW.has(lrest) &&
-              (rest.indexOf(' ') === -1 || (rest.indexOf('(') !== -1 && findMatchingParen(rest, rest.indexOf('(')) === rest.length - 1))) {
-            return transformer.transformCss(rest, role);
+  if (!hasVar && !hasMathFn) {
+    const sp1 = val.indexOf(' ');
+    if (sp1 > 0) {
+      const t0 = val.slice(0, sp1);
+      const sp2 = val.indexOf(' ', sp1 + 1);
+      if (sp2 > sp1 + 1 && BORDER_WIDTH_RE.test(t0)) {
+        const t1 = val.slice(sp1 + 1, sp2).toLowerCase();
+        if (BORDER_STYLE_VISIBLE.has(t1)) {
+          const rest = val.slice(sp2 + 1).trim();
+          if (rest) {
+            const lrest = rest.toLowerCase();
+            if (lrest === 'transparent' || lrest === 'currentcolor') return '\x02' + lrest;
+            if (!BORDER_RESET_KW.has(lrest) &&
+                (rest.indexOf(' ') === -1 || (rest.indexOf('(') !== -1 && findMatchingParen(rest, rest.indexOf('(')) === rest.length - 1))) {
+              return transformer.transformCss(rest, role);
+            }
           }
         }
       }
@@ -85,10 +144,12 @@ function tryNarrowBorderColor(val, role, transformer) {
   if (n < 1 || n > 3) return null;
   let colorTok = null;
   let resetColor = null;
+  let hasStyle = false;
   for (let i = 0; i < n; i++) {
     const tk = toks[i];
     const lt = tk.toLowerCase();
-    if (BORDER_STYLE_VISIBLE.has(lt) || BORDER_WIDTH_RE.test(lt)) continue;
+    if (BORDER_STYLE_VISIBLE.has(lt)) { hasStyle = true; continue; }
+    if (BORDER_WIDTH_RE.test(lt) || BORDER_WIDTH_FN_RE.test(lt)) continue;
     if (lt === 'transparent' || lt === 'currentcolor') {
       if (colorTok !== null || resetColor !== null) return null;
       resetColor = lt;
@@ -99,6 +160,36 @@ function tryNarrowBorderColor(val, role, transformer) {
   }
   if (resetColor !== null) return '\x02' + resetColor;
   if (!colorTok) return null;
+  if (colorTok.indexOf('var(') !== -1 || colorTok.indexOf('VAR(') !== -1) {
+    // Only narrow var()-bearing border shorthands when a style keyword or explicit color fn proves it's a color token
+    // (never narrow `border: var(--full-border-shorthand)`!).
+    if (!hasStyle && !COLOR_FN_PREFIX_RE.test(colorTok)) return null;
+    const res = rewriteCssValue(colorTok, role, transformer, onVarUse, opts);
+    return res.changed ? { v: res.value } : null;
+  }
+  return transformer.transformCss(colorTok, role);
+}
+
+function tryNarrowTextDecorationColor(val, role, transformer, onVarUse, opts) {
+  const toks = splitWhitespaceTopLevel(val);
+  const n = toks.length;
+  if (n < 2 || n > 4) return null;
+  let colorTok = null;
+  let hasKw = false;
+  for (let i = 0; i < n; i++) {
+    const tk = toks[i];
+    const lt = tk.toLowerCase();
+    if (TEXT_DEC_NON_COLOR_KW.has(lt)) { hasKw = true; continue; }
+    if (BORDER_WIDTH_RE.test(lt) || BORDER_WIDTH_FN_RE.test(lt)) continue;
+    if (BORDER_RESET_KW.has(lt) || colorTok !== null) return null;
+    colorTok = tk;
+  }
+  if (!colorTok) return null;
+  if (colorTok.indexOf('var(') !== -1 || colorTok.indexOf('VAR(') !== -1) {
+    if (!hasKw && !COLOR_FN_PREFIX_RE.test(colorTok)) return null;
+    const res = rewriteCssValue(colorTok, role, transformer, onVarUse, opts);
+    return res.changed ? { v: res.value } : null;
+  }
   return transformer.transformCss(colorTok, role);
 }
 
@@ -447,7 +538,8 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           if (hc0 === 1) {
             const lv = hit.slice(1);
             if (seen) {
-              if ((prop === 'background-color' || prop === 'background') && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
+              if (prop === 'background-color' && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
+              if (prop === 'background' && (lv === 'transparent' || lv === 'none') && !seen.bg && !seen.bgImg) return '';
               if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
               if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && lv === 'none' && !seen.shadow) return '';
               if (prop === 'text-shadow' && lv === 'none' && !seen.textShadow) return '';
@@ -483,6 +575,12 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
         if (onVarUse) {
           const uses = hit.u;
           for (let k = 0; k < uses.length; k += 2) onVarUse(uses[k], uses[k + 1]);
+        }
+        if (hit.bg3 !== undefined) {
+          const hadBgImg = !!(seen && seen.bgImg);
+          markSeenProp(seen, 'background');
+          const imp = important ? '!important' : '';
+          return hadBgImg ? `background-color:${hit.bg3}${imp};background-image:none${imp};` : `background-color:${hit.bg3}${imp};`;
         }
         markSeenProp(seen, prop);
         return important ? hit.i : hit.o;
@@ -523,24 +621,60 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     return '';
   }
 
-  // Fast path 3: narrow static `border`/`border-*`/`outline` shorthands to `*-color` longhands!
-  // Eliminates 10 wasted `border-*`/`border-image-*` longhands per rule in Blink CSSParser + RuleSet,
-  // AND preserves `8px solid transparent` / `1px solid currentcolor` color resets over earlier border rules!
-  if (roleOverride === 0) {
+  // Fast path 3: narrow `border`/`border-*`/`outline`/`column-rule`/`text-decoration` shorthands to `*-color` longhands
+  // (including `var()` / `calc()` widths!), preventing later `border: none` / `border-width: 0` / `outline: none` / `text-decoration: none`
+  // author rules from being clobbered by adoptedStyleSheets!
+  if (roleOverride === 0 || roleOverride === ROLE.BG) {
     const narrowBorderProp = BORDER_SHORTHAND_COLOR_PROP.get(prop);
     if (narrowBorderProp) {
-      const tColor = tryNarrowBorderColor(val, role, transformer);
+      let narrowUses = null;
+      const narrowVarCb = propMap && roleOverride === 0
+        ? (vn, vr) => {
+            if (!narrowUses) narrowUses = [];
+            narrowUses.push(vn, vr);
+            if (onVarUse) onVarUse(vn, vr);
+          }
+        : onVarUse;
+      const tColor = tryNarrowBorderColor(val, role, transformer, narrowVarCb, opts);
       if (tColor !== null) {
-        if (tColor.charCodeAt(0) === 2) {
-          const resetDecl = `${narrowBorderProp}:${tColor.slice(1)}`;
-          if (propMap && propMap.size < 512) propMap.set(val, '\x02' + resetDecl);
-          if (seen && !seen.border) return '';
-          return `${resetDecl}${important ? '!important' : ''};`;
+        if (typeof tColor === 'string') {
+          if (tColor.charCodeAt(0) === 2) {
+            const resetDecl = `${narrowBorderProp}:${tColor.slice(1)}`;
+            if (propMap && roleOverride === 0 && propMap.size < 512) propMap.set(val, '\x02' + resetDecl);
+            if (seen && !seen.border) return '';
+            return `${resetDecl}${important ? '!important' : ''};`;
+          }
+          markSeenProp(seen, prop);
+          const o = `${narrowBorderProp}:${tColor};`;
+          const impStr = `${narrowBorderProp}:${tColor}!important;`;
+          if (propMap && roleOverride === 0 && propMap.size < 512) propMap.set(val, o);
+          return important ? impStr : o;
         }
         markSeenProp(seen, prop);
-        const o = `${narrowBorderProp}:${tColor};`;
-        const impStr = `${narrowBorderProp}:${tColor}!important;`;
-        if (propMap && propMap.size < 512) propMap.set(val, o);
+        const o = `${narrowBorderProp}:${tColor.v};`;
+        const impStr = `${narrowBorderProp}:${tColor.v}!important;`;
+        if (propMap && roleOverride === 0 && propMap.size < 512) {
+          propMap.set(val, narrowUses ? { o, i: impStr, u: narrowUses } : o);
+        }
+        return important ? impStr : o;
+      }
+    } else if (prop === 'text-decoration' && roleOverride === 0) {
+      let narrowUses = null;
+      const narrowVarCb = propMap
+        ? (vn, vr) => {
+            if (!narrowUses) narrowUses = [];
+            narrowUses.push(vn, vr);
+            if (onVarUse) onVarUse(vn, vr);
+          }
+        : onVarUse;
+      const tColor = tryNarrowTextDecorationColor(val, role, transformer, narrowVarCb, opts);
+      if (tColor !== null) {
+        const cv = typeof tColor === 'string' ? tColor : tColor.v;
+        const o = `text-decoration-color:${cv};`;
+        const impStr = `text-decoration-color:${cv}!important;`;
+        if (propMap && propMap.size < 512) {
+          propMap.set(val, narrowUses ? { o, i: impStr, u: narrowUses } : o);
+        }
         return important ? impStr : o;
       }
     }
@@ -578,15 +712,20 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     // shorthand cross-layer resets when an earlier rule emitted the opposite background layer!)
     let emitProp = prop;
     let cacheTag = 0;
-    if (prop === 'background' && roleOverride === 0 && !iconFilterDecl && !capturedUses) {
+    if (prop === 'background' && roleOverride === 0 && !iconFilterDecl) {
       const tv = val.trim();
-      if (tv.indexOf(',') === -1 && tv.indexOf('/') === -1 && tv.indexOf('url(') === -1 && tv.indexOf('URL(') === -1 &&
+      const parenIdx = tv.indexOf('(');
+      const isSingleFn = parenIdx !== -1 && findMatchingParen(tv, parenIdx) === tv.length - 1;
+      if (!capturedUses && tv.indexOf('/') === -1 && tv.indexOf('url(') === -1 && tv.indexOf('URL(') === -1 &&
           tv.indexOf('var(') === -1 && tv.indexOf('VAR(') === -1 &&
-          (tv.indexOf(' ') === -1 || (tv.indexOf('(') !== -1 && findMatchingParen(tv, tv.indexOf('(')) === tv.length - 1)) &&
+          (isSingleFn || (tv.indexOf(' ') === -1 && tv.indexOf(',') === -1)) &&
           parseColor(tv) !== null) {
         emitProp = 'background-color';
         cacheTag = 3;
-      } else if (isSingleStaticGradient(tv)) {
+      } else if (isSingleFn && COLOR_FN_PREFIX_RE.test(tv)) {
+        emitProp = 'background-color';
+        cacheTag = 3;
+      } else if (!capturedUses && isSingleStaticGradient(tv)) {
         emitProp = 'background-image';
         const ltv = tv.toLowerCase();
         if (ltv.indexOf('transparent') !== -1 || ltv.indexOf('rgba(') !== -1 || ltv.indexOf('hsla(') !== -1 || ltv.indexOf('/') !== -1) {
@@ -611,7 +750,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
         for (const k of propMap.keys()) { propMap.delete(k); if (--drop <= 0) break; }
       }
       if (cacheTag === 3) {
-        propMap.set(val, '\x03' + res.value);
+        propMap.set(val, capturedUses ? { bg3: res.value, u: capturedUses } : ('\x03' + res.value));
       } else if (cacheTag === 4) {
         propMap.set(val, '\x04' + res.value);
       } else if (capturedUses || iconFilter) {
@@ -635,7 +774,8 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     if (lv === 'transparent' || lv === 'none' || lv === 'inherit' || lv === 'unset' || lv === 'currentcolor' || lv === 'revert') {
       if (propMap && propMap.size < 512) propMap.set(val, '\x01' + res.value);
       if (seen) {
-        if ((prop === 'background-color' || prop === 'background') && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
+        if (prop === 'background-color' && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
+        if (prop === 'background' && (lv === 'transparent' || lv === 'none') && !seen.bg && !seen.bgImg) return '';
         if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
         if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && lv === 'none' && !seen.shadow) return '';
         if (prop === 'text-shadow' && lv === 'none' && !seen.textShadow) return '';

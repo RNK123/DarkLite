@@ -329,9 +329,18 @@ export const inlineStyleMethods = {
           }
         }
       }
+      let valOpts = opts;
+      if (prop === 'box-shadow' || prop === '-webkit-box-shadow') {
+        const tag = el.tagName;
+        const skipRim =
+          tag === 'IMG' || tag === 'VIDEO' || tag === 'SVG' || tag === 'HEADER' || tag === 'NAV' ||
+          tag === 'FOOTER' || tag === 'BUTTON' || tag === 'INPUT' || tag === 'A' ||
+          !!(style.getPropertyValue('border-top-style') && style.getPropertyValue('border-top-style') !== 'none' && style.getPropertyValue('border-top-style') !== 'hidden');
+        if (skipRim) valOpts = opts ? { ...opts, _hasSolidBorder: true } : { _hasSolidBorder: true };
+      }
       const res = prop === 'text-shadow'
-        ? rewriteTextShadow(curVal, this.transformer, onVarUse, opts)
-        : rewriteCssValue(curVal, effRole, this.transformer, onVarUse, opts);
+        ? rewriteTextShadow(curVal, this.transformer, onVarUse, valOpts)
+        : rewriteCssValue(curVal, effRole, this.transformer, onVarUse, valOpts);
       if (res.changed && res.value !== curVal) {
         this._writeInlineProp(el, prop, res.value, curPrio, curVal, curPrio, true);
         mutated = true;

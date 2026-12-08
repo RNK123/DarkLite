@@ -26,7 +26,6 @@ const GRADIENT_FN_SET = new Set([
 const SHADOW_LEN_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|pt|cm|mm|in|vw|vh|%)?$/i;
 const GRAD_DIR_RE = /^(?:to\s+|in\s+|circle\b|ellipse\b|closest-|farthest-|at\s+|from\s+|[+-]?(?:\d+\.?\d*|\.\d+)(?:deg|rad|grad|turn)\b)/i;
 const FROM_REL_RE = /^\s*from\s+/i;
-const SHADOW_VAR_SKIP_RE = /(?:primary|accent|brand|success|error|warn|danger|info|green|blue|red|purple|yellow|orange|focus|ring)/i;
 const NON_COLOR_UNIT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:px|rem|em|vh|vw|dvh|svh|lvh|ch|ex|vmin|vmax|ms|s|fr|%|deg|rad|turn|pt|cm|mm|in)?$/i;
 const NON_TRIPLET_UNIT_RE = /(?:px|rem|em|vh|vw|ch|ex|vmin|vmax|ms|fr)\b/i;
 
@@ -37,11 +36,12 @@ function isIdentChar(cc) {
 function tripletRoleFor(fn, role) {
   const base =
     role === ROLE.TEXT || role === ROLE.RGB_TEXT || role === ROLE.HSL_TEXT || role === ROLE.OKLCH_TEXT ? 'T' :
-    role === ROLE.BORDER || role === ROLE.RGB_BORDER || role === ROLE.HSL_BORDER || role === ROLE.OKLCH_BORDER || role === ROLE.SHADOW ? 'R' :
+    role === ROLE.SHADOW || role === ROLE.RGB_SHADOW || role === ROLE.HSL_SHADOW || role === ROLE.OKLCH_SHADOW ? 'S' :
+    role === ROLE.BORDER || role === ROLE.RGB_BORDER || role === ROLE.HSL_BORDER || role === ROLE.OKLCH_BORDER ? 'R' :
     'B';
-  if (fn === 'rgb' || fn === 'rgba') return base === 'T' ? ROLE.RGB_TEXT : base === 'R' ? ROLE.RGB_BORDER : ROLE.RGB_BG;
-  if (fn === 'hsl' || fn === 'hsla') return base === 'T' ? ROLE.HSL_TEXT : base === 'R' ? ROLE.HSL_BORDER : ROLE.HSL_BG;
-  if (fn === 'oklch') return base === 'T' ? ROLE.OKLCH_TEXT : base === 'R' ? ROLE.OKLCH_BORDER : ROLE.OKLCH_BG;
+  if (fn === 'rgb' || fn === 'rgba') return base === 'T' ? ROLE.RGB_TEXT : base === 'S' ? ROLE.RGB_SHADOW : base === 'R' ? ROLE.RGB_BORDER : ROLE.RGB_BG;
+  if (fn === 'hsl' || fn === 'hsla') return base === 'T' ? ROLE.HSL_TEXT : base === 'S' ? ROLE.HSL_SHADOW : base === 'R' ? ROLE.HSL_BORDER : ROLE.HSL_BG;
+  if (fn === 'oklch') return base === 'T' ? ROLE.OKLCH_TEXT : base === 'S' ? ROLE.OKLCH_SHADOW : base === 'R' ? ROLE.OKLCH_BORDER : ROLE.OKLCH_BG;
   return role;
 }
 
@@ -563,13 +563,12 @@ function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null)
   const isInsetRing = hasGeo && isInset && x === 0 && y === 0 && blur === 0 && spread > 0;
   const isInsetHighlight = hasGeo && isInset && !isInsetRing;
   const isBarClone = thinBarShadow && hasGeo && !isInset && blur === 0 && (x !== 0 || y !== 0);
-  const isElevatedDropGeo = hasGeo && !isInset && (blur >= 3 || (blur >= 2 && (Math.abs(y) >= 1 || spread > 0)));
+  // Only genuine non-directional card elevation drop shadows qualify for an outer rim:
+  // skip tiny 1-2px button/input shadows and negative-spread directional edge shadows (e.g. sticky headers).
+  const isElevatedDropGeo = hasGeo && !isInset && spread >= 0 && (blur >= 4 || (blur >= 3 && (Math.abs(y) >= 1 || spread > 0)));
 
   if (state && (isOuterRing || isInsetRing)) {
     state.hasRing = true;
-  }
-  if (state && isElevatedDropGeo && layer.indexOf('var(') !== -1 && !SHADOW_VAR_SKIP_RE.test(layer)) {
-    state.hasElevatedDrop = true;
   }
 
   return function transformBoxShadowColor(rawColor, transformer, channelsOnly = false) {
@@ -580,7 +579,7 @@ function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null)
     const spreadCh = Math.max(r, g, b) - Math.min(r, g, b);
     const lum = relativeLuminance(r, g, b);
 
-    if (state && isElevatedDropGeo && lum < 0.55 && spreadCh <= 68 && (channelsOnly || a >= 0.015)) {
+    if (state && isElevatedDropGeo && lum < 0.55 && spreadCh <= 68 && (channelsOnly || a >= 0.04)) {
       state.hasElevatedDrop = true;
     }
 
@@ -772,7 +771,7 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER) {
+  if (role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER || role === ROLE.RGB_SHADOW) {
     const parsed = parseBareRgbTriplet(trimmed);
     if (parsed) {
       const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
@@ -786,7 +785,7 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
     return null;
   }
 
-  if (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER) {
+  if (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER || role === ROLE.HSL_SHADOW) {
     const parsed = parseBareHslTriplet(trimmed);
     if (parsed) {
       const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
@@ -800,7 +799,7 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
     return null;
   }
 
-  if (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER) {
+  if (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER || role === ROLE.OKLCH_SHADOW) {
     const parsed = parseBareOklchTriplet(trimmed);
     if (parsed) {
       const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);

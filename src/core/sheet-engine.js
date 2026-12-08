@@ -3,7 +3,7 @@
 // delta rules, preserving @media/@supports/@container/@layer/@scope & CSS nesting.
 
 import { ROLE, isShadowVar } from './constants.js';
-import { splitWhitespaceTopLevel } from './color-parse.js';
+import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
 import { mightBeColorVarValue } from './css-value.js';
 import /*@lazy*/ { compileCssText as _compileCssText } from './sheet-text.js';
 import {
@@ -35,6 +35,8 @@ import {
   resolveRoleOverride,
   rewriteDeclaration,
   shouldSkipMaterialIconFilter,
+  isNonCardShadowSelector,
+  doesBorderMatchBg,
 } from './sheet-decl.js';
 import { buildOverlayCss, buildBaseCss, buildFilterModeCss, hashString } from './sheet-base-css.js';
 
@@ -205,11 +207,11 @@ function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer
 
   let isTriangleBorder = false;
   let isPartialIconBorder = false;
-  let hasSolidAllSidesBorder = false;
+  let hasAnySolidBorder = false;
   let preBtc = null, preBrc = null, preBbc = null, preBlc = null;
   if (hasBorderColor) {
     // Only pre-read border-*-color sides that actually exist (and cache them for Pass 2!)
-    const needBorderPre = (borderSideMask === 15 && hasShadow) || isZeroBox || isSmallIconBox || (borderSideMask !== 1 && borderSideMask !== 2 && borderSideMask !== 4 && borderSideMask !== 8);
+    const needBorderPre = hasShadow || isZeroBox || isSmallIconBox || (borderSideMask !== 1 && borderSideMask !== 2 && borderSideMask !== 4 && borderSideMask !== 8);
     if (needBorderPre) {
       preBtc = (borderSideMask & 1) ? style.getPropertyValue('border-top-color') : '';
       preBrc = (borderSideMask & 2) ? style.getPropertyValue('border-right-color') : '';
@@ -222,9 +224,10 @@ function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer
         if (sv === 'transparent' || sv.trim().toLowerCase() === 'transparent') transpSides++;
         else { solidSides++; solidSideIdx = s; }
       }
-      if (solidSides === 4 && hasShadow) {
-        const st = style.getPropertyValue('border-top-style');
-        if (st && st !== 'none' && st !== 'hidden') hasSolidAllSidesBorder = true;
+      if (solidSides >= 1 && hasShadow) {
+        const sideProp = solidSideIdx === 0 ? 'border-top-style' : solidSideIdx === 1 ? 'border-right-style' : solidSideIdx === 2 ? 'border-bottom-style' : 'border-left-style';
+        const st = style.getPropertyValue(sideProp);
+        if (st && st !== 'none' && st !== 'hidden') hasAnySolidBorder = true;
       }
       if (solidSides >= 1 && transpSides >= 1 && isZeroBox) {
         isTriangleBorder = true;
@@ -244,13 +247,24 @@ function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer
     }
   }
 
+  let ruleBgRaw = '';
+  let ruleBgRgb = null;
+  if (hasBgColorProp && hasBorderColor) {
+    const rawBg = (style.getPropertyValue('background-color') || '').trim().toLowerCase();
+    if (rawBg && rawBg !== 'initial' && rawBg !== 'transparent' && rawBg !== 'rgba(0, 0, 0, 0)') {
+      ruleBgRaw = rawBg;
+      if (rawBg.indexOf('var(') === -1) ruleBgRgb = parseColor(rawBg);
+    }
+  }
+
   const needsRoleCtx = isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasStroke || hasFill;
   const roleCtx = needsRoleCtx ? {
     isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
     hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: false,
   } : null;
-  const shadowOpts = (isThinBarRule || hasSolidAllSidesBorder)
-    ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder })
+  const skipShadowRim = hasAnySolidBorder || (hasShadow && isNonCardShadowSelector(selector));
+  const shadowOpts = (isThinBarRule || skipShadowRim)
+    ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: skipShadowRim } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: skipShadowRim })
     : opts;
   let skipIconFilter = false;
   if (hasBgImgProp && opts && opts.smartIcons) {
@@ -364,7 +378,20 @@ function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer
       }
     }
 
-    const roleOverride = roleCtx ? resolveRoleOverride(prop, val, roleCtx) : 0;
+    let roleOverride = roleCtx ? resolveRoleOverride(prop, val, roleCtx) : 0;
+    if (!roleOverride && ruleBgRaw && prop.startsWith('border') && doesBorderMatchBg(ruleBgRaw, ruleBgRgb, prop, val)) {
+      if (elevateWhite && isPureWhiteBg(ruleBgRaw)) {
+        if (seen) seen.border = true;
+        const declVal = `${transformer.elevatedCss}${imp ? '!important' : ''};`;
+        if (prop === 'border-top-color') btc = declVal;
+        else if (prop === 'border-right-color') brc = declVal;
+        else if (prop === 'border-bottom-color') bbc = declVal;
+        else if (prop === 'border-left-color') blc = declVal;
+        else body += `${prop}:${declVal}`;
+        continue;
+      }
+      roleOverride = ROLE.BG;
+    }
     const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow')
       ? shadowOpts
       : (prop === 'background-image' || prop === 'background') ? bgImgOpts : opts;

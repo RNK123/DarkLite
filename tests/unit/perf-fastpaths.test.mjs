@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { ROLE } from '../../src/core/constants.js';
 import { ThemeTransformer } from '../../src/core/color-math.js';
 import { VarGraph } from '../../src/core/var-graph.js';
-import { compileCssText } from '../../src/core/sheet-engine.js';
+import { compileCssText, compileCssomSheet, compileDeferredCssomMedia } from '../../src/core/sheet-engine.js';
+import { isForcedColorsOnlyMedia } from '../../src/core/sheet-decl.js';
 import { scanCssText } from '../../src/core/css-text-parser.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
+import { remoteMethods } from '../../src/core/engine-remote.js';
+import { getHostDeltas, putHostDelta, clearHostDeltas, hostDeltaCount } from '../../src/extension/bg-host-cache.js';
 
 describe('Performance fast-path parity (zero compromise)', () => {
   it('flat streaming compiler + flatTemplate re-theme match full scanCssText output exactly', () => {
@@ -314,5 +317,176 @@ describe('Performance fast-path parity (zero compromise)', () => {
       if (prevWin === undefined) delete globalThis.window;
       else globalThis.window = prevWin;
     }
+  });
+
+  it('single-pass streaming compiler matches AST compiler byte-for-byte across @media, nesting, comments, quotes, data: URIs, and sharedBodyCache', () => {
+    const css = [
+      '@layer base, components;',
+      '@property --accent { syntax: "<color>"; inherits: true; initial-value: #2563eb; }',
+      ':root { --bg: #ffffff; --fg: #202124; --bd: #dadce0; }',
+      // Long stretch of layout-only rules to trigger O(1) multi-rule fast-forward
+      ...Array.from({ length: 20 }, (_, i) => `.lay-${i} { display: flex; align-items: center; gap: ${i}px; padding: 8px 12px; }`),
+      '/* comment before rule */ .commented { /* inline comment */ color: #111111; background-color: #ffffff; }',
+      '.quoted::before { content: "} not a brace { color: red;"; display: inline-block; }',
+      '.quoted-color::after { content: "x"; color: #222222; }',
+      '.data-uri { background-image: url(data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cpath%20fill=%22%23000%22%20d=%22M0%200h10v10H0z%22/%3E%3C/svg%3E); }',
+      '.card-a { box-shadow: 0 2px 6px rgba(0,0,0,0.18); }',
+      '.card-b { box-shadow: 0 2px 6px rgba(0,0,0,0.18); }',
+      'button.flat-btn { box-shadow: 0 2px 6px rgba(0,0,0,0.18); }',
+      '.dup-1 { color: var(--fg, #202124); border-color: #dadce0; }',
+      '.dup-2 { color: var(--fg, #202124); border-color: #dadce0; }',
+      '.reset-1 { background-color: transparent; border-color: transparent; }',
+      '.reset-2 { background-color: transparent; border-color: transparent; }',
+      '.nested { background: #ffffff; .child { color: #111111; } }',
+      '@media (min-width: 600px) { .mq-lay { margin: 0; padding: 4px; } }',
+      '@media (min-width: 600px) { .mq-a { color: #111111; } }',
+      '@media (min-width: 600px) { .mq-b { background: #fafafa; } }',
+      '@keyframes pulse { from { color: #000000; } to { color: #333333; } }',
+    ].join('\n');
+
+    const trS = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const vgS = new VarGraph();
+    const resStream = compileCssText(css, 1, trS, vgS, { smartIcons: true });
+
+    const trA = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const vgA = new VarGraph();
+    const resAst = compileCssText(css, 1, trA, vgA, { smartIcons: true }, '', scanCssText(css));
+
+    assert.equal(resStream.css, resAst.css, 'Streaming compiler must match AST compiler byte-for-byte');
+    assert.equal(vgS.emitCss(trS), vgA.emitCss(trA), 'Streaming VarGraph output must match AST VarGraph byte-for-byte');
+    assert.ok(trS._rawBodyCache.size > 0, 'Cross-sheet _rawBodyCache must populate on repeated flat bodies');
+    // Card gets elevation rim while button.flat-btn skips synthetic rim even when sharing rawBodyCache!
+    assert.match(resStream.css, /\.card-a\{box-shadow:0 0 0 1px rgba\(/);
+    assert.match(resStream.css, /\.card-b\{box-shadow:0 0 0 1px rgba\(/);
+    assert.doesNotMatch(resStream.css, /button\.flat-btn\{box-shadow:0 0 0 1px/);
+  });
+
+  it('skips dead forced-colors / -ms-high-contrast @media blocks unless forcedColors is active', () => {
+    assert.equal(isForcedColorsOnlyMedia('(forced-colors: active)'), true);
+    assert.equal(isForcedColorsOnlyMedia('(-ms-high-contrast:active),screen and (forced-colors:active)'), true);
+    assert.equal(isForcedColorsOnlyMedia('(-ms-high-contrast:active),(-ms-high-contrast:none)'), true);
+    assert.equal(isForcedColorsOnlyMedia('screen, (forced-colors: active)'), false);
+    assert.equal(isForcedColorsOnlyMedia('(min-width: 800px)'), false);
+
+    const css = `
+      .keep { color: #111111; }
+      @media (-ms-high-contrast:active),screen and (forced-colors:active) { .hc { color: #000000; background: #ffffff; } }
+      @media screen, (forced-colors:active) { .mixed { color: #111111; } }
+    `;
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const offRes = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true, forcedColors: false });
+    assert.ok(!offRes.css.includes('.hc{'), 'forced-colors-only block should be skipped when forcedColors=false');
+    assert.ok(offRes.css.includes('.mixed{'), 'mixed screen,(forced-colors:active) block must be kept');
+
+    const onRes = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true, forcedColors: true });
+    assert.ok(onRes.css.includes('.hc{'), 'forced-colors block must be compiled when forcedColors=true');
+  });
+
+  it('VarGraph.exportSheetDefs / importSheetDefs round-trips exact cascade ordering and !important', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const vg1 = new VarGraph();
+    vg1.addDef(1, ':root', [], '--bg', '#ffffff', false);
+    vg1.addDef(1, '.dark-card', ['@media (min-width: 600px)'], '--bg', '#f5f5f5', true);
+    vg1.addDef(1, ':root', [], '--fg', '#202124', false);
+    vg1.addUse('--bg', ROLE.BG);
+    vg1.addUse('--fg', ROLE.TEXT);
+
+    const packed = vg1.exportSheetDefs(1);
+    assert.equal(packed.length, 3);
+
+    const vg2 = new VarGraph();
+    vg2.importSheetDefs(1, packed);
+    vg2.addUse('--bg', ROLE.BG);
+    vg2.addUse('--fg', ROLE.TEXT);
+
+    assert.equal(vg2.emitCss(tr), vg1.emitCss(tr), 'Imported defs must reproduce exact VarGraph CSS');
+  });
+
+  it('per-key sessionStorage + memSheetCache validates seen mask, ruleCount, media, and pre-extracted uses', async () => {
+    const ssMap = new Map();
+    const ss = {
+      getItem: (k) => (ssMap.has(k) ? ssMap.get(k) : null),
+      setItem: (k, v) => ssMap.set(k, String(v)),
+      removeItem: (k) => ssMap.delete(k),
+    };
+    const fakeEng = {
+      win: { sessionStorage: ss },
+      host: 'www.apple.com',
+      memSheetCache: new Map(),
+      _pendingSheetCacheWrites: null,
+      _sheetCacheFlushQueued: false,
+      putHostDelta: null,
+      ...remoteMethods,
+    };
+
+    const key = 'L|th1|https://www.apple.com/main.css|0|0';
+    const css = '.hero{color:var(--_dl-t-ink, var(--ink));background-color:#181a1b;}';
+    fakeEng._writeSessionSheetDelta(key, css, { rc: 120, sm: 3, om: 15, m: '', d: [[':root', '', '--ink', '#1d1d1f']] });
+    await new Promise((r) => queueMicrotask(r));
+
+    // Read back from fresh engine (sessionStorage only, empty memSheetCache)
+    const freshEng = { ...fakeEng, memSheetCache: new Map() };
+    const hit = freshEng._readSessionSheetDelta(key, 120, 1, ''); // curSeen=1 is subset of sm=3 -> HIT!
+    assert.ok(hit, 'Subset seenMask must hit sessionStorage delta cache');
+    assert.equal(hit.css, css);
+    assert.deepEqual(hit.u, ['--ink', ROLE.TEXT], 'Should pre-extract shadow var uses without runtime regex scan');
+    assert.equal(hit.d.length, 1);
+
+    // Reject if curSeenMask has a bit not present in meta.sm (e.g. bit 4 = shadow)
+    assert.equal(freshEng._readSessionSheetDelta(key, 120, 4, ''), null, 'Superset seenMask must miss');
+    // Reject if ruleCount changed
+    assert.equal(freshEng._readSessionSheetDelta(key, 121, 1, ''), null, 'Mismatched ruleCount must miss');
+    // Reject if media changed
+    assert.equal(freshEng._readSessionSheetDelta(key, 120, 1, 'screen'), null, 'Mismatched media must miss');
+  });
+
+  it('bg-host-cache stores, retrieves, and clears cross-tab host deltas with L2 persistence', async () => {
+    clearHostDeltas();
+    const l2 = new Map();
+    const persistGet = async (kind, k) => l2.get(`${kind}:${k}`) || null;
+    const persistPut = async (kind, k, v) => l2.set(`${kind}:${k}`, v);
+
+    putHostDelta('mail.google.com', 'S|h1|abc', '.a{color:#eee;}', { rc: 50, sm: 0, om: 1 }, persistPut);
+    assert.equal(hostDeltaCount(), 1);
+    const l1Hit = await getHostDeltas('mail.google.com', persistGet);
+    assert.equal(l1Hit.length, 1);
+    assert.equal(l1Hit[0][1], '.a{color:#eee;}');
+
+    // Wait for debounced L2 persist, clear L1, and verify L2 rehydration
+    await new Promise((r) => setTimeout(r, 180));
+    clearHostDeltas();
+    assert.equal(hostDeltaCount(), 0);
+    const l2Hit = await getHostDeltas('mail.google.com', persistGet);
+    assert.equal(l2Hit.length, 1);
+    assert.equal(l2Hit[0][0], 'S|h1|abc');
+    clearHostDeltas();
+  });
+
+  it('deferred non-matching @media rules skip on initial compile and compile accurately on flush', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const vg = new VarGraph();
+    const css = `
+      .desktop { color: #111111; }
+      @media (max-width: 734px) {
+        :root { --mobile-bg: #ffffff; }
+        .mobile { background-color: var(--mobile-bg); color: #222222; }
+      }
+    `;
+    const res = compileCssText(css, 1, tr, vg, {
+      smartIcons: true,
+      shouldDeferMedia: (cond) => cond.includes('734px'),
+    });
+    assert.ok(res.css.includes('.desktop{'), 'Matching rules must compile immediately');
+    assert.ok(!res.css.includes('.mobile{'), 'Non-matching @media must be deferred off critical path');
+    assert.equal(res.deferredMedia.length, 1);
+
+    // Flush deferred media block
+    const it = res.deferredMedia[0];
+    const defRes = compileCssText(`${it.h}{${it.css}}`, 1, tr, vg, { smartIcons: true });
+    assert.ok(defRes.css.includes('@media (max-width: 734px)'), 'Flushed deferred @media must keep its wrapper');
+    assert.ok(defRes.css.includes('.mobile{'), 'Flushed deferred @media must emit inner rules');
+    const varCss = vg.emitCss(tr);
+    assert.ok(varCss.includes('@media (max-width: 734px)') && varCss.includes('--_dl-b-mobile-bg'),
+      'Deferred @media custom property defs must preserve @media wrapper in VarGraph');
   });
 });

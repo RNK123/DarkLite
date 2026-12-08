@@ -68,20 +68,19 @@ const TEXT_DEC_NON_COLOR_KW = new Set([
 const NON_CARD_SHADOW_SEL_RE = /(?:^|[\s>+~,(])(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[>+~),\s])/i;
 
 export function isNonCardShadowSelector(sel) {
-  if (!sel) return false;
+  if (!sel || !NON_CARD_SHADOW_SEL_RE.test(sel)) return false;
   // Check the final compound selector(s) in a selector list: if every subject is media/nav/form/button/link, skip synthetic rim
   const parts = sel.split(',');
   for (let i = 0; i < parts.length; i++) {
     const s = parts[i].trim();
     if (!s) continue;
-    // Extract subject (after last combinator)
     const m = s.match(/([a-zA-Z0-9_*:#.\[\]="'~\-()]+)$/);
     const subject = m ? m[1] : s;
     if (!/^(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[])/i.test(subject)) {
       return false;
     }
   }
-  return parts.length > 0 && NON_CARD_SHADOW_SEL_RE.test(sel);
+  return parts.length > 0;
 }
 
 export function extractBorderColorToken(prop, val) {
@@ -251,6 +250,7 @@ export const ICON_VAR_INK_RE = /var\(\s*--[a-z0-9_-]*(?:icon|text|fg|foreground|
 export const ICON_VAR_NON_INK_RE = /var\(\s*--[a-z0-9_-]*(?:border|grid|divider|muted|subtle|bg|background|surface|light|white|100|200|300)[a-z0-9_-]*/i;
 const ELEV_SHADOW_RE = /(?:^|[,\s])-?\d*\.?\d+(?:px|rem|em)?\s+(-?\d*\.?\d+)(px|rem|em)?\s+(\d*\.?\d+)(px|rem|em)\b/gi;
 const PREFERS_DARK_RE = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i;
+const FORCED_COLORS_PART_RE = /\(\s*(?:forced-colors\s*:\s*active|-ms-high-contrast\s*:\s*(?:active|none|black-on-white|white-on-black))\s*\)/i;
 const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/;
 const BLACK_MATERIAL_ICON_URL_RE = /(?:url\(\s*|image-set\(\s*)["']?[^"')]*?(?:_(?:black|gm_grey|grey[6-9]00|n[v]?[6-9]00|p[7-9]00)_\d+dp|\/(?:ic_)?[a-z0-9_-]+_(?:black|gm_grey|n[v]?[6-9]00|p[7-9]00)(?:_\d+dp)?)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?/i;
 const RESET_MATERIAL_ICON_URL_RE = /(?:url\(\s*|image-set\(\s*)["']?[^"')]*?(?:_[a-z0-9]+_\d+dp|gstatic\.com\/[^"')]*\/icons\/[^"')]+|\/(?:ic_)?[a-z0-9_-]+_white)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?/i;
@@ -446,6 +446,24 @@ export function isPrefersDarkMedia(mediaText) {
   return !!mediaText && PREFERS_DARK_RE.test(mediaText);
 }
 
+export function isForcedColorsOnlyMedia(mediaText) {
+  if (!mediaText) return false;
+  if (mediaText.indexOf('forced-colors') === -1 && mediaText.indexOf('-ms-high-contrast') === -1 &&
+      mediaText.indexOf('FORCED-COLORS') === -1 && mediaText.indexOf('-MS-HIGH-CONTRAST') === -1) {
+    return false;
+  }
+  const parts = mediaText.split(',');
+  let matched = false;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i].trim();
+    if (!p) continue;
+    if (FORCED_COLORS_PART_RE.test(p)) { matched = true; continue; }
+    if (isPrintOnlyMedia(p) || isPrefersDarkMedia(p)) continue;
+    return false;
+  }
+  return matched;
+}
+
 export function hasElevatedDropShadow(val) {
   if (!val || val === 'none' || val === 'initial' || val === 'inherit' || val === 'unset') return false;
   if (/^\s*inset\b/i.test(val) && val.indexOf(',') === -1) return false;
@@ -525,7 +543,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
   const canDeclCache =
     dCache !== undefined &&
     roleOverride === 0 &&
-    len <= 220 &&
+    len <= 384 &&
     !smartIconsDisabledUrl &&
     (!opts || (!opts._thinBarShadow && !opts._hasSolidBorder && !opts._skipIconFilter));
 
@@ -763,8 +781,8 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
         ? `${emitProp}:${res.value}!important;filter:${iconFilter}!important;`
         : `${emitProp}:${res.value}!important;`;
     if (propMap) {
-      if (propMap.size >= 512) {
-        let drop = 128;
+      if (propMap.size >= 1024) {
+        let drop = 256;
         for (const k of propMap.keys()) { propMap.delete(k); if (--drop <= 0) break; }
       }
       if (cacheTag === 3) {

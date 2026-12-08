@@ -264,6 +264,9 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     cacheCompiledCss: (url, themeHash, compiledCss) => {
       sendRuntimeMessage({ type: 'CACHE_CSS', url, themeHash, compiledCss });
     },
+    putHostDelta: (host, key, css, meta) => {
+      if (host) sendRuntimeMessage({ type: 'PUT_HOST_DELTA', host, key, css, meta });
+    },
     probeImage: (req) => sendRuntimeMessage({ type: 'PROBE_IMAGE', ...req }),
     getHostDarkHint,
     setHostDarkHint,
@@ -308,8 +311,19 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     }
   }
 
-  // 2. Load authoritative config from extension storage and start/reconcile engine
-  loadConfig().then((cfg) => {
+  // 2. Load authoritative config from extension storage (and pre-hydrate cross-tab host delta cache in parallel!)
+  const isHttpHost = !!(engine.host && (location.protocol === 'http:' || location.protocol === 'https:'));
+  const hostDeltaPromise = isHttpHost
+    ? Promise.race([
+        sendRuntimeMessage({ type: 'GET_HOST_DELTAS', host: engine.host }).then((r) => (r && Array.isArray(r.entries) ? r.entries : null)),
+        new Promise((r) => setTimeout(() => r(null), 25)),
+      ])
+    : Promise.resolve(null);
+
+  Promise.all([loadConfig(), hostDeltaPromise]).then(([cfg, hostDeltas]) => {
+    if (hostDeltas && typeof engine.hydrateSheetCache === 'function') {
+      engine.hydrateSheetCache(hostDeltas);
+    }
     const changed = writeSyncCache(cfg, engine.host);
     try {
       if (!startedFromCache) {

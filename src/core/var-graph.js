@@ -86,7 +86,7 @@ export class VarGraph {
 
     const wKey = wrappers.length ? wrappers.join('\x01') : '';
     const gKey = `${sheetId}\x02${wKey}\x02${selector}`;
-    list.push({ sheetId, seq: this._seq++, selector, wrappers, wKey, gKey, raw, important, wrappedDeps });
+    list.push({ sheetId, seq: this._seq++, name, selector, wrappers, wKey, gKey, raw, important, wrappedDeps });
 
     let sNames = this.sheetDefNames.get(sheetId);
     if (!sNames) {
@@ -304,6 +304,36 @@ export class VarGraph {
       }
     }
     return parts.join('\n');
+  }
+
+  exportSheetDefs(sheetId) {
+    const names = this.sheetDefNames.get(sheetId);
+    if (!names || names.size === 0) return null;
+    const rows = [];
+    for (const name of names) {
+      const list = this.defs.get(name);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].sheetId === sheetId) rows.push(list[i]);
+      }
+    }
+    if (rows.length === 0) return null;
+    rows.sort((a, b) => a.seq - b.seq);
+    const out = new Array(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      const d = rows[i];
+      out[i] = d.important ? [d.selector, d.wKey, d.name, d.raw, 1] : [d.selector, d.wKey, d.name, d.raw];
+    }
+    return out;
+  }
+
+  importSheetDefs(sheetId, packed) {
+    if (!packed || packed.length === 0) return;
+    for (let i = 0; i < packed.length; i++) {
+      const item = packed[i];
+      const wrappers = item[1] ? item[1].split('\x01') : [];
+      this.addDef(sheetId, item[0], wrappers, item[2], item[3], !!item[4]);
+    }
   }
 
   reset() {

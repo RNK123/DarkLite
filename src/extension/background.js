@@ -12,6 +12,7 @@ import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js
 import { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly } from './storage.js';
 import { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
+import { getHostDeltas, putHostDelta, clearHostDeltas, hostDeltaCount } from './bg-host-cache.js';
 
 try {
   if (typeof globalThis.addEventListener === 'function') {
@@ -185,7 +186,7 @@ function getRawCache(url) {
 }
 
 function putCompiledCache(key, css, writePersist = true) {
-  if (css.length > 512 * 1024) return;
+  if (css.length > 2 * 1024 * 1024) return;
   if (compiledCache.has(key)) compiledCache.delete(key);
   while (compiledCache.size >= MAX_COMPILED_ENTRIES) {
     compiledCache.delete(compiledCache.keys().next().value);
@@ -799,6 +800,17 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
+  if (msg.type === 'GET_HOST_DELTAS') {
+    getHostDeltas(msg.host, persistGet).then((entries) => sendResponse({ entries: entries || null }));
+    return true;
+  }
+
+  if (msg.type === 'PUT_HOST_DELTA') {
+    putHostDelta(msg.host, msg.key, msg.css, msg.meta, persistPut);
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (msg.type === 'PROBE_IMAGE') {
     probeRemoteImage(msg).then((res) => sendResponse(res));
     return true; // async response
@@ -834,7 +846,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({
         rawEntries: rawCache.size,
         rawBytes: rawCacheBytes,
-        compiledEntries: compiledCache.size,
+        compiledEntries: compiledCache.size + hostDeltaCount(),
         imgEntries: imgProbeCache.size,
         persistEntries,
       });
@@ -846,6 +858,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     rawCache.clear();
     rawCacheBytes = 0;
     compiledCache.clear();
+    clearHostDeltas();
     imgProbeCache.clear();
     persistClear().then(() => sendResponse({ ok: true }));
     return true;

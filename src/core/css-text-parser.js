@@ -5,7 +5,7 @@
 
 import { PROP_ROLE } from './constants.js';
 import { mightBeColorVarValue } from './css-value.js';
-import { parseDimFlag } from './sheet-decl.js';
+import { parseDimFlag, isPrefersDarkMedia, isForcedColorsOnlyMedia } from './sheet-decl.js';
 
 function skipStrOrComment(css, q, limit) {
   const ch = css.charCodeAt(q);
@@ -25,17 +25,9 @@ function skipStrOrComment(css, q, limit) {
   return -1;
 }
 
-const SKIP_AT_BLOCKS = new Set([
-  'font-face',
-  'page', 'counter-style', 'font-feature-values', 'font-palette-values',
-  'position-try', 'view-transition',
-]);
-
+const SKIP_AT_BLOCKS = new Set(['font-face', 'page', 'counter-style', 'font-feature-values', 'font-palette-values', 'position-try', 'view-transition']);
 const KEYFRAMES_AT_BLOCKS = new Set(['keyframes', '-webkit-keyframes', '-moz-keyframes']);
-
-const WRAP_AT_BLOCKS = new Set([
-  'media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'document', '-moz-document',
-]);
+const WRAP_AT_BLOCKS = new Set(['media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'document', '-moz-document']);
 
 // Native Irregexp prefilter (used only for non-flat/nested fallback blocks).
 const DIM_DECL_RE = /(?:^|[;{\s])(width|height)\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?\s*(?:;|!important|\s|$)/gi;
@@ -43,17 +35,8 @@ const MASK_ICON_VAL_RE = /\b(?:url|var)\(/i;
 const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/i;
 
 // Declaration feature bitmask shared with sheet-engine.js
-export const DF_BG_CLIP = 1;
-export const DF_MASK = 2;
-export const DF_SHADOW = 4;
-export const DF_PAINT_ORDER = 8;
-export const DF_STROKE = 16;
-export const DF_FILL = 32;
-export const DF_BORDER_SIDE = 64;
-export const DF_BORDER_FULL = 128;
-export const DF_BORDER_COLOR = 256;
-export const DF_BG = 512;
-export const DF_BORDER_SIDE_MULTI = 1024;
+export const DF_BG_CLIP = 1, DF_MASK = 2, DF_SHADOW = 4, DF_PAINT_ORDER = 8, DF_STROKE = 16;
+export const DF_FILL = 32, DF_BORDER_SIDE = 64, DF_BORDER_FULL = 128, DF_BORDER_COLOR = 256, DF_BG = 512, DF_BORDER_SIDE_MULTI = 1024;
 
 // Unified O(1) property lookup table for flat scanner:
 // positive = color decl (bits >> 4 = DF_* flag), -1 = width, -2 = height, -3 = meta prop
@@ -139,54 +122,30 @@ function extractGeometryFlags(rawBody) {
     return 0;
   }
   let flags = 0;
-  const zero = { w: false, h: false };
+  _dimZeroScratch.w = false;
+  _dimZeroScratch.h = false;
   DIM_DECL_RE.lastIndex = 0;
   let m;
   while ((m = DIM_DECL_RE.exec(rawBody)) !== null) {
     const isW = m[1].charCodeAt(0) === 119 || m[1].charCodeAt(0) === 87;
-    const num = parseFloat(m[2]);
-    const unit = m[3] ? m[3].toLowerCase() : '';
-    if (unit === '%') {
-      if (num === 0) { if (isW) zero.w = true; else zero.h = true; }
-      continue;
-    }
-    if (unit === 'vw' || unit === 'vh') {
-      if (num > 0) flags |= isW ? 32 : 64;
-      continue;
-    }
-    const px = (unit === 'rem' || unit === 'em') ? num * 16 : num;
-    if (isW) {
-      if (px === 0) zero.w = true;
-      else if (px > 0 && px <= 4.5) flags |= 4 | 8;
-      else if (px > 0 && px <= 44) flags |= 8;
-      else if (px > 48) flags |= 32;
-    } else {
-      if (px === 0) zero.h = true;
-      else if (px > 0 && px <= 4.5) flags |= 2 | 16;
-      else if (px > 0 && px <= 44) flags |= 16;
-      else if (px > 48) flags |= 64;
-    }
+    flags |= parseDimFlag(m[2] + (m[3] || ''), isW, _dimZeroScratch);
   }
-  if (zero.w && zero.h) flags |= 1;
+  if (_dimZeroScratch.w && _dimZeroScratch.h) flags |= 1;
   return flags;
 }
 
 function isAtIdent(cc) {
   return (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || (cc >= 48 && cc <= 57) || cc === 45 || cc === 95;
 }
-
 function skipCommentAndWs(css, i, n) {
   while (i < n) {
     const c = css.charCodeAt(i);
-    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12) {
-      i++;
-    } else if (c === 47 && i + 1 < n && css.charCodeAt(i + 1) === 42) {
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12) i++;
+    else if (c === 47 && i + 1 < n && css.charCodeAt(i + 1) === 42) {
       const end = css.indexOf('*/', i + 2);
       if (end === -1) return n;
       i = end + 2;
-    } else {
-      break;
-    }
+    } else break;
   }
   return i;
 }
@@ -195,23 +154,9 @@ function skipBalancedBlock(css, openBrace, n) {
   let depth = 1;
   let i = openBrace + 1;
   while (i < n && depth > 0) {
+    const skipped = skipStrOrComment(css, i, n);
+    if (skipped !== -1) { i = skipped; continue; }
     const c = css.charCodeAt(i);
-    if (c === 34 || c === 39) {
-      const q = c;
-      i++;
-      while (i < n) {
-        if (css.charCodeAt(i) === 92) i += 2;
-        else if (css.charCodeAt(i) === q) { i++; break; }
-        else i++;
-      }
-      continue;
-    }
-    if (c === 47 && i + 1 < n && css.charCodeAt(i + 1) === 42) {
-      const end = css.indexOf('*/', i + 2);
-      if (end === -1) return n;
-      i = end + 2;
-      continue;
-    }
     if (c === 123) depth++;
     else if (c === 125) depth--;
     i++;
@@ -220,25 +165,11 @@ function skipBalancedBlock(css, openBrace, n) {
 }
 
 function findSelectorEndSlow(css, start, end) {
-  let k = start;
-  let paren = 0;
-  let bracket = 0;
+  let k = start, paren = 0, bracket = 0;
   while (k < end) {
+    const skipped = skipStrOrComment(css, k, end);
+    if (skipped !== -1) { k = skipped; continue; }
     const ch = css.charCodeAt(k);
-    if (ch === 34 || ch === 39) {
-      const q = ch; k++;
-      while (k < end) {
-        if (css.charCodeAt(k) === 92) k += 2;
-        else if (css.charCodeAt(k) === q) { k++; break; }
-        else k++;
-      }
-      continue;
-    }
-    if (ch === 47 && k + 1 < end && css.charCodeAt(k + 1) === 42) {
-      const ce = css.indexOf('*/', k + 2);
-      k = ce === -1 ? end : ce + 2;
-      continue;
-    }
     if (ch === 40) paren++;
     else if (ch === 41 && paren > 0) paren--;
     else if (ch === 91) bracket++;
@@ -249,7 +180,7 @@ function findSelectorEndSlow(css, start, end) {
   return k;
 }
 
-function stripInlineComments(s) {
+export function stripInlineComments(s) {
   if (s.indexOf('/*') === -1) return s;
   let out = '';
   let i = 0;
@@ -289,6 +220,20 @@ function pushMetaDecl(decls, prop, val, imp) {
 
 // Fast C++ Irregexp jump scanner for clean flat CSS segments (skips 100% of layout-only rules in native C++!).
 export const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color|background|border-(?:top|right|bottom|left|block|inline|color|image-source)|border\s*:|box-shadow|text-shadow|outline|fill|stroke|column-rule|text-decoration|text-emphasis|scrollbar-color|caret-color|accent-color|stop-color|flood-color|lighting-color|-webkit-(?:text-fill|text-stroke|box-shadow|tap-highlight)|--)/gi;
+const NESTED_BRACE_RE = /\{[^{}]*\{/g;
+
+function trimImpEnd(css, vs, ve) {
+  if (ve - vs >= 10 && ((css.charCodeAt(ve - 1) | 32) === 116)) {
+    const rawVal = css.slice(vs, ve);
+    const bang = rawVal.lastIndexOf('!');
+    if (bang !== -1 && rawVal.slice(bang + 1).trim().toLowerCase() === 'important') {
+      let nve = vs + bang;
+      while (nve > vs && css.charCodeAt(nve - 1) <= 32) nve--;
+      return nve;
+    }
+  }
+  return -1;
+}
 
 // Reusable scratch object for parseDimFlag (zero per-block alloc!)
 const _dimZeroScratch = { w: false, h: false };
@@ -311,6 +256,21 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
     if (semi === -1 || semi > end) semi = end;
     const colon = css.indexOf(':', pos);
     if (colon !== -1 && colon < semi) {
+      // Handle unquoted data: URIs containing `;` inside `url(...)` (e.g. `url(data:image/svg+xml;charset=utf-8,...)`)
+      if (semi < end) {
+        const lp = css.indexOf('(', colon + 1);
+        if (lp !== -1 && lp < semi) {
+          let depth = 0;
+          let scan = lp;
+          while (scan < end) {
+            const sc = css.charCodeAt(scan);
+            if (sc === 40) depth++;
+            else if (sc === 41 && depth > 0) { depth--; if (depth === 0 && scan >= semi) { semi = css.indexOf(';', scan + 1); if (semi === -1 || semi > end) semi = end; break; } }
+            else if (sc === 59 && depth === 0) break;
+            scan++;
+          }
+        }
+      }
       let ps = pos;
       let pe = colon;
       while (ps < pe && css.charCodeAt(ps) <= 32) ps++;
@@ -323,17 +283,9 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
           while (vs < ve && css.charCodeAt(vs) <= 32) vs++;
           while (ve > vs && css.charCodeAt(ve - 1) <= 32) ve--;
           if (ve > vs) {
-            let imp = false;
-            const vlen = ve - vs;
-            if (vlen >= 10 && ((css.charCodeAt(ve - 1) | 32) === 116)) {
-              const rawVal = css.slice(vs, ve);
-              const bang = rawVal.lastIndexOf('!');
-              if (bang !== -1 && rawVal.slice(bang + 1).trim().toLowerCase() === 'important') {
-                imp = true;
-                ve = vs + bang;
-                while (ve > vs && css.charCodeAt(ve - 1) <= 32) ve--;
-              }
-            }
+            const nve = trimImpEnd(css, vs, ve);
+            const imp = nve !== -1;
+            if (imp) ve = nve;
             if (ve > vs) {
               const val = css.slice(vs, ve);
               if (mightBeColorVarValue(val)) {
@@ -371,17 +323,9 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
               while (vs < ve && css.charCodeAt(vs) <= 32) vs++;
               while (ve > vs && css.charCodeAt(ve - 1) <= 32) ve--;
               if (ve > vs) {
-                let imp = false;
-                const vlen = ve - vs;
-                if (vlen >= 10 && ((css.charCodeAt(ve - 1) | 32) === 116)) {
-                  const rawVal = css.slice(vs, ve);
-                  const bang = rawVal.lastIndexOf('!');
-                  if (bang !== -1 && rawVal.slice(bang + 1).trim().toLowerCase() === 'important') {
-                    imp = true;
-                    ve = vs + bang;
-                    while (ve > vs && css.charCodeAt(ve - 1) <= 32) ve--;
-                  }
-                }
+                const nve = trimImpEnd(css, vs, ve);
+                const imp = nve !== -1;
+                if (imp) ve = nve;
                 if (ve > vs) {
                   const val = css.slice(vs, ve);
                   if (kind > 0) {
@@ -432,11 +376,11 @@ export function isCleanFlatCss(css) {
     css.indexOf('DATA:') === -1;
 }
 
-export function scanCssText(css) {
+export function scanCssText(css, streamHooks = null) {
   const imports = [];
   const layerStatements = [];
   const n = css.length;
-  const isLarge = n >= 16384;
+  const isLarge = !streamHooks && n >= 16384;
   // Separate value intern table so unique selectors never evict/block repeated declaration values
   const valIntern = isLarge ? new Map() : null;
 
@@ -457,35 +401,58 @@ export function scanCssText(css) {
     imp,
   ];
 
-  let nextQ1 = css.indexOf('"');
-  let nextQ2 = css.indexOf("'");
-  let nextCm = css.indexOf('/*');
-  let nextAt = css.indexOf('@');
-  let nextDataL = css.indexOf('data:');
-  let nextDataU = css.indexOf('DATA:');
-  if (nextQ1 === -1) nextQ1 = n;
-  if (nextQ2 === -1) nextQ2 = n;
-  if (nextCm === -1) nextCm = n;
-  if (nextAt === -1) nextAt = n;
-  if (nextDataL === -1) nextDataL = n;
-  if (nextDataU === -1) nextDataU = n;
+  let nextQ1 = css.indexOf('"'); if (nextQ1 === -1) nextQ1 = n;
+  let nextQ2 = css.indexOf("'"); if (nextQ2 === -1) nextQ2 = n;
+  let nextCm = css.indexOf('/*'); if (nextCm === -1) nextCm = n;
+  let nextAt = css.indexOf('@'); if (nextAt === -1) nextAt = n;
+  let nextCol = -1;
+  let nextNest = -1;
 
+  function peekColorHit(from) {
+    if (nextCol < from) { COLOR_JUMP_RE.lastIndex = from; const m = COLOR_JUMP_RE.exec(css); nextCol = m ? m.index : n; }
+    return nextCol;
+  }
+  function peekNested(from) {
+    if (nextNest < from) { NESTED_BRACE_RE.lastIndex = from; const m = NESTED_BRACE_RE.exec(css); nextNest = m ? m.index : n; }
+    return nextNest;
+  }
+  function hasCommentBefore(from, limit) {
+    if (nextCm < from) { const p = css.indexOf('/*', from); nextCm = p === -1 ? n : p; }
+    return nextCm < limit;
+  }
+  function hasAtBefore(from, limit) {
+    if (nextAt < from) { const p = css.indexOf('@', from); nextAt = p === -1 ? n : p; }
+    return nextAt < limit;
+  }
   function hasSpecialBefore(from, limit) {
     if (nextQ1 < from) { const p = css.indexOf('"', from); nextQ1 = p === -1 ? n : p; }
     if (nextQ1 < limit) return true;
     if (nextQ2 < from) { const p = css.indexOf("'", from); nextQ2 = p === -1 ? n : p; }
     if (nextQ2 < limit) return true;
-    if (nextCm < from) { const p = css.indexOf('/*', from); nextCm = p === -1 ? n : p; }
-    return nextCm < limit;
+    return hasCommentBefore(from, limit);
   }
 
-  function hasFlatBreaker(from, limit) {
-    if (nextAt < from) { const p = css.indexOf('@', from); nextAt = p === -1 ? n : p; }
-    if (nextAt < limit) return true;
-    if (nextDataL < from) { const p = css.indexOf('data:', from); nextDataL = p === -1 ? n : p; }
-    if (nextDataL < limit) return true;
-    if (nextDataU < from) { const p = css.indexOf('DATA:', from); nextDataU = p === -1 ? n : p; }
-    return nextDataU < limit;
+  function skipBalancedFast(openBrace, limit) {
+    let depth = 1;
+    let pos = openBrace + 1;
+    let nextO = css.indexOf('{', pos);
+    let nextC = css.indexOf('}', pos);
+    while (depth > 0) {
+      if (nextC === -1 || nextC >= limit) return limit;
+      if (nextO !== -1 && nextO < nextC) {
+        if (hasSpecialBefore(pos, nextO)) return skipBalancedBlock(css, openBrace, limit);
+        depth++;
+        pos = nextO + 1;
+        nextO = css.indexOf('{', pos);
+      } else {
+        if (hasSpecialBefore(pos, nextC)) return skipBalancedBlock(css, openBrace, limit);
+        depth--;
+        pos = nextC + 1;
+        if (depth === 0) return pos;
+        nextC = css.indexOf('}', pos);
+      }
+    }
+    return pos;
   }
 
   let _lastBlockFlat = false;
@@ -509,7 +476,7 @@ export function scanCssText(css) {
     const brace = css.indexOf('{', start);
     if (brace === -1 || brace >= end) return end;
     let limit = brace;
-    if (brace - start > 64) {
+    if (brace - start > 96) {
       const semi = css.indexOf(';', start);
       if (semi !== -1 && semi < limit) limit = semi;
       const close = css.indexOf('}', start);
@@ -520,8 +487,7 @@ export function scanCssText(css) {
         if (cc === 59 || cc === 125) { limit = p; break; }
       }
     }
-    if (!hasSpecialBefore(start, limit)) return limit;
-    return findSelectorEndSlow(css, start, end);
+    return !hasSpecialBefore(start, limit) ? limit : findSelectorEndSlow(css, start, end);
   }
 
   function scanFlatBodyDirect(start, end) {
@@ -597,47 +563,32 @@ export function scanCssText(css) {
     return anyColorProp && frames.length > 0 ? frames : null;
   }
 
-  function parseBlock(start, end) {
-    const nodes = [];
+  function parseBlock(start, end, wrappers = null, out = null) {
+    const nodes = streamHooks ? null : [];
+    let openAtHdr = '';
+    let openAtBody = '';
+    const flushAt = () => {
+      if (openAtHdr) {
+        out.push(`${openAtHdr}{${openAtBody}}`);
+        openAtHdr = '';
+        openAtBody = '';
+      }
+    };
     let i = start;
 
-    // C++ Irregexp jump fast path for clean flat blocks >= 1 KB (skips 100% of layout-only rules in native C++!)
-    if (end - start >= 1024 && !hasSpecialBefore(start, end) && !hasFlatBreaker(start, end)) {
-      let prevClose = start;
-      let fallbackAt = -1;
-      COLOR_JUMP_RE.lastIndex = start;
-      let m;
-      while ((m = COLOR_JUMP_RE.exec(css)) !== null && m.index < end) {
-        const open = css.lastIndexOf('{', m.index);
-        if (open < prevClose) continue;
-        const prevBraceClose = css.lastIndexOf('}', m.index);
-        if (prevBraceClose > open) continue;
-        const close = css.indexOf('}', m.index);
-        if (close === -1 || close >= end) { fallbackAt = prevClose; break; }
-        let selStart = css.lastIndexOf('}', open - 1);
-        selStart = selStart < prevClose ? prevClose : selStart + 1;
-        const semiBefore = css.lastIndexOf(';', open - 1);
-        if (semiBefore >= selStart) selStart = semiBefore + 1;
-        const nestedOpen = css.indexOf('{', open + 1);
-        if (nestedOpen !== -1 && nestedOpen < close) { fallbackAt = selStart; break; }
-        const flatRes = scanFlatBodyDirect(open + 1, close);
-        if (flatRes) {
-          const selector = flatSel(css.slice(selStart, open).trim());
-          if (selector) {
-            const node = { t: 'r', s: selector, d: flatRes.decls };
-            if (flatRes.dFlags) node.f = flatRes.dFlags;
-            if (flatRes.gFlags) node.g = flatRes.gFlags;
-            nodes.push(node);
-          }
-        }
-        prevClose = close + 1;
-        COLOR_JUMP_RE.lastIndex = prevClose;
-      }
-      if (fallbackAt === -1) return nodes;
-      i = fallbackAt;
-    }
-
     while (i < end) {
+      // O(1) multi-rule fast-forward across consecutive clean layout-only rules (skips ~40% of giant stylesheets!)
+      if (end - i > 128) {
+        if (nextAt < i) { const p = css.indexOf('@', i); nextAt = p === -1 ? n : p; }
+        if (nextCm < i) { const p = css.indexOf('/*', i); nextCm = p === -1 ? n : p; }
+        if (nextQ1 < i) { const p = css.indexOf('"', i); nextQ1 = p === -1 ? n : p; }
+        if (nextQ2 < i) { const p = css.indexOf("'", i); nextQ2 = p === -1 ? n : p; }
+        const lim = Math.min(end, peekColorHit(i), nextAt, nextCm, nextQ1, nextQ2);
+        if (lim > i + 128 && peekNested(i) >= lim) {
+          const lc = css.lastIndexOf('}', lim - 1);
+          if (lc >= i) { i = lc + 1; continue; }
+        }
+      }
       i = skipCommentAndWs(css, i, end);
       if (i >= end) break;
       const c = css.charCodeAt(i);
@@ -677,12 +628,15 @@ export function scanCssText(css) {
           continue;
         }
 
-        const blockEnd = skipBalancedBlock(css, k, end);
+        const blockEnd = skipBalancedFast(k, end);
         if (name === 'property') {
           if (prelude.startsWith('--')) {
             const ivm = stripInlineComments(css.slice(k + 1, blockEnd - 1)).match(/(?:^|;)\s*initial-value\s*:\s*([^;]+)/i);
             const iv = ivm ? flatVal(ivm[1].trim()) : '';
-            if (iv && mightBeColorVarValue(iv)) nodes.push({ t: 'p', n: prelude, v: iv });
+            if (iv && mightBeColorVarValue(iv)) {
+              if (streamHooks) streamHooks.onProperty(prelude, iv, wrappers);
+              else nodes.push({ t: 'p', n: prelude, v: iv });
+            }
           }
           i = blockEnd;
           continue;
@@ -691,7 +645,14 @@ export function scanCssText(css) {
           i = blockEnd;
           continue;
         }
-        if (name === 'media' && PRINT_MEDIA_RE.test(prelude) && prelude.indexOf(',') === -1) {
+        if (name === 'media') {
+          if ((PRINT_MEDIA_RE.test(prelude) && prelude.indexOf(',') === -1) ||
+              (streamHooks && (isPrefersDarkMedia(prelude) || (streamHooks.skipForcedColors && isForcedColorsOnlyMedia(prelude))))) {
+            i = blockEnd;
+            continue;
+          }
+        }
+        if (name === 'scope' && streamHooks && !prelude) {
           i = blockEnd;
           continue;
         }
@@ -699,16 +660,41 @@ export function scanCssText(css) {
           if (prelude) {
             const kfFrames = parseKeyframesBlock(k + 1, blockEnd - 1);
             if (kfFrames) {
-              nodes.push({ t: 'k', h: `@${name} ${prelude}`, c: kfFrames });
+              if (streamHooks) {
+                const kfCss = streamHooks.emitKeyframes(`@${name} ${prelude}`, kfFrames);
+                if (kfCss) { flushAt(); out.push(kfCss); }
+              } else {
+                nodes.push({ t: 'k', h: `@${name} ${prelude}`, c: kfFrames });
+              }
             }
           }
           i = blockEnd;
           continue;
         }
         if (WRAP_AT_BLOCKS.has(name)) {
-          const inner = parseBlock(k + 1, blockEnd - 1);
-          if (inner.length > 0) {
-            nodes.push({ t: 'a', name, prelude, h: prelude ? `@${name} ${prelude}` : `@${name}`, c: inner });
+          if (peekColorHit(k) >= blockEnd && !hasCommentBefore(k, blockEnd) && !hasAtBefore(k + 1, blockEnd)) {
+            i = blockEnd;
+            continue;
+          }
+          const h = prelude ? `@${name} ${prelude}` : `@${name}`;
+          if (streamHooks) {
+            if (name === 'media' && streamHooks.shouldDeferMedia && streamHooks.shouldDeferMedia(prelude)) {
+              streamHooks.onDeferMedia(h, wrappers, k + 1, blockEnd - 1);
+              i = blockEnd;
+              continue;
+            }
+            const innerOut = [];
+            parseBlock(k + 1, blockEnd - 1, [...wrappers, h], innerOut);
+            if (innerOut.length > 0) {
+              const innerCss = innerOut.length === 1 ? innerOut[0] : innerOut.join('');
+              if (h === openAtHdr) openAtBody += innerCss;
+              else { flushAt(); openAtHdr = h; openAtBody = innerCss; }
+            }
+          } else {
+            const inner = parseBlock(k + 1, blockEnd - 1);
+            if (inner.length > 0) {
+              nodes.push({ t: 'a', name, prelude, h, c: inner });
+            }
           }
         }
         i = blockEnd;
@@ -725,22 +711,45 @@ export function scanCssText(css) {
       const bodyStart = k + 1;
       const bodyEnd = blockEnd - 1;
       if (bodyEnd > bodyStart) {
-        if (_lastBlockFlat && !hasFlatBreaker(bodyStart, bodyEnd)) {
-          const flatRes = scanFlatBodyDirect(bodyStart, bodyEnd);
-          if (flatRes) {
-            const selector = flatSel(sliceClean(i, k));
-            if (selector) {
-              const node = { t: 'r', s: selector, d: flatRes.decls };
-              if (flatRes.dFlags) node.f = flatRes.dFlags;
-              if (flatRes.gFlags) node.g = flatRes.gFlags;
-              nodes.push(node);
+        if (_lastBlockFlat) {
+          if (peekColorHit(k) >= bodyEnd) {
+            i = blockEnd;
+            continue;
+          }
+          if (!hasAtBefore(bodyStart, bodyEnd)) {
+            if (streamHooks) {
+              const rCss = streamHooks.emitFlatRule(css, i, k, nextCm >= k, bodyStart, bodyEnd, wrappers);
+              if (rCss) { flushAt(); out.push(rCss); }
+            } else {
+              const flatRes = scanFlatBodyDirect(bodyStart, bodyEnd);
+              if (flatRes) {
+                const selector = flatSel(sliceClean(i, k));
+                if (selector) {
+                  const node = { t: 'r', s: selector, d: flatRes.decls };
+                  if (flatRes.dFlags) node.f = flatRes.dFlags;
+                  if (flatRes.gFlags) node.g = flatRes.gFlags;
+                  nodes.push(node);
+                }
+              }
             }
+            i = blockEnd;
+            continue;
           }
         } else {
-          const parsed = parseStyleBody(bodyStart, bodyEnd);
-          if (parsed.decls.length > 0 || (parsed.children && parsed.children.length > 0)) {
-            const selector = flatSel(sliceClean(i, k));
-            if (selector) {
+          const firstInnerOpen = css.indexOf('{', bodyStart);
+          if ((firstInnerOpen === -1 || firstInnerOpen >= bodyEnd) && !hasCommentBefore(k, bodyEnd) && peekColorHit(k) >= bodyEnd) {
+            i = blockEnd;
+            continue;
+          }
+        }
+        const parsed = parseStyleBody(bodyStart, bodyEnd);
+        if (parsed.decls.length > 0 || (parsed.children && parsed.children.length > 0)) {
+          const selector = flatSel(sliceClean(i, k));
+          if (selector) {
+            if (streamHooks) {
+              const rCss = streamHooks.emitParsedRule(selector, parsed, wrappers);
+              if (rCss) { flushAt(); out.push(rCss); }
+            } else {
               const node = { t: 'r', s: selector, d: parsed.decls };
               if (parsed.dFlags) node.f = parsed.dFlags;
               if (parsed.gFlags) node.g = parsed.gFlags;
@@ -752,6 +761,7 @@ export function scanCssText(css) {
       }
       i = blockEnd;
     }
+    if (streamHooks) flushAt();
     return nodes;
   }
 
@@ -784,7 +794,7 @@ export function scanCssText(css) {
           k++;
         }
         if (k < end && css.charCodeAt(k) === 123) {
-          const blockEnd = skipBalancedBlock(css, k, end);
+          const blockEnd = skipBalancedFast(k, end);
           const prelude = flatVal(stripInlineComments(css.slice(j, k)).trim());
           const skipPrint = name === 'media' && PRINT_MEDIA_RE.test(prelude) && prelude.indexOf(',') === -1;
           if (!skipPrint && WRAP_AT_BLOCKS.has(name)) {
@@ -825,7 +835,7 @@ export function scanCssText(css) {
 
       if (k < end && css.charCodeAt(k) === 123) {
         const subSel = flatSel(stripInlineComments(css.slice(i, k)).trim());
-        const blockEnd = skipBalancedBlock(css, k, end);
+        const blockEnd = skipBalancedFast(k, end);
         if (subSel) {
           const sub = parseStyleBody(k + 1, blockEnd - 1);
           if (sub.decls.length > 0 || (sub.children && sub.children.length > 0)) {
@@ -873,5 +883,10 @@ export function scanCssText(css) {
     return { decls, children, dFlags, gFlags };
   }
 
+  if (streamHooks) {
+    const out = [];
+    parseBlock(0, n, [], out);
+    return { imports, layerStatements, css: out.join('') };
+  }
   return { imports, layerStatements, nodes: parseBlock(0, n) };
 }

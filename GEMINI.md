@@ -19,7 +19,7 @@ Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual
   - Inline engine (lazy mixins): `inline-engine.js`, `inline-style.js`, `inline-backdrops.js`, `inline-svg.js`, `inline-logos.js`, `inline-ui-icons.js`, `inline-controls.js`.
   - Stylesheet compiler: `sheet-engine.js`, `sheet-text.js` (lazy flat streaming + `flatTemplate`), `sheet-decl.js`, `sheet-base-css.js`, `css-value.js`, `css-text-parser.js`, `var-graph.js`.
   - Color & site detection: `color-parse.js`, `color-math.js`, `dark-detect.js`, `site-rules.js`, `constants.js`, `config.js`, `telemetry.js`, `visual-audit.js`.
-- `src/extension/`: `content.js`, `background.js`, `bg-telemetry.js`, `page-hook.js`, `audit-overlay.js`, `storage.js`, `i18n.js`, `popup.{html,css,js}`, `options.{html,css,js}`, `manifest.{chromium,firefox}.json`.
+- `src/extension/`: `content.js`, `background.js`, `bg-telemetry.js`, `bg-host-cache.js`, `page-hook.js`, `audit-overlay.js`, `storage.js`, `i18n.js`, `popup.{html,css,js}`, `options.{html,css,js}`, `manifest.{chromium,firefox}.json`.
 - `scripts/`: `build.mjs` (lazy module thunks), `minify-mangle.mjs` (zero-dep identifier compactor), `lint.mjs`, `read-telemetry.mjs`.
 - `dist/`: generated build output — never edit directly.
 

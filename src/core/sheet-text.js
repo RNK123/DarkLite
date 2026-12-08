@@ -8,6 +8,7 @@ import {
   scanCssText,
   scanFlatBodySlice,
   isCleanFlatCss,
+  stripInlineComments,
   COLOR_JUMP_RE,
 } from './css-text-parser.js';
 import {
@@ -25,6 +26,7 @@ import {
   rewriteTriangleBorderVal,
   hasThickOrMissingBorderWidth,
   isPrefersDarkMedia,
+  isForcedColorsOnlyMedia,
   hasElevatedDropShadow,
   resolveRoleOverride,
   rewriteDeclaration,
@@ -44,6 +46,29 @@ const DF_BORDER_FULL = 128;
 const DF_BORDER_COLOR = 256;
 const DF_BG = 512;
 const DF_BORDER_SIDE_MULTI = 1024;
+const NOOP_RESET_RE = /transparent|none|initial|currentcolor/i;
+
+function computeBodySeenMask(body, dFlags) {
+  let m = 0;
+  if (dFlags & DF_BG) m |= 1;
+  if (dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR)) m |= 8;
+  if (dFlags & DF_SHADOW) m |= 4;
+  if (body.indexOf('background-image:') !== -1 || body.indexOf('background:') !== -1) m |= 2;
+  if (body.indexOf('text-shadow:') !== -1) m |= 16;
+  if (body.indexOf('outline') !== -1) m |= 8;
+  return m;
+}
+
+function applySeenMask(seen, m) {
+  if (m & 1) seen.bg = true;
+  if (m & 2) seen.bgImg = true;
+  if (m & 4) seen.shadow = true;
+  if (m & 8) seen.border = true;
+  if (m & 16) seen.textShadow = true;
+  if (m & 32) seen.fill = true;
+  if (m & 64) seen.stroke = true;
+  if (m & 128) seen.bgUrl = true;
+}
 
 
 /**
@@ -218,7 +243,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           let tCnt = 0;
           for (let t = 0; t < toks.length; t++) if (toks[t].toLowerCase() === 'transparent') tCnt++;
           if (tCnt >= 2 && tCnt < toks.length) {
-            const triVal = rewriteTriangleBorderVal(val, transformer, onVarUse, opts);
+            const triVal = rewriteTriangleBorderVal(val, transformer, varUseCb, opts);
             if (triVal) {
               seen.border = true;
               body += `border-color:${triVal}${imp ? '!important' : ''};`;
@@ -228,7 +253,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
       }
       if (isTriangleRule && BORDER_SIDE_ALL_PROPS.has(prop) && !/\btransparent\b/i.test(val)) {
-        const triVal = rewriteTriangleBorderVal(val, transformer, onVarUse, opts);
+        const triVal = rewriteTriangleBorderVal(val, transformer, varUseCb, opts);
         if (triVal) {
           seen.border = true;
           const declVal = `${triVal}${imp ? '!important' : ''};`;
@@ -260,7 +285,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         : (prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, decls.some((x) => x[0] === 'background-color' || x[0] === 'color'))
           ? { ...opts, _skipIconFilter: true }
           : opts;
-      const decl = rewriteDeclaration(prop, val, imp, transformer, onVarUse, declOpts, roleOverride, seen);
+      const decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
       if (!decl) continue;
       if (prop === 'border-top-color') btc = decl.slice(17);
       else if (prop === 'border-right-color') brc = decl.slice(19);
@@ -351,7 +376,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         continue;
       }
       if (node.t === 'a') {
-        if (node.name === 'media' && isPrefersDarkMedia(node.prelude)) { i++; continue; }
+        if (node.name === 'media' && (isPrefersDarkMedia(node.prelude) || (!(opts && opts.forcedColors) && isForcedColorsOnlyMedia(node.prelude)))) { i++; continue; }
         // Prelude-less implicit `@scope { ... }` scopes to its owning <style>'s parent element;
         // emitting it into document-level adoptedStyleSheets would leak it globally across the page!
         if (node.name === 'scope' && !node.prelude) { i++; continue; }
@@ -549,42 +574,194 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     stats.skippedRules = 0;
   }
 
+  function emitKeyframesList(header, frames) {
+    let anyChanged = false;
+    const frameParts = [];
+    for (let f = 0; f < frames.length; f++) {
+      const fr = frames[f];
+      let fBody = '';
+      for (let k = 0; k < fr.d.length; k++) {
+        const [prop, val, imp] = fr.d[k];
+        if (PROP_ROLE.has(prop) || prop === 'text-emphasis') {
+          const rew = rewriteDeclaration(prop, val, imp, transformer, onVarUse, opts, 0, seen);
+          if (rew) {
+            anyChanged = true;
+            if (!rew.startsWith(prop + ':')) fBody += `${prop}:${val}${imp ? '!important' : ''};`;
+            fBody += rew;
+            continue;
+          }
+        }
+        fBody += `${prop}:${val}${imp ? '!important' : ''};`;
+      }
+      frameParts.push(`${fr.s}{${fBody}}`);
+    }
+    if (!anyChanged) return '';
+    stats.totalRules++;
+    stats.rewrittenRules++;
+    return `${header}{${frameParts.join('')}}`;
+  }
+
+  function resolveImports(rawImports) {
+    const crossOriginImports = [];
+    for (let i = 0; i < rawImports.length; i++) {
+      const imp = rawImports[i];
+      let rest = (imp.media || '').trim();
+      const wrappers = [];
+      const lm = rest.match(/^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i);
+      if (lm) {
+        const ln = lm[1] ? lm[1].trim() : '';
+        wrappers.push(ln ? `@layer ${ln}` : '@layer');
+        rest = rest.slice(lm[0].length).trim();
+      }
+      const sm = rest.match(/^supports\(\s*/i);
+      if (sm) {
+        let depth = 1, si = sm[0].length;
+        while (si < rest.length && depth > 0) {
+          const sc = rest.charCodeAt(si);
+          if (sc === 40) depth++;
+          else if (sc === 41) depth--;
+          si++;
+        }
+        const sup = rest.slice(sm[0].length, si - 1).trim();
+        if (sup) wrappers.push(`@supports (${sup})`);
+        rest = rest.slice(si).trim();
+      }
+      if (isPrefersDarkMedia(rest)) continue;
+      if (rest && !/^\s*all\s*$/i.test(rest)) wrappers.push(`@media ${rest}`);
+      let abs = imp.url;
+      try { abs = new URL(imp.url, baseHref || undefined).href; } catch {}
+      crossOriginImports.push({ url: abs, wrappers });
+    }
+    return crossOriginImports;
+  }
+
+  // Single-pass zero-AST direct streaming compiler for ALL non-flat stylesheets (handles @media, quotes, comments, nesting):
+  // Uses C++ Irregexp next-color O(1) skipping + cross-sheet `transformer._rawBodyCache` deduplication!
+  if (!preScanned && cssText) {
+    const sharedBodyCache = transformer._rawBodyCache || null;
+    const deferMedia = opts && opts.shouldDeferMedia ? [] : null;
+    const streamRes = scanCssText(cssText, {
+      skipForcedColors: !(opts && opts.forcedColors),
+      shouldDeferMedia: deferMedia ? opts.shouldDeferMedia : null,
+      onDeferMedia: deferMedia ? (h, wrappers, s, e) => { deferMedia.push({ h, wrappers, css: cssText.slice(s, e) }); } : null,
+      onProperty(name, initVal, wrappers) {
+        if (varGraph && !isShadowVar(name)) varGraph.addDef(sheetId, ':root', wrappers, name, initVal, false);
+      },
+      emitKeyframes: emitKeyframesList,
+      emitFlatRule(css, selStart, selEnd, noCmInSel, bodyStart, bodyEnd, wrappers) {
+        const bodyLen = bodyEnd - bodyStart;
+        let rawBody = null;
+        if (bodyLen > 0 && bodyLen <= 384 && sharedBodyCache) {
+          rawBody = css.slice(bodyStart, bodyEnd);
+          const hit = sharedBodyCache.get(rawBody);
+          if (hit !== undefined) {
+            if (hit === false) {
+              stats.totalRules++;
+              stats.skippedRules++;
+              return '';
+            }
+            if (!hit.as || seen._all) {
+              const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
+              if (!sel) return '';
+              if (!hit.nc || !isNonCardShadowSelector(sel)) {
+                stats.totalRules++;
+                if (hit.u && onVarUse) {
+                  for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
+                }
+                if (hit.m) applySeenMask(seen, hit.m);
+                stats.rewrittenRules++;
+                return `${sel}{${hit.b}}`;
+              }
+            }
+          }
+        }
+        const flatRes = scanFlatBodySlice(css, bodyStart, bodyEnd, null, null);
+        if (!flatRes) {
+          if (rawBody !== null && sharedBodyCache.size < 2048) sharedBodyCache.set(rawBody, false);
+          return '';
+        }
+        stats.totalRules++;
+        const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
+        if (!sel) return '';
+        const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
+        const canCacheBody = rawBody !== null &&
+          !flatRes.hasVarDef &&
+          flatRes.gFlags === 0 &&
+          (flatRes.dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_SIDE_MULTI)) === 0 &&
+          !((flatRes.dFlags & DF_BG) !== 0 && (flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR | DF_SHADOW)) !== 0) &&
+          !((flatRes.dFlags & DF_SHADOW) !== 0 && (flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR)) !== 0) &&
+          !((flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) === (DF_BORDER_SIDE | DF_BORDER_FULL)) &&
+          ((flatRes.dFlags & DF_BORDER_COLOR) === 0 || (rawBody.indexOf('transparent') === -1 && rawBody.indexOf('TRANSPARENT') === -1)) &&
+          (!hasShadowOnly || !isNonCardShadowSelector(sel)) &&
+          rawBody.indexOf('color-scheme') === -1 && rawBody.indexOf('COLOR-SCHEME') === -1 &&
+          rawBody.indexOf('url(') === -1 && rawBody.indexOf('URL(') === -1 &&
+          sharedBodyCache.size < 2048;
+        let body;
+        if (canCacheBody) {
+          let capUses = null;
+          const cb = (vn, vr) => {
+            if (!capUses) capUses = [];
+            capUses.push(vn, vr);
+            if (onVarUse) onVarUse(vn, vr);
+          };
+          body = emitDecls(flatRes.decls, sel, wrappers, 0, flatRes.dFlags, cb);
+          if (body) {
+            if (body.indexOf('filter:') === -1) {
+              const hasResetWord = body.indexOf('transparent') !== -1 || body.indexOf(':none') !== -1 || body.indexOf(':initial') !== -1 || body.indexOf('currentcolor') !== -1;
+              if (!hasResetWord || seen._all) {
+                sharedBodyCache.set(rawBody, {
+                  b: body,
+                  u: capUses,
+                  m: computeBodySeenMask(body, flatRes.dFlags),
+                  as: hasResetWord,
+                  nc: hasShadowOnly,
+                });
+              }
+            }
+          } else if (!NOOP_RESET_RE.test(rawBody)) {
+            sharedBodyCache.set(rawBody, false);
+          }
+        } else {
+          body = emitDecls(flatRes.decls, sel, wrappers, flatRes.gFlags, flatRes.dFlags);
+        }
+        if (body) {
+          stats.rewrittenRules++;
+          return `${sel}{${body}}`;
+        }
+        stats.skippedRules++;
+        return '';
+      },
+      emitParsedRule(selector, parsed, wrappers) {
+        stats.totalRules++;
+        const body = emitDecls(parsed.decls, selector, wrappers, parsed.gFlags || 0, parsed.dFlags || 0);
+        const childCss = parsed.children ? emitNodes(parsed.children, wrappers, selector) : '';
+        if (body || childCss) {
+          stats.rewrittenRules++;
+          return `${selector}{${body}${childCss}}`;
+        }
+        stats.skippedRules++;
+        return '';
+      },
+    });
+    let css = streamRes.css;
+    if (streamRes.layerStatements.length > 0) {
+      css = streamRes.layerStatements.join('\n') + (css ? '\n' + css : '');
+    }
+    return {
+      css,
+      scanned: null,
+      layerStatements: streamRes.layerStatements,
+      crossOriginImports: resolveImports(streamRes.imports),
+      deferredMedia: deferMedia && deferMedia.length > 0 ? deferMedia : null,
+      stats,
+    };
+  }
+
   const scanned = preScanned || scanCssText(cssText);
   let css = emitNodes(scanned.nodes, [], '');
   if (scanned.layerStatements.length > 0) {
     css = scanned.layerStatements.join('\n') + (css ? '\n' + css : '');
   }
 
-  const crossOriginImports = [];
-  for (let i = 0; i < scanned.imports.length; i++) {
-    const imp = scanned.imports[i];
-    let rest = (imp.media || '').trim();
-    const wrappers = [];
-    const lm = rest.match(/^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i);
-    if (lm) {
-      const ln = lm[1] ? lm[1].trim() : '';
-      wrappers.push(ln ? `@layer ${ln}` : '@layer');
-      rest = rest.slice(lm[0].length).trim();
-    }
-    const sm = rest.match(/^supports\(\s*/i);
-    if (sm) {
-      let depth = 1, si = sm[0].length;
-      while (si < rest.length && depth > 0) {
-        const sc = rest.charCodeAt(si);
-        if (sc === 40) depth++;
-        else if (sc === 41) depth--;
-        si++;
-      }
-      const sup = rest.slice(sm[0].length, si - 1).trim();
-      if (sup) wrappers.push(`@supports (${sup})`);
-      rest = rest.slice(si).trim();
-    }
-    if (isPrefersDarkMedia(rest)) continue;
-    if (rest && !/^\s*all\s*$/i.test(rest)) wrappers.push(`@media ${rest}`);
-    let abs = imp.url;
-    try { abs = new URL(imp.url, baseHref || undefined).href; } catch {}
-    crossOriginImports.push({ url: abs, wrappers });
-  }
-
-  return { css, scanned, layerStatements: scanned.layerStatements, crossOriginImports, stats };
+  return { css, scanned, layerStatements: scanned.layerStatements, crossOriginImports: resolveImports(scanned.imports), stats };
 }

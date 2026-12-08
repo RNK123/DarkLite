@@ -292,6 +292,13 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     const parts = [];
     for (let i = 0; i < nodes.length; ) {
       const node = nodes[i];
+      if (node.t === 'p') {
+        if (varGraph && !isShadowVar(node.n)) {
+          varGraph.addDef(sheetId, ':root', wrappers, node.n, node.v, false);
+        }
+        i++;
+        continue;
+      }
       if (node.t === 'd') {
         const body = emitDecls(node.d, parentSel, wrappers, 0, node.f ?? 0);
         if (body) parts.push(body);
@@ -345,6 +352,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       if (node.t === 'a') {
         if (node.name === 'media' && isPrefersDarkMedia(node.prelude)) { i++; continue; }
+        // Prelude-less implicit `@scope { ... }` scopes to its owning <style>'s parent element;
+        // emitting it into document-level adoptedStyleSheets would leak it globally across the page!
+        if (node.name === 'scope' && !node.prelude) { i++; continue; }
         // Merge strictly adjacent identical @media/@supports/@layer/@container blocks (100% cascade-preserving)
         const h = node.h;
         const nextWrappers = [...wrappers, h];
@@ -548,10 +558,31 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
   const crossOriginImports = [];
   for (let i = 0; i < scanned.imports.length; i++) {
     const imp = scanned.imports[i];
-    if (isPrefersDarkMedia(imp.media)) continue;
+    let rest = (imp.media || '').trim();
+    const wrappers = [];
+    const lm = rest.match(/^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i);
+    if (lm) {
+      const ln = lm[1] ? lm[1].trim() : '';
+      wrappers.push(ln ? `@layer ${ln}` : '@layer');
+      rest = rest.slice(lm[0].length).trim();
+    }
+    const sm = rest.match(/^supports\(\s*/i);
+    if (sm) {
+      let depth = 1, si = sm[0].length;
+      while (si < rest.length && depth > 0) {
+        const sc = rest.charCodeAt(si);
+        if (sc === 40) depth++;
+        else if (sc === 41) depth--;
+        si++;
+      }
+      const sup = rest.slice(sm[0].length, si - 1).trim();
+      if (sup) wrappers.push(`@supports (${sup})`);
+      rest = rest.slice(si).trim();
+    }
+    if (isPrefersDarkMedia(rest)) continue;
+    if (rest && !/^\s*all\s*$/i.test(rest)) wrappers.push(`@media ${rest}`);
     let abs = imp.url;
     try { abs = new URL(imp.url, baseHref || undefined).href; } catch {}
-    const wrappers = imp.media && !/^\s*all\s*$/i.test(imp.media) ? [`@media ${imp.media}`] : [];
     crossOriginImports.push({ url: abs, wrappers });
   }
 

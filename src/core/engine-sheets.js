@@ -22,6 +22,7 @@ export const sheetMethods = {
 
   _setAdopted(target, sheets, skipVerify = false) {
     if (!target) return false;
+    this._settingAdopted = true;
     this.win.__dlSettingAdopted = true;
     try {
       target.adoptedStyleSheets = sheets;
@@ -45,6 +46,7 @@ export const sheetMethods = {
       } catch {}
       return false;
     } finally {
+      this._settingAdopted = false;
       this.win.__dlSettingAdopted = false;
     }
   },
@@ -62,13 +64,14 @@ export const sheetMethods = {
     if (this.overlaySheet) list.push(this.overlaySheet);
     for (let i = 0; i < this.orderedEntries.length; i++) {
       const e = this.orderedEntries[i];
-      if (e.deltaSheet && (e.css || e.cssBytes > 0)) list.push(e.deltaSheet);
-      if (e.appendSheet && e.appendBytes > 0) list.push(e.appendSheet);
+      // Per CSS Cascade spec, @import sheets always precede the importing sheet's own rules!
       if (e.importSheets) {
         for (let j = 0; j < e.importSheets.length; j++) {
           if (e.importSheets[j].css) list.push(e.importSheets[j].sheet);
         }
       }
+      if (e.deltaSheet && (e.css || e.cssBytes > 0)) list.push(e.deltaSheet);
+      if (e.appendSheet && e.appendBytes > 0) list.push(e.appendSheet);
     }
     if (this.varSheet && this._lastVarCss) list.push(this.varSheet);
     // Keep temporary anti-flash veils/curtain at the END of owned sheets so they override
@@ -529,11 +532,15 @@ export const sheetMethods = {
   },
 
   _buildShadowBaseCss() {
-    return (
+    let css =
       `:host{color-scheme:dark;}` +
       `:where(a:any-link){color:${this.transformer.linkCss};}` +
-      `:where(input,textarea,select,button){background-color:${this.transformer.surfaceCss};color:${this.transformer.textCss};border-color:${this.transformer.borderCss};}`
-    );
+      `:where(input,textarea,select,button){color-scheme:dark;color:${this.transformer.textCss};caret-color:${this.transformer.textCss};}` +
+      `:where(input:not([type="range"]):not([type="file"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),textarea,select,button){background-color:${this.transformer.surfaceCss};border-color:${this.transformer.borderCss};}`;
+    if (this.transformer.theme && this.transformer.theme.smartIcons) {
+      css += `[data-dl-inv="1"]{filter:invert(0.91) hue-rotate(180deg)!important;}`;
+    }
+    return css;
   },
 
   _getShadowBaseSheet() {

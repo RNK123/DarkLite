@@ -43,8 +43,8 @@ const MENU_TOGGLE_ELEMENT = 'darklite-toggle-element';
 
 // Tightly capped L1 RAM LRU caches (< 12 MB worst case)
 const MAX_RAW_ENTRIES = 80;
-const MAX_RAW_BYTES = 12 * 1024 * 1024;
-const MAX_SINGLE_SHEET_BYTES = 1.5 * 1024 * 1024;
+const MAX_RAW_BYTES = 16 * 1024 * 1024;
+const MAX_SINGLE_SHEET_BYTES = 4 * 1024 * 1024;
 const MAX_COMPILED_ENTRIES = 120;
 const MAX_IMG_ENTRIES = 160;
 const MAX_IMG_BYTES = 2 * 1024 * 1024;

@@ -368,14 +368,17 @@ export function isPageNativelyDark(doc, win) {
 
   // Fast exit: neither html nor body defines an explicit background, but color-scheme is natively dark
   if (!hasExplicitRootBg && !hasExplicitBodyBg && browserCanvasDark) {
-    const mainEl = doc.querySelector('main, [role="main"], #app, #root, #__next, #content, article');
+    const mainEl = doc.querySelector('main, [role="main"], #app, #root, #__next, #content, article') ||
+      (body && body.firstElementChild);
     if (mainEl) {
       const mb = getEffectiveBg(mainEl, win, defaultCanvas);
       if (relativeLuminance(mb[0], mb[1], mb[2]) > 0.42) {
         return { isDark: false, reason: 'light-main' };
       }
+      if (mainEl !== (body && body.firstElementChild)) {
+        return { isDark: true, reason: 'meta-color-scheme' };
+      }
     }
-    return { isDark: true, reason: 'meta-color-scheme' };
   }
 
   // Fast zero-layout path for 95% of classic light sites:

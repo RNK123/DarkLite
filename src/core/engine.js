@@ -19,6 +19,7 @@ import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, updateStyleSheet } from './eng
 import { curtainMethods } from './engine-curtain.js';
 import { sheetMethods } from './engine-sheets.js';
 import { remoteMethods } from './engine-remote.js';
+import { shadowMethods } from './engine-shadow.js';
 import { domMethods } from './engine-dom.js';
 
 const HOOK_EVENT = '__dl_hook__';
@@ -698,4 +699,4 @@ export class DarkLiteEngine {
   }
 }
 
-Object.assign(DarkLiteEngine.prototype, curtainMethods, sheetMethods, remoteMethods, domMethods);
+Object.assign(DarkLiteEngine.prototype, curtainMethods, sheetMethods, remoteMethods, shadowMethods, domMethods);

@@ -389,7 +389,8 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
 
         if (lident === 'color-mix') {
           let direct = null;
-          if (body.indexOf('var(') === -1 && body.indexOf('VAR(') === -1) {
+          if (body.indexOf('var(') === -1 && body.indexOf('VAR(') === -1 &&
+              body.indexOf('light-dark(') === -1 && body.indexOf('LIGHT-DARK(') === -1) {
             const whole = trimmed.slice(i, close + 1);
             direct = shadowColorTransform ? shadowColorTransform(whole, transformer) : transformer.transformCss(whole, tokenRole);
           }

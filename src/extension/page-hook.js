@@ -62,11 +62,11 @@
     if (typeof origInsert === 'function') {
       proto.insertRule = function (rule, index) {
         if (this.__dlOwned) return origInsert.call(this, rule, index);
-        const needCheck = index !== undefined && !(queued && forceDirty);
+        const needCheck = !(queued && forceDirty);
         const len = needCheck && this.cssRules ? this.cssRules.length : 0;
         const res = origInsert.call(this, rule, index);
-        // Append at end can be incrementally compiled; insert in middle requires full sheet pass
-        const isAppend = index === undefined || (needCheck && index >= len);
+        // Per CSSOM spec, omitting index inserts at 0 (only an append when sheet was empty!)
+        const isAppend = needCheck && (index === undefined ? len === 0 : index >= len);
         notifyCssom(!isAppend);
         return res;
       };
@@ -101,4 +101,52 @@
       };
     }
   }
+
+  // 3. Intercept Document & ShadowRoot adoptedStyleSheets assignments (Lit, FAST, Shoelace, MDN)
+  let docAdoptedQueued = false;
+  const shadowAdoptedQueued = new WeakSet();
+  try {
+    const docDesc = typeof Document !== 'undefined' && Object.getOwnPropertyDescriptor(Document.prototype, 'adoptedStyleSheets');
+    if (docDesc && docDesc.configurable && typeof docDesc.set === 'function') {
+      Object.defineProperty(Document.prototype, 'adoptedStyleSheets', {
+        configurable: true,
+        enumerable: docDesc.enumerable,
+        get: docDesc.get,
+        set(val) {
+          docDesc.set.call(this, val);
+          if (!window.__dlSettingAdopted && !docAdoptedQueued) {
+            docAdoptedQueued = true;
+            queueMicrotask(() => {
+              docAdoptedQueued = false;
+              window.dispatchEvent(new CustomEvent(EVT, { detail: 'adopted' }));
+            });
+          }
+        },
+      });
+    }
+  } catch {}
+
+  try {
+    const srDesc = typeof ShadowRoot !== 'undefined' && Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'adoptedStyleSheets');
+    if (srDesc && srDesc.configurable && typeof srDesc.set === 'function') {
+      Object.defineProperty(ShadowRoot.prototype, 'adoptedStyleSheets', {
+        configurable: true,
+        enumerable: srDesc.enumerable,
+        get: srDesc.get,
+        set(val) {
+          srDesc.set.call(this, val);
+          const sr = this;
+          if (!window.__dlSettingAdopted && sr && sr.host && !shadowAdoptedQueued.has(sr)) {
+            shadowAdoptedQueued.add(sr);
+            queueMicrotask(() => {
+              shadowAdoptedQueued.delete(sr);
+              if (sr.host && sr.host.isConnected) {
+                sr.host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow-adopted', bubbles: false, composed: true }));
+              }
+            });
+          }
+        },
+      });
+    }
+  } catch {}
 })();

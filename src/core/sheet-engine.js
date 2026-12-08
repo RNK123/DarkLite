@@ -669,7 +669,16 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
       }
 
       const ctor = rule.constructor ? rule.constructor.name : '';
-      if (ctor === 'CSSPropertyRule' || ctor === 'CSSCounterStyleRule' ||
+      if (ctor === 'CSSPropertyRule') {
+        if (varGraph && rule.name && rule.name.startsWith('--') && !isShadowVar(rule.name) && rule.initialValue) {
+          const iv = rule.initialValue.trim();
+          if (iv && mightBeColorVarValue(iv)) {
+            varGraph.addDef(sheetId, ':root', wrappers, rule.name, iv, false);
+          }
+        }
+        continue;
+      }
+      if (ctor === 'CSSCounterStyleRule' ||
           ctor === 'CSSFontFeatureValuesRule' || ctor === 'CSSPositionTryRule') continue;
 
       if (ctor === 'CSSMediaRule') {
@@ -741,6 +750,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
       }
 
       if (ctor === 'CSSScopeRule') {
+        if (!rule.start && !rule.end) continue; // Prelude-less implicit @scope would leak globally in adoptedStyleSheets
         const start = rule.start ? `(${rule.start})` : '';
         const end = rule.end ? ` to (${rule.end})` : '';
         walkWrapped(rule.cssRules, `@scope ${start}${end}`.trim(), wrappers, parentSel);

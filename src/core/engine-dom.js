@@ -1,29 +1,9 @@
-// Shadow DOM discovery & shared delta sheets, same-origin srcdoc/about:blank iframe mirroring,
-// MutationObserver, MAIN-world hook event handling, and urgent/batch pending flush
-// attached to DarkLiteEngine.prototype.
+// Same-origin srcdoc/about:blank iframe mirroring, MutationObserver, MAIN-world hook
+// event handling, and urgent/batch pending flush attached to DarkLiteEngine.prototype.
 
-import /*@lazy*/ { VarGraph } from './var-graph.js';
-import /*@lazy*/ { compileCssomSheet } from './sheet-engine.js';
-import /*@lazy*/ { compileCssText } from './sheet-text.js';
-import /*@lazy*/ { hashString } from './sheet-base-css.js';
-import /*@lazy*/ { LEGACY_COLOR_TAGS } from './inline-engine.js';
-import {
-  CURTAIN_ID,
-  SUPPORTS_ADOPTED,
-  isOwnedSheet,
-  filterNonOwnedAdopted,
-} from './engine-sheet-utils.js';
+import { NON_SHADOW_TAGS } from './engine-shadow.js';
+import { CURTAIN_ID } from './engine-sheet-utils.js';
 
-const SHADOW_CACHE_MAX = 256;
-// Per WHATWG DOM spec, these HTML/SVG tags cannot legally host a ShadowRoot (skips C++ getter crossings!)
-const NON_SHADOW_TAGS = new Set([
-  'A', 'BUTTON', 'IMG', 'INPUT', 'LABEL', 'LI', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TFOOT',
-  'TR', 'TD', 'TH', 'SELECT', 'OPTION', 'OPTGROUP', 'TEXTAREA', 'BR', 'HR', 'STRONG', 'EM', 'B',
-  'I', 'SMALL', 'CODE', 'PRE', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'LEGEND', 'DL', 'DT',
-  'DD', 'SVG', 'PATH', 'G', 'RECT', 'CIRCLE', 'LINE', 'POLYGON', 'POLYLINE', 'ELLIPSE', 'TEXT',
-  'TSPAN', 'USE', 'DEFS', 'VIDEO', 'AUDIO', 'CANVAS', 'PICTURE', 'SOURCE', 'IFRAME', 'STYLE',
-  'SCRIPT', 'LINK', 'META', 'TITLE', 'HEAD', 'TIME', 'ABBR', 'SUP', 'SUB', 'MARK', 'KBD', 'SAMP',
-]);
 const INTERACTIVE_CHROME_TAGS = new Set(['BUTTON', 'A', 'LABEL', 'SUMMARY', 'HEADER', 'NAV']);
 const INTERACTIVE_ROLES = new Set(['button', 'tab', 'radio', 'option', 'menuitem', 'switch']);
 const ROOT_THEME_ATTR_LIST = [
@@ -126,254 +106,6 @@ export const domMethods = {
         const sr = all[i].shadowRoot;
         if (sr) this._processShadowRoot(sr);
       }
-    }
-  },
-
-  _scanShadowSubtree(rootEl) {
-    let el = rootEl.firstElementChild;
-    while (el) {
-      if (!NON_SHADOW_TAGS.has(el.tagName) && el.shadowRoot) this._processShadowRoot(el.shadowRoot);
-      if (el.firstElementChild) this._scanShadowSubtree(el);
-      el = el.nextElementSibling;
-    }
-  },
-
-  _scanShadowRoots(rootEl) {
-    if (!rootEl || rootEl.nodeType !== 1) return;
-    if (rootEl.shadowRoot) this._processShadowRoot(rootEl.shadowRoot);
-
-    const walker = this.doc.createTreeWalker(rootEl, NodeFilter.SHOW_ELEMENT);
-    let node;
-    while ((node = walker.nextNode())) {
-      if (!NON_SHADOW_TAGS.has(node.tagName) && node.shadowRoot) {
-        this._processShadowRoot(node.shadowRoot);
-      }
-    }
-  },
-
-  _ensureSharedShadowObserver() {
-    if (this.sharedShadowObserver) return this.sharedShadowObserver;
-    this.sharedShadowObserver = new MutationObserver((muts) => {
-      if (!this.active || this.mode !== 'dynamic') return;
-      for (let i = 0; i < muts.length; i++) {
-        const m = muts[i];
-        if (m.type === 'childList') {
-          for (let j = 0; j < m.addedNodes.length; j++) {
-            const n = m.addedNodes[j];
-            if (n.nodeType !== 1) continue;
-            if (n.tagName === 'STYLE' || n.tagName === 'LINK') {
-              const root = m.target.getRootNode ? m.target.getRootNode() : null;
-              if (root && this.shadowMap.has(root)) {
-                this.shadowMap.get(root).settled = false;
-                this.pendingShadowRoots.push(root);
-              }
-            } else {
-              this.pendingInlineNodes.push(n);
-              if (n.shadowRoot) this.pendingShadowRoots.push(n.shadowRoot);
-            }
-          }
-        } else if (m.type === 'attributes' && m.target.nodeType === 1) {
-          if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(m.target)) continue;
-          this.pendingInlineNodes.push(m.target);
-        }
-      }
-      this._scheduleUrgentSync();
-    });
-    return this.sharedShadowObserver;
-  },
-
-  _walkShadowElementsFast(container, forceRecompile) {
-    let el = container.firstElementChild;
-    while (el) {
-      const tag = el.tagName;
-      if (tag !== 'STYLE' && tag !== 'SCRIPT' && tag !== 'LINK') {
-        if (tag === 'IMG') {
-          if (this.inlineEngine.smartIcons) this.inlineEngine.checkImage(el);
-          if (el.hasAttribute('style')) this.inlineEngine.processElement(el, 'IMG');
-        } else if (tag === 'svg') {
-          this.inlineEngine.processElement(el, 'svg');
-        } else if (el.hasAttribute('style')) {
-          this.inlineEngine.processElement(el, tag);
-        } else if (tag.charCodeAt(0) >= 97 && el.namespaceURI === 'http://www.w3.org/2000/svg') {
-          if (el.hasAttribute('fill') || el.hasAttribute('stroke') || el.hasAttribute('stop-color') || el.hasAttribute('flood-color')) {
-            this.inlineEngine.processElement(el, tag);
-          }
-        } else if (LEGACY_COLOR_TAGS.has(tag)) {
-          if (el.hasAttribute('bgcolor') || el.hasAttribute('text') || ((tag === 'FONT' || tag === 'HR' || tag === 'BASEFONT') && el.hasAttribute('color'))) {
-            this.inlineEngine.processElement(el, tag);
-          }
-        }
-        if (!NON_SHADOW_TAGS.has(tag) && el.shadowRoot) this._processShadowRoot(el.shadowRoot, forceRecompile);
-        if (el.firstElementChild) this._walkShadowElementsFast(el, forceRecompile);
-      }
-      el = el.nextElementSibling;
-    }
-  },
-
-  _processShadowRoot(sr, forceRecompile = false, skipElementWalk = false) {
-    if (!sr || !this.active || this.mode !== 'dynamic') return;
-
-    let rec = this.shadowMap.get(sr);
-    if (rec && !forceRecompile && rec.settled) {
-      return;
-    }
-    if (!rec) {
-      rec = { attached: [], sheetKeys: '', settled: false, countedReuse: false };
-      this.shadowMap.set(sr, rec);
-      this.shadowRefs.add(new WeakRef(sr));
-      this._shadowCount++;
-      this.metrics.shadowRoots = this._shadowCount;
-      this._ensureSharedShadowObserver().observe(sr, {
-        childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'bgcolor'],
-      });
-    } else if (forceRecompile) {
-      rec.countedReuse = false;
-    }
-
-    const opts = { smartIcons: this.transformer.theme.smartIcons };
-    let toAttach = null;
-    let firstDelta = null;
-
-    const shadowSources = [];
-    const srSheets = sr.styleSheets;
-    if (srSheets && srSheets.length > 0) {
-      for (let i = 0; i < srSheets.length; i++) {
-        const s = srSheets[i];
-        if (!s.disabled && !(s.ownerNode && s.ownerNode.__dlOwned)) shadowSources.push(s);
-      }
-    }
-    const srAdoptedRef = SUPPORTS_ADOPTED ? sr.adoptedStyleSheets : null;
-    const hasExistingAdopted = !!(srAdoptedRef && srAdoptedRef.length > 0);
-    if (hasExistingAdopted) {
-      for (let i = 0; i < srAdoptedRef.length; i++) {
-        const s = srAdoptedRef[i];
-        if (!isOwnedSheet(s) && !s.disabled) shadowSources.push(s);
-      }
-    }
-
-    const singleSource = shadowSources.length === 1;
-    let sig = '';
-    for (let i = 0; i < shadowSources.length; i++) {
-      const s = shadowSources[i];
-      let rawKey = '';
-      let rawText = null;
-      if (s.ownerNode && s.ownerNode.tagName === 'STYLE') {
-        rawText = s.ownerNode.textContent || '';
-        if (rawText === this._lastShadowRaw && this._lastShadowHash) {
-          rawKey = this._lastShadowHash;
-        } else {
-          rawKey = hashString(rawText);
-          this._lastShadowRaw = rawText;
-          this._lastShadowHash = rawKey;
-        }
-      } else {
-        try {
-          const rules = s.cssRules;
-          const rLen = rules.length;
-          const cachedKey = this._shadowSheetKeyCache.get(s);
-          if (cachedKey && cachedKey.len === rLen) {
-            rawKey = cachedKey.key;
-          } else {
-            rawKey = `r:${rLen}:${rLen ? hashString(rules[0].cssText + rules[rLen - 1].cssText) : '0'}`;
-            this._shadowSheetKeyCache.set(s, { len: rLen, key: rawKey });
-          }
-        } catch {
-          continue;
-        }
-      }
-
-      const cacheKey = this.themeHash + (singleSource ? '\x01' : '\0') + rawKey;
-      sig = sig ? sig + '|' + cacheKey : cacheKey;
-
-      let deltaSheet = this.shadowDeltaCache.get(cacheKey);
-      if (deltaSheet !== undefined) {
-        if (deltaSheet) {
-          if (!firstDelta && !toAttach) firstDelta = deltaSheet;
-          else {
-            if (!toAttach) {
-              const sb = this._getShadowBaseSheet();
-              toAttach = sb ? [sb, firstDelta] : [firstDelta];
-            }
-            toAttach.push(deltaSheet);
-          }
-          if (!rec.countedReuse) {
-            this.metrics.shadowSheetsReused++;
-            rec.countedReuse = true;
-          }
-        }
-        continue;
-      }
-
-      const localVars = new VarGraph();
-      let compiled = '';
-      try {
-        if (rawText !== null && rawText.length >= 4096) {
-          compiled = compileCssText(rawText, 1, this.transformer, localVars, opts).css;
-        } else {
-          compiled = compileCssomSheet(s, 1, this.transformer, localVars, opts).css;
-        }
-      } catch {}
-
-      for (const [vn, mask] of localVars.roles) {
-        this.varGraph.addUse(vn, mask);
-      }
-      const localVarCss = localVars.emitCss(this.transformer, opts);
-      let fullCss = localVarCss ? `${compiled}\n${localVarCss}` : compiled;
-
-      if (this.shadowDeltaCache.size >= SHADOW_CACHE_MAX) {
-        this.shadowDeltaCache.delete(this.shadowDeltaCache.keys().next().value);
-      }
-
-      if (fullCss && this.useAdopted) {
-        // For single-style shadow roots (99% of Web Components), fold shadow base CSS into the
-        // single shared Constructable Stylesheet so Blink attaches & matches 1 sheet instead of 2!
-        if (singleSource) {
-          fullCss = this._buildShadowBaseCss() + '\n' + fullCss;
-        }
-        deltaSheet = this._makeSheet(fullCss, 'sh');
-        this.shadowDeltaCache.set(cacheKey, deltaSheet);
-        if (!firstDelta && !toAttach) firstDelta = deltaSheet;
-        else {
-          if (!toAttach) {
-            const sb = this._getShadowBaseSheet();
-            toAttach = sb ? [sb, firstDelta] : [firstDelta];
-          }
-          toAttach.push(deltaSheet);
-        }
-      } else {
-        this.shadowDeltaCache.set(cacheKey, null);
-      }
-    }
-
-    if (!toAttach) {
-      // Reuse shared sheet array across 200+ identical ShadowRoots (zero per-root array alloc!)
-      let shared = this._shadowAttachCache.get(sig);
-      if (!shared) {
-        if (singleSource && firstDelta) {
-          shared = [firstDelta];
-        } else {
-          const sb = this._getShadowBaseSheet();
-          shared = sb ? (firstDelta ? [sb, firstDelta] : [sb]) : (firstDelta ? [firstDelta] : []);
-        }
-        if (this._shadowAttachCache.size < SHADOW_CACHE_MAX) this._shadowAttachCache.set(sig, shared);
-      }
-      toAttach = shared;
-    }
-
-    if (forceRecompile || sig !== rec.sheetKeys) {
-      rec.sheetKeys = sig;
-      rec.attached = toAttach;
-      if (SUPPORTS_ADOPTED && 'adoptedStyleSheets' in sr) {
-        const nextAdopted = hasExistingAdopted ? filterNonOwnedAdopted(sr).concat(toAttach) : toAttach;
-        if (this._setAdopted(sr, nextAdopted, this._shadowAdoptedOk)) {
-          this._shadowAdoptedOk = true;
-        }
-      }
-    }
-    rec.settled = true;
-
-    if (!skipElementWalk) {
-      this._walkShadowElementsFast(sr, forceRecompile);
     }
   },
 
@@ -638,7 +370,7 @@ export const domMethods = {
 
         if (m.type === 'childList') {
           const parent = m.target;
-          if (parent && parent.tagName === 'STYLE' && parent.id !== CURTAIN_ID && !parent.__dlOwned) {
+          if (parent && (parent.tagName === 'STYLE' || parent.tagName === 'style') && parent.id !== CURTAIN_ID && !parent.__dlOwned) {
             this.dirtyStyleNodes.add(parent);
             if (parent.sheet) this.dirtyCssomSheets.add(parent.sheet);
             this.pendingSheetSync = true;
@@ -651,7 +383,7 @@ export const domMethods = {
             const tag = n.tagName;
             if (tag === 'META' && /^color-scheme$/i.test(n.getAttribute('name') || '')) {
               recheckTheme = true;
-            } else if (tag === 'STYLE') {
+            } else if (tag === 'STYLE' || tag === 'style') {
               this._watchStyleNode(n);
               this.pendingSheetSync = true;
             } else if (tag === 'LINK') {
@@ -744,13 +476,24 @@ export const domMethods = {
     if (!this.active || this.mode !== 'dynamic') return;
     if (force) {
       for (const src of this.sheetEntries.keys()) this.dirtyCssomSheets.add(src);
+      if (this.shadowRefs && this.shadowRefs.size > 0) {
+        for (const ref of this.shadowRefs) {
+          const sr = ref.deref();
+          if (!sr || !sr.host || !sr.host.isConnected) continue;
+          const rec = this.shadowMap.get(sr);
+          if (rec && sr.adoptedStyleSheets && sr.adoptedStyleSheets.length > 0) {
+            rec.settled = false;
+            this.pendingShadowRoots.push(sr);
+          }
+        }
+      }
     }
     this.pendingSheetSync = true;
     this._scheduleUrgentSync();
   },
 
   notifyAdopted() {
-    if (!this.active || this.mode !== 'dynamic') return;
+    if (!this.active || this.mode !== 'dynamic' || this._settingAdopted) return;
     this.pendingSheetSync = true;
     this._scheduleUrgentSync();
   },
@@ -760,8 +503,16 @@ export const domMethods = {
     const d = e && e.detail;
     const tag = typeof d === 'string' ? d : (d && d.t);
     if (!tag) return;
-    if (tag === 'shadow' && e.target && e.target.shadowRoot) {
-      this.notifyShadowRoot(e.target.shadowRoot);
+    if (tag === 'shadow' || tag === 'shadow-adopted') {
+      if (tag === 'shadow-adopted' && this._settingAdopted) return;
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+      const host = (path && path[0]) || e.target;
+      const sr = host && host.shadowRoot;
+      if (sr) {
+        const rec = this.shadowMap.get(sr);
+        if (rec) rec.settled = false;
+        this.notifyShadowRoot(sr);
+      }
     } else if (tag === 'cssom' || tag === 'cssom:force') {
       this.notifyCssom(tag === 'cssom:force' || !!(d && d.force));
     } else if (tag === 'adopted') {

@@ -86,7 +86,8 @@ export const inlineUiIconMethods = {
     if (this.isVeilActive && this.isVeilActive()) return;
     if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
     const scope = root && root.nodeType === 9 ? root.body : root;
-    if (!scope || scope.nodeType !== 1 || !scope.isConnected) return;
+    const isShadow = scope && scope.nodeType === 11 && scope.host && scope.host.isConnected;
+    if (!scope || (!isShadow && (scope.nodeType !== 1 || !scope.isConnected))) return;
 
     const containers = [];
     if (scope.matches && scope.matches(UI_CHROME_SELECTOR)) {

@@ -7,10 +7,28 @@ import { PROP_ROLE } from './constants.js';
 import { mightBeColorVarValue } from './css-value.js';
 import { parseDimFlag } from './sheet-decl.js';
 
+function skipStrOrComment(css, q, limit) {
+  const ch = css.charCodeAt(q);
+  if (ch === 34 || ch === 39) {
+    q++;
+    while (q < limit) {
+      if (css.charCodeAt(q) === 92) q += 2;
+      else if (css.charCodeAt(q) === ch) return q + 1;
+      else q++;
+    }
+    return limit;
+  }
+  if (ch === 47 && q + 1 < limit && css.charCodeAt(q + 1) === 42) {
+    const ce = css.indexOf('*/', q + 2);
+    return ce === -1 ? limit : ce + 2;
+  }
+  return -1;
+}
+
 const SKIP_AT_BLOCKS = new Set([
   'font-face',
   'page', 'counter-style', 'font-feature-values', 'font-palette-values',
-  'property', 'position-try', 'view-transition',
+  'position-try', 'view-transition',
 ]);
 
 const KEYFRAMES_AT_BLOCKS = new Set(['keyframes', '-webkit-keyframes', '-moz-keyframes']);
@@ -542,21 +560,9 @@ export function scanCssText(css) {
           let colon = -1;
           let paren = 0;
           while (q < limit) {
+            const skipped = skipStrOrComment(css, q, limit);
+            if (skipped !== -1) { q = skipped; continue; }
             const ch = css.charCodeAt(q);
-            if (ch === 34 || ch === 39) {
-              const quote = ch; q++;
-              while (q < limit) {
-                if (css.charCodeAt(q) === 92) q += 2;
-                else if (css.charCodeAt(q) === quote) { q++; break; }
-                else q++;
-              }
-              continue;
-            }
-            if (ch === 47 && q + 1 < limit && css.charCodeAt(q + 1) === 42) {
-              const ce = css.indexOf('*/', q + 2);
-              q = ce === -1 ? limit : ce + 2;
-              continue;
-            }
             if (ch === 40) paren++;
             else if (ch === 41 && paren > 0) paren--;
             else if (paren === 0) {
@@ -646,21 +652,9 @@ export function scanCssText(css) {
         let k = j;
         let paren = 0;
         while (k < end) {
+          const skipped = skipStrOrComment(css, k, end);
+          if (skipped !== -1) { k = skipped; continue; }
           const ch = css.charCodeAt(k);
-          if (ch === 34 || ch === 39) {
-            const q = ch; k++;
-            while (k < end) {
-              if (css.charCodeAt(k) === 92) k += 2;
-              else if (css.charCodeAt(k) === q) { k++; break; }
-              else k++;
-            }
-            continue;
-          }
-          if (ch === 47 && k + 1 < end && css.charCodeAt(k + 1) === 42) {
-            const ce = css.indexOf('*/', k + 2);
-            k = ce === -1 ? end : ce + 2;
-            continue;
-          }
           if (ch === 40) paren++;
           else if (ch === 41 && paren > 0) paren--;
           else if (paren === 0 && (ch === 59 || ch === 123)) break;
@@ -684,6 +678,15 @@ export function scanCssText(css) {
         }
 
         const blockEnd = skipBalancedBlock(css, k, end);
+        if (name === 'property') {
+          if (prelude.startsWith('--')) {
+            const ivm = stripInlineComments(css.slice(k + 1, blockEnd - 1)).match(/(?:^|;)\s*initial-value\s*:\s*([^;]+)/i);
+            const iv = ivm ? flatVal(ivm[1].trim()) : '';
+            if (iv && mightBeColorVarValue(iv)) nodes.push({ t: 'p', n: prelude, v: iv });
+          }
+          i = blockEnd;
+          continue;
+        }
         if (SKIP_AT_BLOCKS.has(name)) {
           i = blockEnd;
           continue;
@@ -772,21 +775,9 @@ export function scanCssText(css) {
         let k = j;
         let paren = 0;
         while (k < end) {
+          const skipped = skipStrOrComment(css, k, end);
+          if (skipped !== -1) { k = skipped; continue; }
           const ch = css.charCodeAt(k);
-          if (ch === 34 || ch === 39) {
-            const q = ch; k++;
-            while (k < end) {
-              if (css.charCodeAt(k) === 92) k += 2;
-              else if (css.charCodeAt(k) === q) { k++; break; }
-              else k++;
-            }
-            continue;
-          }
-          if (ch === 47 && k + 1 < end && css.charCodeAt(k + 1) === 42) {
-            const ce = css.indexOf('*/', k + 2);
-            k = ce === -1 ? end : ce + 2;
-            continue;
-          }
           if (ch === 40) paren++;
           else if (ch === 41 && paren > 0) paren--;
           else if (paren === 0 && (ch === 123 || ch === 59)) break;
@@ -818,21 +809,9 @@ export function scanCssText(css) {
       let paren = 0;
       let bracket = 0;
       while (k < end) {
+        const skipped = skipStrOrComment(css, k, end);
+        if (skipped !== -1) { k = skipped; continue; }
         const ch = css.charCodeAt(k);
-        if (ch === 34 || ch === 39) {
-          const q = ch; k++;
-          while (k < end) {
-            if (css.charCodeAt(k) === 92) k += 2;
-            else if (css.charCodeAt(k) === q) { k++; break; }
-            else k++;
-          }
-          continue;
-        }
-        if (ch === 47 && k + 1 < end && css.charCodeAt(k + 1) === 42) {
-          const ce = css.indexOf('*/', k + 2);
-          k = ce === -1 ? end : ce + 2;
-          continue;
-        }
         if (ch === 40) paren++;
         else if (ch === 41 && paren > 0) paren--;
         else if (ch === 91) bracket++;

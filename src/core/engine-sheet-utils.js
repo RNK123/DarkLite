@@ -1,0 +1,133 @@
+// Low-level Firefox Xray-safe Constructable Stylesheet helpers and shared engine constants.
+
+export const CURTAIN_ID = '__darklite_curtain__';
+export const FONT_ONLY_CSS_RE = /^https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com|fonts\.bunny\.net|use\.typekit\.net|p\.typekit\.net|fonts\.cdnfonts\.com|fonts\.adobe\.com|rsms\.me\/inter)\b/i;
+export const SKIP_PROBE_WAIT_RE = /^https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com|fonts\.bunny\.net|use\.typekit\.net|p\.typekit\.net|fonts\.cdnfonts\.com|fonts\.adobe\.com|rsms\.me\/inter|ka-f\.fontawesome\.com)\b|(?:font-?awesome|material-?icons|bootstrap-?icons|remixicon)(?:[.-][^/]*)?\.css(?:[?#]|$)/i;
+
+export function buildVeilCss(bg, fg, bd = 'rgba(128,128,128,.25)') {
+  const sel = 'body *:not(img):not(video):not(picture):not(canvas):not(svg *)';
+  return (
+    `html,body{background-color:${bg}!important;color:${fg}!important;color-scheme:dark!important;transition:none!important;animation-duration:0s!important;}` +
+    `iframe{color-scheme:dark!important;}` +
+    `${sel},${sel}::before,${sel}::after{background-color:${bg}!important;background-image:none!important;color:${fg}!important;border-color:${bd}!important;box-shadow:none!important;transition:none!important;animation-duration:0s!important;}`
+  );
+}
+
+export function isLoopbackHost(h) {
+  return !h || h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1' || h === '0.0.0.0';
+}
+
+export const OWNED_SHEETS = new WeakSet();
+export const CURTAIN_SHEETS = new WeakSet();
+
+export function unwrapObj(o) {
+  if (!o) return o;
+  try { return o.wrappedJSObject || o; } catch { return o; }
+}
+
+export function registerOwnedSheet(s, isCurtain = false) {
+  if (!s) return;
+  OWNED_SHEETS.add(s);
+  if (isCurtain) CURTAIN_SHEETS.add(s);
+  const raw = unwrapObj(s);
+  if (raw && raw !== s) {
+    OWNED_SHEETS.add(raw);
+    if (isCurtain) CURTAIN_SHEETS.add(raw);
+    try { raw.__dlOwned = true; if (isCurtain) raw.__dlCurtain = true; } catch {}
+  }
+  try { s.__dlOwned = true; if (isCurtain) s.__dlCurtain = true; } catch {}
+}
+
+export function isOwnedSheet(s) {
+  if (!s) return false;
+  if (OWNED_SHEETS.has(s) || !!s.__dlOwned) return true;
+  const raw = unwrapObj(s);
+  return !!raw && (OWNED_SHEETS.has(raw) || !!raw.__dlOwned);
+}
+
+export function sameSheet(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return unwrapObj(a) === unwrapObj(b);
+}
+
+export function getSheetCtor(doc, win) {
+  // Always prefer target document's realm CSSStyleSheet to avoid Firefox Xray NotAllowedError!
+  try {
+    if (doc && doc.defaultView && typeof doc.defaultView.CSSStyleSheet === 'function') {
+      return doc.defaultView.CSSStyleSheet;
+    }
+  } catch {}
+  try {
+    const uw = win && win.wrappedJSObject;
+    if (uw && typeof uw.CSSStyleSheet === 'function') return uw.CSSStyleSheet;
+  } catch {}
+  return typeof CSSStyleSheet === 'function' ? CSSStyleSheet : null;
+}
+
+export function readAdoptedCopy(target) {
+  const out = [];
+  if (!target) return out;
+  try {
+    const cur = target.adoptedStyleSheets;
+    if (cur) {
+      for (let i = 0; i < cur.length; i++) out.push(cur[i]);
+    }
+  } catch {}
+  return out;
+}
+
+export function filterNonOwnedAdopted(target) {
+  const out = [];
+  if (!target) return out;
+  try {
+    const cur = target.adoptedStyleSheets;
+    if (cur) {
+      for (let i = 0; i < cur.length; i++) {
+        if (!isOwnedSheet(cur[i])) out.push(cur[i]);
+      }
+    }
+  } catch {}
+  return out;
+}
+
+export const SUPPORTS_ADOPTED = (() => {
+  try {
+    const Ctor = getSheetCtor(typeof document !== 'undefined' ? document : null, typeof window !== 'undefined' ? window : null);
+    if (!Ctor) return false;
+    const s = new Ctor();
+    return typeof s.replaceSync === 'function' && 'adoptedStyleSheets' in Document.prototype;
+  } catch {
+    return false;
+  }
+})();
+
+export function makeStyleSheet(doc, css, tag = '', useAdopted = SUPPORTS_ADOPTED, win = null) {
+  const isVeil = tag === 'curtain' || tag === 'veil';
+  if (useAdopted) {
+    try {
+      const Ctor = getSheetCtor(doc, win);
+      if (Ctor) {
+        const sheet = new Ctor();
+        registerOwnedSheet(sheet, isVeil);
+        try { sheet.__dlTag = tag; } catch {}
+        if (css) sheet.replaceSync(css);
+        return sheet;
+      }
+    } catch {}
+  }
+  const el = doc.createElement('style');
+  el.setAttribute('data-darklite', tag || 'delta');
+  el.textContent = css || '';
+  registerOwnedSheet(el, isVeil);
+  return el;
+}
+
+export function updateStyleSheet(sheetObj, css) {
+  if (!sheetObj) return;
+  if (typeof sheetObj.replaceSync === 'function') {
+    sheetObj.replaceSync(css || '');
+  } else {
+    sheetObj.textContent = css || '';
+  }
+}

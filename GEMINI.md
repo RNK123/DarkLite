@@ -15,8 +15,8 @@ Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual
   - Engine orchestration: `engine.js`, `engine-dom.js`, `engine-sheets.js`, `engine-curtain.js`, `engine-remote.js`.
   - Inline engine: `inline-engine.js`, `inline-style.js`, `inline-backdrops.js`, `inline-svg.js`, `inline-logos.js`, `inline-ui-icons.js`, `inline-controls.js`.
   - Stylesheet compiler: `sheet-engine.js`, `sheet-decl.js`, `sheet-base-css.js`, `css-value.js`, `css-text-parser.js`, `var-graph.js`.
-  - Color & site detection: `color-parse.js`, `color-math.js`, `dark-detect.js`, `site-rules.js`, `constants.js`, `config.js`.
-- `src/extension/`: `content.js`, `background.js`, `page-hook.js`, `storage.js`, `i18n.js`, `popup.{html,css,js}`, `options.{html,css,js}`, `manifest.{chromium,firefox}.json`.
+  - Color & site detection: `color-parse.js`, `color-math.js`, `dark-detect.js`, `site-rules.js`, `constants.js`, `config.js`, `telemetry.js`.
+- `src/extension/`: `content.js`, `background.js`, `bg-telemetry.js`, `page-hook.js`, `storage.js`, `i18n.js`, `popup.{html,css,js}`, `options.{html,css,js}`, `manifest.{chromium,firefox}.json`.
 - `dist/`: generated build output — never edit directly.
 
 ## Working Rules

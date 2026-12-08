@@ -95,6 +95,30 @@
     </section>
 
     <section class="card">
+      <h2 data-i18n="secTelemetry">Diagnostics & Télémétrie (auto)</h2>
+      <p class="muted small" data-i18n="telHint">Collecte 100% locale et automatique hors chemin critique (0 coût de rendu).</p>
+      <div class="kpi-grid">
+        <div class="kpi"><span class="muted small" data-i18n="telVisits">Visites</span><strong id="telVisits">—</strong></div>
+        <div class="kpi"><span class="muted small" data-i18n="telInitAvgMax">Init moy / max</span><strong id="telInit">—</strong></div>
+        <div class="kpi"><span class="muted small" data-i18n="telCacheHit">Cache CSS</span><strong id="telCache">—</strong></div>
+        <div class="kpi"><span class="muted small" data-i18n="telAnomalies">Anomalies / Erreurs</span><strong id="telAnom">—</strong></div>
+      </div>
+      <div class="muted small" id="telBreakdown"></div>
+      <div class="tel-subhead muted small" data-i18n="telSlowSites">Sites les plus lents ou avec anomalies</div>
+      <div id="telSitesList" class="kv-list"></div>
+      <div id="telErrorsWrap" hidden>
+        <div class="tel-subhead muted small" data-i18n="telRecentErrors">Erreurs récentes</div>
+        <div id="telErrorsList" class="kv-list"></div>
+      </div>
+      <div class="actions-bar">
+        <button id="btnTelRefresh" class="btn" data-i18n="telRefresh">Actualiser</button>
+        <button id="btnTelCopy" class="btn primary" data-i18n="telCopy">Copier JSON</button>
+        <button id="btnTelExport" class="btn" data-i18n="telExport">Exporter rapport</button>
+        <button id="btnTelClear" class="btn danger" data-i18n="telClear">Effacer</button>
+      </div>
+    </section>
+
+    <section class="card">
       <h2 data-i18n="secCache">Cache & Sauvegarde</h2>
       <div class="row-between">
         <div>

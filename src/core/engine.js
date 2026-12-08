@@ -113,9 +113,13 @@ export class DarkLiteEngine {
     this.metrics = {
       initMs: 0,
       lastUpdateMs: 0,
+      sheetsMs: 0,
+      inlineMs: 0,
+      remoteMs: 0,
       sheetsTotal: 0,
       sheetsCached: 0,
       sheetsCrossOrigin: 0,
+      sheetsFailed: 0,
       rulesScanned: 0,
       rulesRewritten: 0,
       rulesSkipped: 0,
@@ -125,6 +129,8 @@ export class DarkLiteEngine {
       inlineTouched: 0,
       iconsInverted: 0,
       deltaBytes: 0,
+      curtainTimedOut: false,
+      errors: [],
     };
 
     this._onHookEvent = (e) => this._handleHookEvent(e);
@@ -317,16 +323,20 @@ export class DarkLiteEngine {
       }
     }
 
+    const tSheets = performance.now();
     this._syncAllDocumentSheets();
+    this.metrics.sheetsMs = Math.round((performance.now() - tSheets) * 100) / 100;
     this._reusableSheets = null;
     this._prefetchPendingLinks();
     this._ensureDomObserver();
 
     if (this.doc.body) {
       if (!isRetheme) {
+        const tInline = performance.now();
         this.inlineEngine.scanRoot(this.doc);
         this._scanShadowRoots(this.doc.body);
         this._scanIframes(this.doc.body);
+        this.metrics.inlineMs = Math.round((performance.now() - tInline) * 100) / 100;
       }
       this._scheduleUiIconScan(this.doc.body);
     }
@@ -628,6 +638,12 @@ export class DarkLiteEngine {
     }
   }
 
+  _recordError(phase, err) {
+    if (this.metrics.errors.length >= 5) return;
+    const msg = err && err.message ? String(err.message) : String(err || 'unknown');
+    this.metrics.errors.push({ phase: String(phase || 'engine'), msg: msg.slice(0, 160) });
+  }
+
   getState() {
     this._recomputeDeltaMetrics();
     return {
@@ -636,7 +652,10 @@ export class DarkLiteEngine {
       reason: this.reason,
       mode: this.mode,
       host: this.host,
-      metrics: { ...this.metrics },
+      metrics: {
+        ...this.metrics,
+        errors: this.metrics.errors.length ? this.metrics.errors.slice() : [],
+      },
     };
   }
 

@@ -430,6 +430,8 @@ export const remoteMethods = {
         this._writeSessionRemoteDelta(url, expectedHash, precompiled, '', false);
       } else if (typeof raw === 'string' && raw.length > 0) {
         this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash);
+      } else {
+        this.metrics.sheetsFailed += 1;
       }
 
       this._flushVarSheet();
@@ -438,7 +440,9 @@ export const remoteMethods = {
         this.inlineEngine.bumpSheetGen();
       }
       this._scheduleUiIconScan(this.doc.body);
-      this.metrics.lastUpdateMs = Math.round((performance.now() - t0) * 100) / 100;
+      const remoteElapsed = Math.round((performance.now() - t0) * 100) / 100;
+      this.metrics.lastUpdateMs = remoteElapsed;
+      this.metrics.remoteMs = Math.round((this.metrics.remoteMs + remoteElapsed) * 100) / 100;
       this._recomputeDeltaMetrics();
       this._emitState();
     } finally {

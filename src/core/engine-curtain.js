@@ -221,7 +221,10 @@ export const curtainMethods = {
   _armCurtainTimer() {
     this.curtainRemoved = false;
     clearTimeout(this.curtainTimer);
-    this.curtainTimer = setTimeout(() => this.removeEarlyCurtain(), CURTAIN_TIMEOUT_MS);
+    this.curtainTimer = setTimeout(() => {
+      if (!this.curtainRemoved && this.metrics) this.metrics.curtainTimedOut = true;
+      this.removeEarlyCurtain();
+    }, CURTAIN_TIMEOUT_MS);
   },
 
   /**

@@ -10,6 +10,7 @@
 import { mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.js';
 import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly } from './storage.js';
+import { ingestTelemetryEvent, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
 
 function pickLang(cfgLang) {
   if (cfgLang === 'fr' || cfgLang === 'en') return cfgLang;
@@ -806,6 +807,21 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     compiledCache.clear();
     imgProbeCache.clear();
     persistClear().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (msg.type === 'TELEMETRY_EVENT') {
+    ingestTelemetryEvent(msg.sample).then((ok) => sendResponse({ ok }));
+    return true;
+  }
+
+  if (msg.type === 'GET_TELEMETRY') {
+    getTelemetryReport().then((report) => sendResponse(report));
+    return true;
+  }
+
+  if (msg.type === 'CLEAR_TELEMETRY') {
+    clearTelemetry().then((report) => sendResponse(report));
     return true;
   }
 

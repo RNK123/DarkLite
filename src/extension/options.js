@@ -8,13 +8,22 @@ const $ = (id) => document.getElementById(id);
 let config = mergeConfig(DEFAULT_CONFIG);
 let dict = {};
 let toastTimer = 0;
+let lastTelemetryReport = null;
+
+function showToast(msg) {
+  const t = $('toast');
+  if (msg) t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    t.classList.remove('show');
+    if (dict.optSaved) t.textContent = dict.optSaved;
+  }, 1500);
+}
 
 async function save() {
   await storageSet(config);
-  const t = $('toast');
-  t.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 1400);
+  showToast(dict.optSaved);
 }
 
 async function refreshShortcuts() {
@@ -168,10 +177,77 @@ async function refreshCacheStats() {
   $('cacheStats').textContent = `${st.rawEntries} CSS (${mb} Mo) · ${st.compiledEntries} delta · ${imgs} img · ${persist} persist`;
 }
 
+function renderTelemetry(report) {
+  lastTelemetryReport = report;
+  if (!report || !report.summary) return;
+  const s = report.summary;
+  $('telVisits').textContent = `${s.visits} (${s.uniqueSites} sites)`;
+  $('telInit').textContent = `${s.avgInitMs} / ${s.maxInitMs} ms`;
+  $('telCache').textContent = `${s.cacheHitPct}%`;
+  $('telAnom').textContent = `${s.anomalies} / ${s.errors}`;
+  $('telBreakdown').textContent = `Actif: ${s.active} · Natif sombre: ${s.nativeDark} · Désactivé: ${s.disabled} · CORS KO: ${s.remoteFailed} · Timeouts rideau: ${s.curtainTimeouts}`;
+
+  const listEl = $('telSitesList');
+  listEl.replaceChildren();
+  const sites = report.slowestSites || [];
+  if (!sites.length) {
+    const empty = document.createElement('div');
+    empty.className = 'muted small';
+    empty.textContent = dict.telEmpty || 'No telemetry recorded yet.';
+    listEl.appendChild(empty);
+  } else {
+    for (const site of sites.slice(0, 10)) {
+      const row = document.createElement('div');
+      row.className = 'kv-row';
+      const left = document.createElement('div');
+      const b = document.createElement('b');
+      b.textContent = site.host;
+      left.appendChild(b);
+      for (const tag of (site.lastAnomalies || [])) {
+        const badge = document.createElement('span');
+        badge.className = tag === 'runtime-error' || tag === 'cors-fail' ? 'badge' : 'badge warn';
+        badge.textContent = tag;
+        left.appendChild(badge);
+      }
+      const right = document.createElement('span');
+      right.className = 'muted small';
+      const kb = (site.avgDeltaBytes / 1024).toFixed(1);
+      right.textContent = `${site.visits}× · ${site.avgInitMs}/${site.maxInitMs} ms · ${site.maxInlineTouched} inl · ${kb} Ko`;
+      row.append(left, right);
+      listEl.appendChild(row);
+    }
+  }
+
+  const errs = report.recentErrors || [];
+  const errWrap = $('telErrorsWrap');
+  const errList = $('telErrorsList');
+  errList.replaceChildren();
+  errWrap.hidden = errs.length === 0;
+  for (const e of errs.slice(0, 8)) {
+    const row = document.createElement('div');
+    row.className = 'kv-row';
+    const left = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = `${e.host} [${e.phase}] `;
+    const sp = document.createElement('span');
+    sp.className = 'muted small';
+    sp.textContent = e.msg;
+    left.append(b, sp);
+    row.appendChild(left);
+    errList.appendChild(row);
+  }
+}
+
+async function refreshTelemetry() {
+  const report = await sendRuntimeMessage({ type: 'GET_TELEMETRY' });
+  if (report) renderTelemetry(report);
+}
+
 async function init() {
   config = await storageGet();
   render();
   refreshCacheStats();
+  refreshTelemetry();
 
   $('selLang').addEventListener('change', (e) => { config.language = e.target.value; save(); render(); });
   $('colBg').addEventListener('input', (e) => { config.bgColor = e.target.value; config.preset = 'custom'; $('hexBg').textContent = e.target.value; save(); });
@@ -229,6 +305,31 @@ async function init() {
     else delete config.customCss[key];
     save();
     render();
+  });
+
+  $('btnTelRefresh').addEventListener('click', refreshTelemetry);
+  $('btnTelCopy').addEventListener('click', async () => {
+    const report = lastTelemetryReport || await sendRuntimeMessage({ type: 'GET_TELEMETRY' });
+    if (!report) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+      showToast(dict.telCopied || 'Copied');
+    } catch {}
+  });
+  $('btnTelExport').addEventListener('click', async () => {
+    const report = lastTelemetryReport || await sendRuntimeMessage({ type: 'GET_TELEMETRY' });
+    if (!report) return;
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `darklite-telemetry-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  $('btnTelClear').addEventListener('click', async () => {
+    const report = await sendRuntimeMessage({ type: 'CLEAR_TELEMETRY' });
+    if (report) renderTelemetry(report);
   });
 
   $('btnClearCache').addEventListener('click', async () => {

@@ -254,8 +254,59 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   // 2. Load authoritative config from extension storage and start engine
   loadConfig().then((cfg) => {
     writeSyncCache(cfg);
-    engine.start(cfg);
+    try {
+      engine.start(cfg);
+    } catch (err) {
+      if (typeof engine._recordError === 'function') engine._recordError('start', err);
+    }
   });
+
+  // 2b. Zero-overhead automatic telemetry reporter (top-level web pages only, strictly off critical path)
+  if (IS_TOP && (location.protocol === 'http:' || location.protocol === 'https:')) {
+    let telemetrySent = false;
+    let telemetryTimer = 0;
+
+    const flushTelemetry = () => {
+      if (telemetrySent) return;
+      if (!engine.host || engine.status === 'probing') return;
+      telemetrySent = true;
+      clearTimeout(telemetryTimer);
+      try {
+        const st = engine.getState();
+        sendRuntimeMessage({
+          type: 'TELEMETRY_EVENT',
+          sample: {
+            ts: Date.now(),
+            host: st.host,
+            status: st.status,
+            reason: st.reason,
+            mode: st.mode,
+            metrics: st.metrics,
+          },
+        });
+      } catch {}
+    };
+
+    const scheduleTelemetry = () => {
+      if (telemetrySent) return;
+      clearTimeout(telemetryTimer);
+      telemetryTimer = setTimeout(() => {
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(flushTelemetry, { timeout: 2000 });
+        } else {
+          flushTelemetry();
+        }
+      }, 2500);
+    };
+
+    if (document.readyState === 'complete') scheduleTelemetry();
+    else window.addEventListener('load', scheduleTelemetry, { once: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushTelemetry();
+    }, { passive: true });
+    window.addEventListener('pagehide', flushTelemetry, { once: true, passive: true });
+  }
 
   // 3. Live sync whenever settings change in Popup, Options, or via keyboard shortcut / context menu
   api.storage.onChanged.addListener((changes, area) => {

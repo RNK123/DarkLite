@@ -8,7 +8,8 @@ Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual
 - Unit tests: `bg-build node --test tests/unit/*.test.mjs`
 - Targeted test: `node --test tests/unit/<name>.test.mjs`
 - Benchmarks: `bg-build node tests/e2e/benchmark.mjs`
-- E2E / visual: `bg-build node tests/e2e/cdp-test.mjs`, `bg-build node tests/e2e/firefox-test.mjs`, `python3 tests/e2e/verify-screenshots.py`
+- E2E / visual: `bg-build node tests/e2e/cdp-test.mjs` (verifies page/SW/options console & `GET_TELEMETRY`), `bg-build node tests/e2e/firefox-test.mjs`, `python3 tests/e2e/verify-screenshots.py`
+- Live browser telemetry (Firefox/Brave/Helium): `node scripts/read-telemetry.mjs [--browser=all|firefox|brave|helium] [--json]`
 - Multi-site live audit: `bg-build node tests/e2e/audit-crawler.mjs --compare-baseline` (report in `tests/e2e/audit-report/REPORT.md`)
 - Full suite: `bg-build bash -c 'node scripts/build.mjs && node --test tests/unit/*.test.mjs && node tests/e2e/cdp-test.mjs && node tests/e2e/chromium-reload-cache.mjs && node tests/e2e/chromium-v130-mv3.mjs && node tests/e2e/firefox-test.mjs && python3 tests/e2e/verify-screenshots.py'`
 
@@ -19,7 +20,7 @@ Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual
   - Stylesheet compiler: `sheet-engine.js`, `sheet-text.js` (lazy flat streaming + `flatTemplate`), `sheet-decl.js`, `sheet-base-css.js`, `css-value.js`, `css-text-parser.js`, `var-graph.js`.
   - Color & site detection: `color-parse.js`, `color-math.js`, `dark-detect.js`, `site-rules.js`, `constants.js`, `config.js`, `telemetry.js`, `visual-audit.js`.
 - `src/extension/`: `content.js`, `background.js`, `bg-telemetry.js`, `page-hook.js`, `audit-overlay.js`, `storage.js`, `i18n.js`, `popup.{html,css,js}`, `options.{html,css,js}`, `manifest.{chromium,firefox}.json`.
-- `scripts/`: `build.mjs` (lazy module thunks), `minify-mangle.mjs` (zero-dep identifier compactor), `lint.mjs`.
+- `scripts/`: `build.mjs` (lazy module thunks), `minify-mangle.mjs` (zero-dep identifier compactor), `lint.mjs`, `read-telemetry.mjs`.
 - `dist/`: generated build output — never edit directly.
 
 ## Working Rules

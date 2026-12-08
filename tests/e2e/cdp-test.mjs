@@ -228,14 +228,27 @@ async function main() {
   ]);
 
   const pageErrors = [];
+  const swErrors = [];
+  const extUiErrors = [];
   try {
     const { cdp } = browser;
     const extId = await findExtensionId(cdp);
     assert.ok(extId, 'Could not find loaded DarkLite extension service worker! Brave may have rejected --load-extension.');
     pass('Loaded unpacked MV3 extension', `id=${extId}`);
 
+    // Attach to extension Service Worker to monitor uncaught exceptions and console.error
+    const { targetInfos: swTargets } = await cdp.send('Target.getTargets');
+    const swTarget = swTargets.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extId}/`));
+    let swSid = null;
+    if (swTarget) {
+      ({ sessionId: swSid } = await cdp.send('Target.attachToTarget', { targetId: swTarget.targetId, flatten: true }));
+      await cdp.send('Runtime.enable', {}, swSid);
+      await cdp.send('Log.enable', {}, swSid).catch(() => {});
+    }
+
     // Open an extension helper tab (options page) to drive chrome.storage.local cleanly
     const optTab = await openTab(cdp, `chrome-extension://${extId}/options.html`, 900, 1100);
+    await cdp.send('Log.enable', {}, optTab.sessionId).catch(() => {});
     await sleep(300);
     await capturePng(cdp, optTab.sessionId, 'options-ui.png', true);
 
@@ -265,8 +278,25 @@ async function main() {
 
     const tab = await openTab(cdp, 'about:blank', 1280, 820);
     const sid = tab.sessionId;
+    const fmtConsole = (args = []) => args.map((a) => a.value ?? a.description ?? a.type).join(' ');
     cdp.on('Runtime.exceptionThrown', (params, s) => {
-      if (s === sid) pageErrors.push(params.exceptionDetails.text + ': ' + (params.exceptionDetails.exception?.description || ''));
+      const desc = params.exceptionDetails.text + ': ' + (params.exceptionDetails.exception?.description || '');
+      if (s === sid) pageErrors.push(desc);
+      else if (s === swSid) swErrors.push(`[exception] ${desc}`);
+      else if (s === optTab.sessionId) extUiErrors.push(`[exception] ${desc}`);
+    });
+    cdp.on('Runtime.consoleAPICalled', (params, s) => {
+      if (params.type !== 'error') return;
+      const msg = fmtConsole(params.args);
+      if (s === sid) pageErrors.push(`[console.error] ${msg}`);
+      else if (s === swSid) swErrors.push(`[console.error] ${msg}`);
+      else if (s === optTab.sessionId) extUiErrors.push(`[console.error] ${msg}`);
+    });
+    cdp.on('Log.entryAdded', (params, s) => {
+      if (params.entry?.level !== 'error') return;
+      const msg = `${params.entry.source}: ${params.entry.text}`;
+      if (s === swSid) swErrors.push(`[log.error] ${msg}`);
+      else if (s === optTab.sessionId) extUiErrors.push(`[log.error] ${msg}`);
     });
 
     // --- Test 1: news-portal.html ---
@@ -501,8 +531,22 @@ async function main() {
     await setExtConfig({ mode: 'dynamic' });
     pass('Fast filter fallback mode toggle');
 
-    assert.equal(pageErrors.length, 0, `Unexpected page exceptions:\n${pageErrors.join('\n')}`);
-    pass('Zero uncaught page console exceptions across all fixtures');
+    assert.equal(pageErrors.length, 0, `Unexpected page exceptions/console errors:\n${pageErrors.join('\n')}`);
+    assert.equal(swErrors.length, 0, `Unexpected Service Worker errors:\n${swErrors.join('\n')}`);
+    assert.equal(extUiErrors.length, 0, `Unexpected extension UI errors:\n${extUiErrors.join('\n')}`);
+    pass('Zero uncaught exceptions or console.error across page, Service Worker, and options UI');
+
+    // Verify embedded telemetry recorded 0 runtime errors across all fixtures
+    const telReport = await evalIn(cdp, optTab.sessionId, `
+      new Promise((resolve) => chrome.runtime.sendMessage({ type: 'GET_TELEMETRY' }, (r) => resolve(r || null)))
+    `);
+    assert.ok(telReport && typeof telReport === 'object', 'GET_TELEMETRY must return a report object');
+    assert.equal(
+      (telReport.recentErrors || []).length,
+      0,
+      `DarkLite embedded telemetry recorded runtime errors:\n${JSON.stringify(telReport.recentErrors)}`
+    );
+    pass('Embedded telemetry report verified', `recentErrors=0, samples=${telReport.summary?.totalSamples ?? 0}`);
 
     console.log(`\n\x1b[32mALL ${results.length} CHROMIUM E2E TESTS PASSED!\x1b[0m\n`);
   } finally {

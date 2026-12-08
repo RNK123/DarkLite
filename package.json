@@ -20,6 +20,7 @@
     "test:reload": "node tests/e2e/chromium-reload-cache.mjs",
     "test:v130": "node tests/e2e/chromium-v130-mv3.mjs",
     "bench": "node tests/e2e/benchmark.mjs",
+    "telemetry": "node scripts/read-telemetry.mjs",
     "verify:visual": "python3 tests/e2e/verify-screenshots.py",
     "test": "node scripts/build.mjs && node --test tests/unit/*.test.mjs && node tests/e2e/cdp-test.mjs && node tests/e2e/chromium-reload-cache.mjs && node tests/e2e/chromium-v130-mv3.mjs && node tests/e2e/firefox-test.mjs && python3 tests/e2e/verify-screenshots.py"
   },

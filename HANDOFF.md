@@ -7,6 +7,8 @@
   - **Layout-Thrashing Elimination & Lazy Mixins (`src/core/inline-engine.js`, `inline-style.js`, `inline-backdrops.js`, `inline-controls.js`, `inline-logos.js`, `inline-ui-icons.js`, `engine-curtain.js`)**: lazy-hydrated 6 `InlineEngine` submodules (~70 KB skipped during `initMs`), direct `el.style[camel]=val` cached writes (6.25x faster than `setAttribute`), pure read-then-write batching, zero-layout `_withoutOwnSheets()` + `hasCssBgUrl` backdrop gating, and fixed `_markOnLight` + `background-size: cover` backdrop bugs.
   - **Shadow DOM, MutationObserver & Bundle Compaction (`src/core/engine-dom.js`, `engine-sheets.js`, `engine.js`, `background.js`, `scripts/build.mjs`, `scripts/minify-mangle.mjs`)**: folded shadow base CSS into single shared Constructable Stylesheet per shadow root, `WeakMap` shadow tracking, preserved `insertRule()` rules across live re-theme, parallelized SW L2 cache, and added zero-dependency collision-free identifier compactor + lazy module thunks (`content.js 300.0 KB`, `background.js 34.1 KB`, `audit-overlay.js 62.9 KB`).
   - Added fast-path parity unit tests in `tests/unit/perf-fastpaths.test.mjs`.
+- **Extension Error Telemetry, E2E Log Gate & Multi-Browser CLI Reader**:
+  - Wired `background.js` `error`/`unhandledrejection` handlers into `bg-telemetry.js` (`recordBackgroundError`), upgraded `tests/e2e/cdp-test.mjs` to assert 0 page/SW/options exceptions or `console.error` + `GET_TELEMETRY` `recentErrors=0`, and added zero-dep `scripts/read-telemetry.mjs` (reads live Firefox SQLite+Snappy+StructuredClone and Brave/Helium LevelDB).
 
 ## Current state
 - **Build & Lint**: `dist/chromium/` & `dist/firefox/` clean; `node scripts/lint.mjs` 0 errors, 0 warnings.

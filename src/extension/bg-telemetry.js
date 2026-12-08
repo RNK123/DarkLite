@@ -81,6 +81,16 @@ export async function ingestTelemetryEvent(rawSample) {
   return Boolean(recorded);
 }
 
+export async function recordBackgroundError(phase, err) {
+  const msg = String((err && err.message) || err || 'Unknown background error').slice(0, 160);
+  return ingestTelemetryEvent({
+    host: '_background',
+    status: 'error',
+    reason: String(phase || 'bg-error').slice(0, 48),
+    errors: [{ phase: String(phase || 'background').slice(0, 32), msg }],
+  });
+}
+
 export async function getTelemetryReport() {
   const st = await ensureLoaded();
   if (dirty) await flushNow();

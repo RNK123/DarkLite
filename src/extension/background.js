@@ -10,7 +10,18 @@
 import { mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.js';
 import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly } from './storage.js';
-import { ingestTelemetryEvent, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
+import { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
+
+try {
+  if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener('error', (ev) => {
+      recordBackgroundError('sw-error', ev?.error || ev?.message || 'Unknown error').catch(() => {});
+    });
+    globalThis.addEventListener('unhandledrejection', (ev) => {
+      recordBackgroundError('sw-rejection', ev?.reason || 'Unhandled rejection').catch(() => {});
+    });
+  }
+} catch {}
 
 function pickLang(cfgLang) {
   if (cfgLang === 'fr' || cfgLang === 'en') return cfgLang;

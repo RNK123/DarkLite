@@ -1,0 +1,378 @@
+// Shared declaration classifier, role-override resolver, and fast-path declaration rewriter
+// used by both the CSSOM and CSS-text compilers in sheet-engine.js.
+
+import { PROP_ROLE, ROLE, isShadowVar, shadowVarName } from './constants.js';
+import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
+import { relativeLuminance } from './color-math.js';
+import { rewriteCssValue, rewriteScrollbarColor, rewriteTextShadow } from './css-value.js';
+import { parseDimFlag } from './css-text-parser.js';
+
+export const LONGHAND_TO_SHORTHAND = new Map([
+  ['background-color', 'background'],
+  ['background-image', 'background'],
+  ['border-top-color', 'border-top'],
+  ['border-right-color', 'border-right'],
+  ['border-bottom-color', 'border-bottom'],
+  ['border-left-color', 'border-left'],
+  ['border-block-start-color', 'border-block-start'],
+  ['border-block-end-color', 'border-block-end'],
+  ['border-inline-start-color', 'border-inline-start'],
+  ['border-inline-end-color', 'border-inline-end'],
+  ['outline-color', 'outline'],
+  ['column-rule-color', 'column-rule'],
+  ['text-decoration-color', 'text-decoration'],
+  ['text-emphasis-color', 'text-emphasis'],
+  ['-webkit-text-stroke-color', '-webkit-text-stroke'],
+]);
+
+const NON_COLOR_NONE_PROPS = new Set([
+  'text-decoration', 'text-emphasis', 'outline', 'column-rule',
+  'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+  'border-block', 'border-block-start', 'border-block-end',
+  'border-inline', 'border-inline-start', 'border-inline-end',
+]);
+
+export const BORDER_SIDE_COLOR_PROPS = new Set([
+  'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+]);
+export const BORDER_SIDE_ALL_PROPS = new Set([
+  'border-top', 'border-right', 'border-bottom', 'border-left',
+  'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+]);
+
+export const SVG_TEXT_HALO_SEL_RE = /(?:^|[\s>+~,(])(?:text|tspan)(?:$|[\s.#:\[>+~),])|\.(?:[a-z0-9_-]*(?:(?:text|label|chart)-?outline|halo|stroke-text)[a-z0-9_-]*)/i;
+export const SVG_BG_FILL_SEL_RE = /(?:highcharts-(?:plot-)?background|chart-(?:bg|background)|plot-(?:bg|background)|svg-(?:bg|background)|canvas-(?:bg|background)|diagram-(?:bg|background)|(?:^|[\s>+~,(])rect(?:\.(?:bg|background|backdrop|frame)|:first-child)\b)/i;
+const MASK_ICON_VAL_RE = /\b(?:url|var)\(/i;
+const ICON_BAR_SEL_RE = /(?:^|[\s>+~,(])(?:span|i|b|em)(?:$|[\s.#:\[>+~),])|::?(?:before|after)\b|(?:burger|hamburg|menu|icon|bar|line|close|cross|toggle|dot|pip|dash|handle|arrow|chevron|caret|btn|button|catalog|nav-?toggle|drawer)/i;
+export const ICON_VAR_INK_RE = /var\(\s*--[a-z0-9_-]*(?:icon|text|fg|foreground|ink|glyph|black|dark|primary|900|950|800|700)[a-z0-9_-]*/i;
+export const ICON_VAR_NON_INK_RE = /var\(\s*--[a-z0-9_-]*(?:border|grid|divider|muted|subtle|bg|background|surface|light|white|100|200|300)[a-z0-9_-]*/i;
+const ELEV_SHADOW_RE = /(?:^|[,\s])-?\d*\.?\d+(?:px|rem|em)?\s+(-?\d*\.?\d+)(px|rem|em)?\s+(\d*\.?\d+)(px|rem|em)\b/gi;
+const PREFERS_DARK_RE = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i;
+const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/;
+
+// Geometry bitmask matching css-text-parser.js
+export const G_ZERO = 1;
+const G_THIN_H = 2;
+const G_THIN_W = 4;
+export const G_SMALL_W = 8;
+export const G_SMALL_H = 16;
+export const G_WIDE_W = 32;
+export const G_TALL_H = 64;
+
+export function getCssomGeometryFlags(style) {
+  const zero = { w: false, h: false };
+  let flags = parseDimFlag(style.getPropertyValue('width'), true, zero) |
+    parseDimFlag(style.getPropertyValue('height'), false, zero);
+  if (zero.w && zero.h) flags |= G_ZERO;
+  return flags;
+}
+
+export function isThinBarGeometry(gFlags, selector) {
+  if (!gFlags) return false;
+  if ((gFlags & G_THIN_H) && !(gFlags & G_WIDE_W) && ((gFlags & G_SMALL_W) || ICON_BAR_SEL_RE.test(selector))) {
+    return true;
+  }
+  return !!(gFlags & G_THIN_W) && !(gFlags & G_TALL_H) && (!!(gFlags & G_SMALL_H) || ICON_BAR_SEL_RE.test(selector));
+}
+
+export function isMaskIconValue(val) {
+  return !!val && MASK_ICON_VAL_RE.test(val) && !/gradient\(/i.test(val);
+}
+
+function isDarkParsedColor(p, maxLum, maxSpread) {
+  if (!p || p[3] < 0.45) return false;
+  const lum = relativeLuminance(p[0], p[1], p[2]);
+  const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+  return (lum < maxLum && spread < maxSpread) || (lum < 0.055 && spread < 92) || (maxLum >= 0.30 && lum < maxLum);
+}
+
+function isDarkMaskOrBarColor(val, maxLum = 0.18) {
+  const trimmed = val.trim();
+  const direct = parseColor(trimmed);
+  if (direct) return isDarkParsedColor(direct, maxLum, 44);
+  if (trimmed.indexOf(' ') !== -1 && !/gradient\(|url\(/i.test(trimmed)) {
+    const toks = splitWhitespaceTopLevel(trimmed);
+    for (let i = 0; i < toks.length; i++) {
+      if (isDarkParsedColor(parseColor(toks[i]), maxLum, 44)) return true;
+    }
+  }
+  return false;
+}
+
+function isDarkStripedGradientIcon(val) {
+  if (!/(?:repeating-)?linear-gradient\(/i.test(val) || !/\btransparent\b/i.test(val) || /\burl\(/i.test(val)) {
+    return false;
+  }
+  const matches = val.match(/#[0-9a-f]{3,8}\b|\brgba?\([^)]+\)|\bblack\b/gi);
+  if (!matches) return false;
+  let hasDark = false;
+  for (let i = 0; i < matches.length; i++) {
+    const p = parseColor(matches[i]);
+    if (!p || p[3] < 0.45) continue;
+    const lum = relativeLuminance(p[0], p[1], p[2]);
+    if (lum > 0.65) return false;
+    const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+    if ((lum < 0.18 && spread < 40) || (lum < 0.055 && spread < 92)) hasDark = true;
+  }
+  return hasDark;
+}
+
+function isDarkOpaqueInk(val) {
+  const trimmed = val.trim();
+  let p = parseColor(trimmed);
+  if (!p && trimmed.indexOf('(') !== -1) {
+    const m = trimmed.match(/^(rgba?|hsla?|oklch|oklab|lab|lch|hwb)\(([^/]+)\/\s*.+\)$/i);
+    if (m && m[2].indexOf('var(') === -1) p = parseColor(`${m[1]}(${m[2].trim()})`);
+  }
+  return isDarkParsedColor(p, 0.14, 36);
+}
+
+function isBorderColorDarkInk(val) {
+  const trimmed = val.trim();
+  if (parseColor(trimmed)) return isDarkOpaqueInk(trimmed);
+  const toks = splitWhitespaceTopLevel(trimmed);
+  for (let i = 0; i < toks.length; i++) {
+    if (isDarkOpaqueInk(toks[i])) return true;
+  }
+  return false;
+}
+
+export function getPropRole(prop) {
+  return PROP_ROLE.get(prop) || (prop === 'text-emphasis' ? ROLE.TEXT : 0);
+}
+
+export function combineNestedSelector(parentSel, sel) {
+  if (!parentSel) return sel;
+  const wrapped = parentSel.indexOf(',') !== -1 ? `:is(${parentSel})` : parentSel;
+  return sel.indexOf('&') !== -1 ? sel.replace(/&/g, wrapped) : `${wrapped} ${sel}`;
+}
+
+export function isLightNeutral(val, minLum, maxSpread) {
+  const p = parseColor(val);
+  if (!p || p[3] <= 0.05) return false;
+  return (Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2])) < maxSpread &&
+    relativeLuminance(p[0], p[1], p[2]) > minLum;
+}
+
+export function isLightOnlyColorScheme(val) {
+  return !!val && /\blight\b/i.test(val) && !/\bdark\b/i.test(val);
+}
+
+export function isPureWhiteBg(val) {
+  const s = val.trim().toLowerCase();
+  return s === '#fff' || s === '#ffffff' || s === '#fefefe' || s === '#fdfdfd' || s === 'white' ||
+    s === 'rgb(255, 255, 255)' || s === 'rgb(255,255,255)' ||
+    s === 'rgb(255 255 255)' || s === 'rgb(255 255 255 / 1)' ||
+    s === 'rgba(255, 255, 255, 1)' || s === 'rgba(255,255,255,1)';
+}
+
+export function rewriteTriangleBorderVal(val, transformer, onVarUse, opts) {
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'transparent') return null;
+  if (isPureWhiteBg(trimmed)) return transformer.elevatedCss || transformer.bgCss;
+  const toks = splitWhitespaceTopLevel(trimmed);
+  if (toks.length === 1) {
+    const res = rewriteCssValue(trimmed, ROLE.BG, transformer, onVarUse, opts);
+    return res.changed ? res.value : null;
+  }
+  let changed = false;
+  const out = new Array(toks.length);
+  for (let i = 0; i < toks.length; i++) {
+    const tk = toks[i];
+    if (tk.toLowerCase() === 'transparent') {
+      out[i] = tk;
+    } else if (isPureWhiteBg(tk)) {
+      out[i] = transformer.elevatedCss || transformer.bgCss;
+      changed = true;
+    } else {
+      const r = rewriteCssValue(tk, ROLE.BG, transformer, onVarUse, opts);
+      if (r.changed) changed = true;
+      out[i] = r.value;
+    }
+  }
+  return changed ? out.join(' ') : null;
+}
+
+export function hasThickOrMissingBorderWidth(val) {
+  const m = val.match(/(?:^|\s)(\d*\.?\d+)(px|rem|em)\b/i);
+  if (!m) return true;
+  const n = parseFloat(m[1]);
+  return m[2].toLowerCase() === 'px' ? n >= 4 : n >= 0.25;
+}
+
+export function isPrintOnlyMedia(mediaText) {
+  if (!mediaText) return false;
+  const lp = mediaText.trim().toLowerCase();
+  return PRINT_MEDIA_RE.test(lp) && lp.indexOf(',') === -1;
+}
+
+export function isPrefersDarkMedia(mediaText) {
+  return !!mediaText && PREFERS_DARK_RE.test(mediaText);
+}
+
+export function hasElevatedDropShadow(val) {
+  if (!val || val === 'none' || val === 'initial' || val === 'inherit' || val === 'unset') return false;
+  if (/^\s*inset\b/i.test(val) && val.indexOf(',') === -1) return false;
+  ELEV_SHADOW_RE.lastIndex = 0;
+  let m;
+  while ((m = ELEV_SHADOW_RE.exec(val)) !== null) {
+    const yNum = Math.abs(parseFloat(m[1]));
+    const yPx = m[2] && m[2].toLowerCase() !== 'px' ? yNum * 16 : yNum;
+    const n = parseFloat(m[3]);
+    const blurPx = m[4].toLowerCase() === 'px' ? n : n * 16;
+    if (blurPx >= 3 || (blurPx >= 2 && yPx >= 1)) return true;
+  }
+  return false;
+}
+
+// Shared semantic role-override resolver used by BOTH CSSOM and CSS-text compilers
+export function resolveRoleOverride(prop, val, ctx) {
+  if (ctx.isTextClip && (prop === 'background-image' || prop === 'background')) {
+    return ROLE.TEXT;
+  }
+  if (ctx.isMaskIconRule && (prop === 'background-color' || prop === 'background')) {
+    if (isDarkMaskOrBarColor(val, 0.35) || ctx.isSmallIconBox ||
+        (val.indexOf('var(') !== -1 && !(ctx.gFlags & (G_WIDE_W | G_TALL_H)))) {
+      return ROLE.TEXT;
+    }
+  } else if (ctx.isThinBarRule && (prop === 'background-color' || prop === 'background')) {
+    if (isDarkMaskOrBarColor(val, 0.18) ||
+        (val.indexOf('var(') !== -1 && (ctx.isSmallIconBox || (ICON_VAR_INK_RE.test(val) && !ICON_VAR_NON_INK_RE.test(val))))) {
+      return ROLE.TEXT;
+    }
+  } else if (ctx.isSmallIconBox && (prop === 'background-image' || prop === 'background') && isDarkStripedGradientIcon(val)) {
+    return ROLE.TEXT;
+  } else if (ctx.isPartialIconBorder && (ctx.isCssText ? BORDER_SIDE_ALL_PROPS.has(prop) : BORDER_SIDE_COLOR_PROPS.has(prop)) &&
+      (ctx.isCssText ? isBorderColorDarkInk(val) : isDarkOpaqueInk(val))) {
+    return ROLE.TEXT;
+  } else if (prop === 'stroke') {
+    if (ctx.hasLightSvgStrokeHalo) return ROLE.BG;
+    if (isDarkOpaqueInk(val) || (ICON_VAR_INK_RE.test(val) && !ICON_VAR_NON_INK_RE.test(val))) return ROLE.TEXT;
+  } else if (prop === 'fill') {
+    if (ctx.hasLightSvgStrokeHalo && isLightNeutral(val, 0.72, 32)) return ROLE.BG;
+    if (ctx.isSvgBgFillSel && isLightNeutral(val, 0.80, 24)) return ROLE.BG;
+  }
+  return 0;
+}
+
+function markSeenProp(seen, prop) {
+  if (!seen) return;
+  const c0 = prop.charCodeAt(0);
+  if (c0 === 98) { // 'b'
+    if (prop === 'background-color') seen.bg = true;
+    else if (prop === 'background') { seen.bg = true; seen.bgImg = true; }
+    else if (prop === 'background-image') seen.bgImg = true;
+    else if (prop === 'box-shadow') seen.shadow = true;
+    else if (prop.startsWith('border')) seen.border = true;
+  } else if (prop === 'text-shadow') seen.textShadow = true;
+  else if (prop === '-webkit-box-shadow') seen.shadow = true;
+  else if (prop === 'fill') seen.fill = true;
+  else if (prop === 'stroke') seen.stroke = true;
+}
+
+export function rewriteDeclaration(prop, val, important, transformer, onVarUse, opts, roleOverride = 0, seen = null) {
+  if (!val) return '';
+  const role = roleOverride || getPropRole(prop);
+  if (!role) return '';
+
+  const len = val.length;
+  const c0 = val.charCodeAt(0);
+
+  // Fast path 1: single-token `var(--name)` without fallback (zero rewriteCssValue / object allocation!)
+  if (
+    len >= 7 &&
+    (c0 === 118 || c0 === 86) &&
+    val.charCodeAt(3) === 40 &&
+    val.charCodeAt(len - 1) === 41 &&
+    (val.charCodeAt(1) | 32) === 97 &&
+    (val.charCodeAt(2) | 32) === 114 &&
+    val.indexOf(',', 4) === -1 &&
+    val.indexOf('(', 4) === -1 &&
+    prop !== 'scrollbar-color'
+  ) {
+    const varName = val.slice(4, len - 1).trim();
+    if (varName.charCodeAt(0) === 45 && varName.charCodeAt(1) === 45 && !isShadowVar(varName)) {
+      if (onVarUse) onVarUse(varName, role === ROLE.BG_IMG ? ROLE.BG : role);
+      markSeenProp(seen, prop);
+      return `${prop}:var(${shadowVarName(varName, role === ROLE.BG_IMG ? ROLE.BG : role)}, var(${varName}))${important ? '!important' : ''};`;
+    }
+    return '';
+  }
+
+  // Fast path 2: ready-to-emit static declaration cache (1 Map lookup -> ready CSS string, 0 allocations!)
+  const dCache = transformer.declCache;
+  const canDeclCache =
+    dCache !== undefined &&
+    roleOverride === 0 &&
+    len <= 180 &&
+    (!opts || (!opts._thinBarShadow && !opts._hasSolidBorder)) &&
+    val.indexOf('var(') === -1 &&
+    val.indexOf('VAR(') === -1;
+  let dKey = '';
+  if (canDeclCache) {
+    dKey = prop + '\0' + val;
+    const hit = dCache.get(dKey);
+    if (hit !== undefined) {
+      if (hit === '') return '';
+      if (hit.charCodeAt(0) === 1) {
+        // Cached reset token (only emit if `seen` permits)
+        const lv = hit.slice(1);
+        if (seen) {
+          if ((prop === 'background-color' || prop === 'background') && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
+          if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
+          if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && lv === 'none' && !seen.shadow) return '';
+          if (prop === 'text-shadow' && lv === 'none' && !seen.textShadow) return '';
+          if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor') && !seen.border) return '';
+          if ((prop === 'outline' || prop === 'outline-color') && lv === 'currentcolor' && !seen.border) return '';
+          if (prop === 'fill' && lv === 'none' && !seen.fill) return '';
+          if (prop === 'stroke' && lv === 'none' && !seen.stroke) return '';
+        }
+        return `${prop}:${lv}${important ? '!important' : ''};`;
+      }
+      markSeenProp(seen, prop);
+      return important ? hit.slice(0, -1) + '!important;' : hit;
+    }
+  }
+
+  const res = prop === 'scrollbar-color'
+    ? rewriteScrollbarColor(val, transformer, onVarUse, opts)
+    : prop === 'text-shadow'
+      ? rewriteTextShadow(val, transformer, onVarUse, opts)
+      : rewriteCssValue(val, role, transformer, onVarUse, opts);
+
+  if (res.changed) {
+    markSeenProp(seen, prop);
+    const out = `${prop}:${res.value};`;
+    if (canDeclCache) {
+      if (dCache.size >= 2048) {
+        let drop = 512;
+        for (const k of dCache.keys()) { dCache.delete(k); if (--drop <= 0) break; }
+      }
+      dCache.set(dKey, out);
+    }
+    return important ? `${prop}:${res.value}!important;` : out;
+  }
+  if (res.isReset) {
+    const lv = val.trim().toLowerCase();
+    if (lv === 'none' && NON_COLOR_NONE_PROPS.has(prop)) {
+      if (canDeclCache && dCache.size < 2048) dCache.set(dKey, '');
+      return '';
+    }
+    if (lv === 'transparent' || lv === 'none' || lv === 'inherit' || lv === 'unset' || lv === 'currentcolor' || lv === 'revert') {
+      if (canDeclCache && dCache.size < 2048) dCache.set(dKey, '\x01' + res.value);
+      if (seen) {
+        if ((prop === 'background-color' || prop === 'background') && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
+        if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
+        if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && lv === 'none' && !seen.shadow) return '';
+        if (prop === 'text-shadow' && lv === 'none' && !seen.textShadow) return '';
+        if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor') && !seen.border) return '';
+        if ((prop === 'outline' || prop === 'outline-color') && lv === 'currentcolor' && !seen.border) return '';
+        if (prop === 'fill' && lv === 'none' && !seen.fill) return '';
+        if (prop === 'stroke' && lv === 'none' && !seen.stroke) return '';
+      }
+      return `${prop}:${res.value}${important ? '!important' : ''};`;
+    }
+  }
+  if (canDeclCache && dCache.size < 2048) dCache.set(dKey, '');
+  return '';
+}

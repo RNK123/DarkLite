@@ -1,0 +1,146 @@
+// Static theme CSS builders (base defaults, on-demand overlay rules, filter fallback)
+// and fast FNV-1a stylesheet content hashing.
+
+import { ROLE } from './constants.js';
+
+/**
+ * Build on-demand overlay CSS rules for inverted monochrome controls (`data-dl-inv-ctrl="1"`)
+ * and dark ink over bright artwork (`data-dl-on-light="1"`). Kept separate from `baseSheet` at runtime
+ * so Blink/Gecko never evaluate universal `*` descendant rules on pages without marked controls/cards!
+ */
+export function buildOverlayCss(transformer, smartIcons = true) {
+  const invBg = transformer.invertedBgCss || '#d6d8da';
+  const invFg = transformer.invertedTextCss || '#111315';
+  let css =
+    `[data-dl-inv-ctrl="1"]{background-color:${invBg}!important;color:${invFg}!important;border-color:${invBg}!important;}` +
+    `[data-dl-inv-ctrl="1"] :where(*:not(img):not(video):not(canvas):not(svg *):not([data-dl-keep-color="1"])){color:${invFg}!important;}` +
+    `[data-dl-inv-ctrl="1"] :where(svg:not([data-dl-inv="1"])){color:${invFg}!important;}` +
+    `[data-dl-inv-ctrl="1"] svg:not([fill="none"]) :where(path,rect,circle,polygon,text,tspan):not([fill="none"]):not(g[fill="none"] *),[data-dl-inv-ctrl="1"] svg :where(text,tspan):not([fill="none"]){fill:${invFg}!important;}` +
+    `[data-dl-inv-ctrl="1"] svg[stroke]:not([stroke="none"]),[data-dl-inv-ctrl="1"] svg :where(path,line,polyline,polygon,rect,circle,text,tspan)[stroke]:not([stroke="none"]){stroke:${invFg}!important;}` +
+    `[data-dl-on-light="1"]{color:${invFg}!important;text-shadow:none!important;}` +
+    `[data-dl-on-light="1"] :where(*:not(img):not(video):not(canvas):not(svg *):not([data-dl-keep-color="1"])){color:${invFg}!important;}` +
+    `[data-dl-on-light="1"] :where(svg),svg[data-dl-on-light="1"]{color:${invFg}!important;}` +
+    `svg[data-dl-on-light="1"]:not([fill="none"]) :where(path,rect,circle,polygon,ellipse,polyline,line,text,tspan):not([fill="none"]):not(g[fill="none"] *),[data-dl-on-light="1"] svg:not([fill="none"]) :where(path,rect,circle,polygon,ellipse,polyline,line,text,tspan):not([fill="none"]):not(g[fill="none"] *),svg[data-dl-on-light="1"] :where(text,tspan):not([fill="none"]),[data-dl-on-light="1"] svg :where(text,tspan):not([fill="none"]){fill:${invFg}!important;}` +
+    `svg[data-dl-on-light="1"][stroke]:not([stroke="none"]),svg[data-dl-on-light="1"] :where(path,line,polyline,polygon,rect,circle,text,tspan)[stroke]:not([stroke="none"]),[data-dl-on-light="1"] svg[stroke]:not([stroke="none"]),[data-dl-on-light="1"] svg :where(path,line,polyline,polygon,rect,circle,text,tspan)[stroke]:not([stroke="none"]){stroke:${invFg}!important;}`;
+  if (smartIcons) {
+    css += `\n[data-dl-inv-ctrl="1"] [data-dl-inv="1"],[data-dl-on-light="1"] [data-dl-inv="1"],[data-dl-inv="1"][data-dl-on-light="1"]{filter:none!important;}`;
+  }
+  return css;
+}
+
+/**
+ * Build zero-specificity `:where(...)` base stylesheet so unstyled HTML elements get crisp dark defaults.
+ */
+export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = '', includeOverlay = true) {
+  const bg = transformer.bgCss;
+  const text = transformer.textCss;
+  const surface = transformer.surfaceCss;
+  const elevated = transformer.elevatedCss || surface;
+  const border = transformer.borderCss;
+  const link = transformer.linkCss;
+  const visited = transformer.visitedCss;
+  const muted = transformer.transformCss('#767676', ROLE.TEXT);
+  const placeholder = transformer.transformCss('#888888', ROLE.TEXT);
+  const markBg = transformer.transformCss('#fef08a', ROLE.BG);
+  const selBg = transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78';
+  const dim = Math.max(50, Math.min(100, Number(theme.imageDim ?? 100)));
+
+  let css =
+    `:root{color-scheme:dark!important;background-color:${bg};color:${text};}` +
+    `:where(html,body){color-scheme:dark;background-color:${bg};color:${text};}` +
+    `:where(a:any-link){color:${link};}` +
+    `:where(a:visited){color:${visited};}` +
+    `:where(input,textarea,select,button){color-scheme:dark;background-color:${surface};color:${text};border-color:${border};caret-color:${text};}` +
+    `:where(input:disabled,textarea:disabled,select:disabled,button:disabled){color:${muted};opacity:0.72;}` +
+    `:where(input::placeholder,textarea::placeholder){color:${placeholder};}` +
+    `:where(input:-webkit-autofill,textarea:-webkit-autofill,select:-webkit-autofill,input:autofill,textarea:autofill,select:autofill){box-shadow:0 0 0 1000px ${surface} inset!important;-webkit-text-fill-color:${text}!important;caret-color:${text}!important;}` +
+    `:where(option,optgroup){color-scheme:dark;background-color:${elevated};color:${text};}` +
+    `:where(hr,fieldset,blockquote,table,thead,tbody,tfoot,tr,th,td,kbd){border-color:${border};}` +
+    `:where(hr){color:${border};}` +
+    `:where(th){background-color:${surface};}` +
+    `:where(code,pre,kbd,samp){background-color:${surface};color:${text};}` +
+    `:where(pre>code){background-color:transparent;}` +
+    `:where(mark){background-color:${markBg};color:${text};}` +
+    `:where(dialog,[popover],[role="menu"],[role="listbox"],[role="dialog"]){background-color:${elevated};color:${text};border-color:${border};}` +
+    `:where(dialog::backdrop,[popover]::backdrop){background-color:rgba(0,0,0,0.62);}` +
+    `:where(::selection){background-color:${selBg};color:#f0f4f8;}` +
+    `:where(svg:not([fill]),mjx-container svg,.MathJax_SVG svg){color:inherit;}` +
+    `:where(.highcharts-text-outline){fill:${bg};stroke:${bg};}` +
+    `:where(.highcharts-background,.highcharts-plot-background){fill:${bg};}` +
+    `[data-dl-pseudo-bar~="before"]::before{background-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after"]::after{background-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-bd"]::before{border-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after-bd"]::after{border-color:${text}!important;}`;
+
+  if (theme.smartIcons) {
+    css +=
+      `\n[data-dl-inv="1"]{filter:invert(0.91) hue-rotate(180deg)!important;}` +
+      `\nimg.mwe-math-fallback-image-inline,img.mwe-math-fallback-image-display,img.latex,img.tex{filter:invert(0.91) hue-rotate(180deg)!important;}`;
+  }
+
+  if (includeOverlay) {
+    css += '\n' + buildOverlayCss(transformer, !!theme.smartIcons);
+  }
+
+  if (dim < 100) {
+    const f = (dim / 100).toFixed(2);
+    css += `\nimg:not([data-dl-inv="1"]),video,picture>img{filter:brightness(${f})!important;}`;
+  }
+
+  if (siteFixCss) css += '\n' + siteFixCss;
+  if (customCss) css += '\n' + customCss;
+
+  return css;
+}
+
+/**
+ * Lightweight instant filter fallback mode.
+ */
+export function buildFilterModeCss(theme) {
+  const b = ((theme.brightness ?? 100) / 100).toFixed(2);
+  const c = ((theme.contrast ?? 100) / 100).toFixed(2);
+  const s = ((theme.sepia ?? 0) / 100).toFixed(2);
+  const g = ((theme.grayscale ?? 0) / 100).toFixed(2);
+  const dim = ((theme.imageDim ?? 100) / 100).toFixed(2);
+
+  const rootFilter = `invert(0.92) hue-rotate(180deg) brightness(${b}) contrast(${c}) sepia(${s}) grayscale(${g})`;
+  const mediaFilter = `invert(1) hue-rotate(180deg)${dim !== '1.00' ? ` brightness(${dim})` : ''}`;
+
+  return (
+    `html{filter:${rootFilter}!important;background-color:#fff!important;color-scheme:dark!important;}` +
+    `img,video,picture,canvas,iframe,embed,object,svg image,[style*="background-image:url"],[style*="background-image: url"]{filter:${mediaFilter}!important;}` +
+    `img img,picture img,video img{filter:none!important;}`
+  );
+}
+
+/**
+ * Fast 32-bit FNV-1a string hash for stylesheet & Shadow DOM deduplication.
+ * Full exact hash up to 4 KB; fast head+tail+strided hash for massive sheets (> 4 KB).
+ */
+export function hashString(str) {
+  let h = 2166136261;
+  const n = str.length;
+  if (n <= 4096) {
+    for (let i = 0; i < n; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+  } else {
+    for (let i = 0; i < 1024; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const step = Math.max(4, (n - 2048) >> 8);
+    for (let i = 1024, end = n - 1024; i < end; i += step) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+      h ^= str.charCodeAt(i + 1);
+      h = Math.imul(h, 16777619);
+    }
+    for (let i = n - 1024; i < n; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+  }
+  return (h >>> 0).toString(36) + ':' + n;
+}

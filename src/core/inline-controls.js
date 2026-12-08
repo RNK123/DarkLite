@@ -42,6 +42,7 @@ export const inlineControlMethods = {
         this._revertInlineProp(shapes[i], 'stroke');
       }
     }
+    this._normalizeInvertBlend(el);
   },
 
   _isLightNeutralColor(cssColor, minLum = 0.62, maxSpread = 28) {

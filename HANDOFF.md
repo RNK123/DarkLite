@@ -1,6 +1,8 @@
 # HANDOFF — DarkLite
 
 ## Done
+- **Inverted Control & Light Backdrop `mix-blend-mode: difference`/`exclusion` Fix (`src/core/inline-engine.js`, `src/core/inline-controls.js`, `src/core/inline-backdrops.js`, `src/core/sheet-base-css.js`)**:
+  - Added `_normalizeInvertBlend(root)` and scoped `data-dl-blend-norm="1"` overlay rule (`mix-blend-mode: normal !important`) so dark-ink overrides (`#121313`) inside `[data-dl-inv-ctrl="1"]` and `[data-dl-on-light="1"]` don't blend via `|lightBg - darkInk|` into unreadable light-on-light text (e.g. `ai-2027.com` `May 2025` `bg-black` + `mix-blend-difference` badge). Fully reversible on `restoreAll()` and unit-tested in `tests/unit/readability-v113.test.mjs`.
 - **CSS `@keyframes` Color Rewriting (`src/core/css-text-parser.js`, `src/core/sheet-text.js`, `src/core/sheet-engine.js`, `src/core/config.js`)**:
   - Added color-changing `@keyframes` / `@-webkit-keyframes` / `CSSKeyframesRule` (type 7) rewriting with a zero-allocation `COLOR_JUMP_RE` prefilter (95%+ pure transform/opacity animations skipped).
   - Re-emits complete keyframe blocks preserving non-color animated declarations (`transform`, `opacity`, narrowed shorthand width/style) and `var()` usages; fixes `animation-fill-mode: forwards` white-flash/stuck bright banners such as Apple's `colorChangeRibbon` (`#ffffff` -> `#181a1b`). Bumped `computeThemeHash` cache version `c5` -> `c6`.
@@ -15,8 +17,8 @@
 - **Regression Tests**: Added `tests/unit/keyframes-and-raster-logo.test.mjs` (+7 tests) and nested-absolute / lazy `1x1` backdrop test in `tests/unit/perf-fastpaths.test.mjs`.
 
 ## Current state
-- **Build & Lint**: `dist/chromium/` & `dist/firefox/` rebuilt cleanly (`content.js 306.7 KB`, `background.js 35.4 KB`, `audit-overlay.js 63.4 KB`); `node scripts/lint.mjs` 0 errors, 0 warnings across 58 JS/MJS + 6 JSON files.
-- **Tests**: **102/102 unit tests**, **28/28 Chromium MV3 E2E**, **37/37 Firefox 160 E2E** (core + readability + UI icons), and **10/10 Pillow visual checks** passing (`0.000/255` diff on photos & already-dark).
+- **Build & Lint**: `dist/chromium/` & `dist/firefox/` rebuilt cleanly (`content.js 309.7 KB`, `background.js 35.4 KB`, `audit-overlay.js 63.4 KB`); `node scripts/lint.mjs` 0 errors, 0 warnings across 58 JS/MJS + 6 JSON files.
+- **Tests**: **106/106 unit tests**, **15/15 Chromium MV3 E2E**, **9/9 Firefox 160 E2E**, and **10/10 Pillow visual checks** passing (`0.000/255` diff on photos & already-dark).
 - **Live `www.apple.com/fr/` verification**: homepage top (`colorChangeRibbon`), TV gallery, `/fr/iphone/`, and `/fr/store` all score **100/100** with **0** issues and **0** false-positive image/swatch inversions (Trade In dark monochrome wordmark remains inverted).
 
 ## Next

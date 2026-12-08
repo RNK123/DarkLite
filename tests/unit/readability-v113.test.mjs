@@ -6,6 +6,8 @@ import { ThemeTransformer, relativeLuminance, contrastRatio } from '../../src/co
 import { rewriteCssValue, rewriteTextShadow } from '../../src/core/css-value.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { compileCssText, buildBaseCss } from '../../src/core/sheet-engine.js';
+import { buildOverlayCss } from '../../src/core/sheet-base-css.js';
+import { InlineEngine } from '../../src/core/inline-engine.js';
 
 function lumOf(css) {
   const c = parseColor(css);
@@ -159,5 +161,53 @@ describe('v1.1.3 Proactive Readability — CSS Value & Sheet Rendering', () => {
     assert.ok(base.includes('kbd') || base.includes('code'), 'base CSS should style kbd/code');
     assert.ok(base.includes('[data-dl-inv-ctrl="1"]'), 'base CSS should include inverted monochrome control rules');
     assert.ok(base.includes('[data-dl-on-light="1"]'), 'base CSS should include dark-ink-on-bright-artwork rules');
+  });
+
+  it('neutralizes mix-blend-mode: difference/exclusion inside inverted controls & light backdrops and cleans up on revert', () => {
+    const overlay = buildOverlayCss(tr, true);
+    assert.ok(
+      overlay.includes('[data-dl-inv-ctrl="1"] [data-dl-blend-norm="1"]') &&
+      overlay.includes('mix-blend-mode:normal!important'),
+      `Overlay CSS missing blend-mode normalization rule: ${overlay}`
+    );
+
+    const makeEl = (tag, mixBlendMode = 'normal', children = []) => {
+      const attrs = new Map();
+      return {
+        nodeType: 1,
+        tagName: tag,
+        _blend: mixBlendMode,
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        removeAttribute: (k) => attrs.delete(k),
+        querySelectorAll: (sel) => (sel === '*' ? children : []),
+      };
+    };
+
+    const diffChild = makeEl('DIV', 'difference');
+    const exclChild = makeEl('SPAN', 'exclusion');
+    const multChild = makeEl('DIV', 'multiply');
+    const imgChild = makeEl('IMG', 'difference');
+    const pill = makeEl('DIV', 'normal', [diffChild, exclChild, multChild, imgChild]);
+
+    const prevWindow = globalThis.window;
+    globalThis.window = { getComputedStyle: (el) => ({ mixBlendMode: el._blend || 'normal' }) };
+    try {
+      const eng = new InlineEngine(tr, null, { smartIcons: true });
+      eng._ensurePostPaintMixins();
+      eng._markInvertedCtrl(pill);
+      assert.equal(pill.getAttribute('data-dl-inv-ctrl'), '1');
+      assert.equal(diffChild.getAttribute('data-dl-blend-norm'), '1', 'difference child must be normalized');
+      assert.equal(exclChild.getAttribute('data-dl-blend-norm'), '1', 'exclusion child must be normalized');
+      assert.equal(multChild.getAttribute('data-dl-blend-norm'), null, 'multiply child must remain untouched');
+      assert.equal(imgChild.getAttribute('data-dl-blend-norm'), null, 'IMG child must remain untouched');
+
+      eng.restoreAll();
+      assert.equal(pill.getAttribute('data-dl-inv-ctrl'), null);
+      assert.equal(diffChild.getAttribute('data-dl-blend-norm'), null);
+      assert.equal(exclChild.getAttribute('data-dl-blend-norm'), null);
+    } finally {
+      globalThis.window = prevWindow;
+    }
   });
 });

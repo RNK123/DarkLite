@@ -51,8 +51,9 @@ export class InlineEngine {
     this.onLightEls = new Set();
     // Inverted monochrome selected controls (`data-dl-inv-ctrl="1"`)
     this.invCtrlEls = new Set();
-    // Elements marked with reversible `data-dl-pseudo-bar`
+    // Elements marked with reversible `data-dl-pseudo-bar` / `data-dl-blend-norm`
     this.pseudoBarEls = new Set();
+    this.blendNormEls = new Set();
     this.probedImgs = new WeakSet();
     this.probedBgSvgs = new WeakSet();
     this.probedRemoteImgs = new WeakSet();
@@ -647,6 +648,7 @@ export class InlineEngine {
     clearAttrRefs(this.onLightEls, 'data-dl-on-light');
     clearAttrRefs(this.invCtrlEls, 'data-dl-inv-ctrl');
     clearAttrRefs(this.pseudoBarEls, 'data-dl-pseudo-bar');
+    clearAttrRefs(this.blendNormEls, 'data-dl-blend-norm');
 
     this.probedImgs = new WeakSet();
     this.probedBgSvgs = new WeakSet();
@@ -665,5 +667,32 @@ export class InlineEngine {
     this.stats = { inlineTouched: 0, iconsInverted: 0 };
     this._onVarUse = this.varGraph ? (n, r) => this.varGraph.addUse(n, r) : null;
     this._rwOpts = { smartIcons: this.smartIcons };
+  }
+
+  /**
+   * Neutralize `mix-blend-mode: difference` / `exclusion` on elements (and their
+   * non-media descendants) forced to dark ink inside `[data-dl-inv-ctrl="1"]` or
+   * `[data-dl-on-light="1"]`, preventing `|lightBg - darkInk|` light-on-light text.
+   */
+  _normalizeInvertBlend(root) {
+    if (!root || root.nodeType !== 1 || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    const check = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      const tag = node.tagName;
+      if (tag === 'IMG' || tag === 'VIDEO' || tag === 'CANVAS') return;
+      let cs;
+      try { cs = window.getComputedStyle(node); } catch { return; }
+      if (cs && (cs.mixBlendMode === 'difference' || cs.mixBlendMode === 'exclusion')) {
+        if (node.getAttribute('data-dl-blend-norm') !== '1') {
+          node.setAttribute('data-dl-blend-norm', '1');
+          this.blendNormEls.add(new WeakRef(node));
+        }
+      }
+    };
+    check(root);
+    if (typeof root.querySelectorAll === 'function') {
+      const nodes = root.querySelectorAll('*');
+      for (let i = 0; i < Math.min(nodes.length, 24); i++) check(nodes[i]);
+    }
   }
 }

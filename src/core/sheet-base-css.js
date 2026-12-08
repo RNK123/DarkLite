@@ -19,6 +19,7 @@ export function buildOverlayCss(transformer, smartIcons = true) {
     `[data-dl-pseudo-bar~="after-bd"]::after{border-color:${text}!important;}` +
     `[data-dl-inv-ctrl="1"]{background-color:${invBg}!important;color:${invFg}!important;border-color:${invBg}!important;}` +
     `[data-dl-on-light="1"]{color:${invFg}!important;text-shadow:none!important;}` +
+    `[data-dl-inv-ctrl="1"][data-dl-blend-norm="1"],[data-dl-inv-ctrl="1"] [data-dl-blend-norm="1"],[data-dl-on-light="1"][data-dl-blend-norm="1"],[data-dl-on-light="1"] [data-dl-blend-norm="1"]{mix-blend-mode:normal!important;}` +
     `:is([data-dl-inv-ctrl="1"],[data-dl-on-light="1"]) :where(*:not(img):not(video):not(canvas):not(svg *):not([data-dl-keep-color="1"])){color:${invFg}!important;}` +
     `[data-dl-inv-ctrl="1"] :where(svg:not([data-dl-inv="1"])){color:${invFg}!important;}` +
     `[data-dl-inv-ctrl="1"] svg:not([fill="none"]) :where(path,rect,circle,polygon,text,tspan):not([fill="none"]):not(g[fill="none"] *),[data-dl-inv-ctrl="1"] svg :where(text,tspan):not([fill="none"]){fill:${invFg}!important;}` +

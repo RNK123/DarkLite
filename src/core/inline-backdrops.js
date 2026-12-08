@@ -69,6 +69,7 @@ export const inlineBackdropMethods = {
         t.setAttribute('data-dl-on-light', '1');
         this.onLightEls.add(new WeakRef(t));
       }
+      this._normalizeInvertBlend(t);
       if (t.getAttribute('data-dl-inv') === '1') {
         t.removeAttribute('data-dl-inv');
       }

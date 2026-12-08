@@ -6,8 +6,10 @@
   "private": true,
   "scripts": {
     "icons": "python3 scripts/gen-icons.py",
+    "lint": "node scripts/lint.mjs",
     "build": "node scripts/build.mjs",
     "test:unit": "node --test tests/unit/*.test.mjs",
+    "verify:quick": "node scripts/lint.mjs && node scripts/build.mjs && node --test tests/unit/*.test.mjs",
     "test:cdp": "node tests/e2e/cdp-test.mjs",
     "test:firefox": "node tests/e2e/firefox-test.mjs",
     "test:firefox-v113": "node tests/e2e/firefox-antiflash-readability.mjs",

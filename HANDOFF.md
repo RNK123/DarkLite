@@ -16,13 +16,13 @@
   - Added `double-frame`, `harsh-synthetic-rim`, and `phantom-white-border` detectors (`extra-frame` category) and unit tests (+24 new tests across Phases 1–4).
 - **Initial DOM / Shadow SVG `<image>` Scan & `ai-2027.com` Tooltip Fix (`engine-dom.js`, `engine-shadow.js`, `inline-engine.js`, `site-rules.js`)**:
   - Added missing `text,marker,image` to `_scanInitialDom`, `_walkShadowElementsFast`, and `href` mutation handler on SVG `<image>` so SSR/pre-existing SVG `<image href="*.svg">` icons (e.g. `/openai.svg`, `/world.svg`, `/china.svg` on `ai-2027.com`) are inverted reliably; added targeted opaque surface fix for `ai-2027.com`'s bg-less Floating UI tooltip.
-- **Gmail `.T-I-ax7` Closure `background: 0 0` / `initial` Resets & Parser Recovery (`sheet-decl.js`, `sheet-engine.js`, `sheet-text.js`, `css-text-parser.js`, `engine-sheets.js`, `config.js`)**:
-  - Preserved composite `background:` shorthand resets (`background: 0 0`, `none 0 0`, `transparent none`, `no-repeat`, `initial`, and color-less `background: url(...)`) plus `initial`/`revert-layer` resets for `background-*`, `box-shadow`, `border-color`, and `outline-color` in both CSS-text and CSSOM compilers, eliminating the phantom legacy rectangle inside Gmail toolbar hover buttons.
-  - Hardened `css-text-parser.js` (ignore stray `}` instead of aborting remainder of sheet; strip selector comments cleanly after `skipBlockFast`), propagated `docSeen` past pending cross-origin `<link>` sheets, and bumped `computeThemeHash` `c7` -> `c8`.
+- **Gmail 2.12 MB Stylesheet Truncation & `.T-I-ax7` / `.T-ays` Fix (`css-value.js`, `sheet-decl.js`, `sheet-engine.js`, `sheet-text.js`, `css-text-parser.js`, `engine-sheets.js`, `config.js`)**:
+  - Fixed `rewriteSvgDataUri` in `css-value.js`: `encodeURIComponent()` left `'`, `(`, `)` unescaped inside rewritten SVG `data:` URIs (triggering a `<bad-url-token>` + unterminated `'` string on Gmail's `.bmJ` rule at byte 2.33 MB that silently dropped the remaining 2.12 MB of Gmail's `<style>`, including `.T-ays` transparent spacer borders and `.T-I-ax7` transparent button resets). Now percent-encodes `[()'"]` cleanly (`%27`/`%28`/`%29`/`%22`) and quotes if `meta` has special chars.
+  - Preserved Closure GSS `background: 0 0` / `initial` / `url()` shorthand resets in both CSS-text & CSSOM compilers, ignored stray `}` in `css-text-parser.js`, propagated `docSeen` past pending cross-origin `<link>` sheets, and bumped `computeThemeHash` `c7` -> `c9`.
 
 ## Current state
 - **Build & Lint**: `dist/chromium/` & `dist/firefox/` rebuilt cleanly; `node scripts/lint.mjs` 0 errors, 0 warnings across 62 JS/MJS + 6 JSON files.
-- **Tests**: **127/127 unit tests**, **15/15 Chromium MV3 E2E**, **9/9 Firefox 160 E2E**, and **10/10 Pillow visual checks** (`0.000/255` diff on photos & already-dark) passing.
+- **Tests**: **128/128 unit tests**, **15/15 Chromium MV3 E2E**, **9/9 Firefox 160 E2E**, and **10/10 Pillow visual checks** (`0.000/255` diff on photos & already-dark) passing.
 - **Multi-site live visual audit (`tests/e2e/audit-report/REPORT.md`)**: **98.7/100 avg** across 19 live sites (**0 high, 0 medium** DOM issues — **100/100** DOM score on every active site including MDN `77 -> 100`, W3C CSS `86 -> 100`, Stripe Docs `86 -> 100`).
 
 ## Next

@@ -144,8 +144,11 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
   let result = null;
   if (changed && colorCount < 6) {
     try {
-      const encoded = isBase64 ? btoa(finalSvg) : encodeURIComponent(finalSvg);
-      result = `url(${quote}${meta},${encoded}${quote})`;
+      const encoded = isBase64
+        ? btoa(finalSvg)
+        : encodeURIComponent(finalSvg).replace(/[()'"]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+      const outQuote = quote || (/['"()\s]/.test(meta) ? (meta.indexOf('"') === -1 ? '"' : "'") : '');
+      result = `url(${outQuote}${meta},${encoded}${outQuote})`;
     } catch {
       result = null;
     }
@@ -262,7 +265,7 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   const thinBarShadow = !!(opts && opts._thinBarShadow);
   const hasSolidBorder = !!(opts && opts._hasSolidBorder);
   const hasVar = trimmed.indexOf('var(') !== -1 || trimmed.indexOf('VAR(') !== -1;
-  const canMemo = !shadowColorTransform && len <= 220 && !hasVar && transformer.valCache;
+  const canMemo = !shadowColorTransform && len <= 384 && !hasVar && transformer.valCache;
   let memoBucket = null;
   if (canMemo) {
     const bKey = isTextShadow ? -1 : thinBarShadow ? -2 : (role === ROLE.SHADOW && hasSolidBorder ? -3 : role);
@@ -670,7 +673,7 @@ export function rewriteTextShadow(raw, transformer, onVarUse = null, opts = null
   if (KEYWORD_PASSTHROUGH.has(trimmed.toLowerCase())) {
     return { value: trimmed, changed: false, isReset: true };
   }
-  const canMemo = trimmed.length <= 220 && trimmed.indexOf('var(') === -1 && transformer.valCache;
+  const canMemo = trimmed.length <= 384 && trimmed.indexOf('var(') === -1 && transformer.valCache;
   let tsBucket = null;
   if (canMemo) {
     tsBucket = transformer.valCache.get(-1);

@@ -336,4 +336,29 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
     assert.match(cssomRes.css, /\.T-I-ax7\.T-I-JW\.cssom-flat\{background-color:#[0-9a-f]{6};background-image:none;\}/,
       `CSSOM background:#fafafa shorthand after gradient must emit background-image:none, got: ${cssomRes.css}`);
   });
+
+  it('percent-encodes quotes and parens in rewritten SVG data URIs so Gmail .bmJ never truncates the rest of the stylesheet', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const css = `
+      .bmJ{background-size:10px 4px;background-repeat:repeat-x;background-image:url(data:image/svg+xml;charset=UTF-8,%3Csvg%20version%3D%271.1%27%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%205%202%27%3E%3Ccircle%20cx%3D%271%27%20cy%3D%271%27%20r%3D%271%27%20fill%3D%27%23var(--quantum-wiz-progress-buffer,e6e6e6)%27%2F%3E%3C%2Fsvg%3E)}
+      .single-q{background-image:url('data:image/svg+xml;charset=UTF-8,%3Csvg%20version%3D%271.1%27%3E%3Cpath%20fill%3D%27%23000%27%20transform%3D%27translate(1,2)%27%2F%3E%3C%2Fsvg%3E')}
+      .T-ays{background:transparent;border:solid transparent;border-width:10px 0}
+      .T-I-ax7.T-I-JW:active{background:transparent}
+    `;
+    const res = compileCssText(css, 1, tr, new VarGraph(), {
+      smartIcons: true,
+      seen: { bg: true, bgImg: true, border: true, shadow: true, textShadow: true, fill: true, stroke: true },
+    });
+    const bmjDecl = res.css.match(/\.bmJ\{[^}]+\}/)?.[0] || '';
+    const sqDecl = res.css.match(/\.single-q\{[^}]+\}/)?.[0] || '';
+    assert.ok(bmjDecl.includes('url(data:image/svg+xml;') || bmjDecl.includes('url("data:image/svg+xml;'), `Rewritten SVG data URI missing, got: ${bmjDecl}`);
+    assert.ok(!bmjDecl.includes("'"), `Rewritten SVG data URI must percent-encode single quotes (%27), got: ${bmjDecl}`);
+    assert.ok(!bmjDecl.includes('var('), `Rewritten SVG data URI must percent-encode parentheses (%28/%29), got: ${bmjDecl}`);
+    assert.ok(sqDecl.includes("url('data:image/svg+xml;") && !sqDecl.slice(sqDecl.indexOf('data:'), sqDecl.lastIndexOf("'")).includes("'"),
+      `Single-quoted SVG data URI must not contain unescaped single quotes inside payload, got: ${sqDecl}`);
+    assert.ok(res.css.includes('.T-ays{background:transparent;border-color:transparent;}'),
+      `Rules after .bmJ must compile intact, got: ${res.css}`);
+    assert.ok(res.css.includes('.T-I-ax7.T-I-JW:active{background:transparent;}'),
+      `Button hover/active reset after .bmJ must compile intact, got: ${res.css}`);
+  });
 });

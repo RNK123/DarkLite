@@ -189,7 +189,7 @@ export const sheetMethods = {
 
     const nextOrdered = [];
     const docSeen = { bg: false, bgImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
-    const opts = { smartIcons: this.transformer.theme.smartIcons, seen: docSeen };
+    const opts = { smartIcons: this.transformer.theme.smartIcons, seen: docSeen, isSubframe: this.isSubframe };
 
     for (let i = 0; i < sources.length; i++) {
       const src = sources[i];

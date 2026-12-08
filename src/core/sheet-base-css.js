@@ -45,10 +45,15 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   const selBg = transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78';
   const dim = Math.max(50, Math.min(100, Number(theme.imageDim ?? 100)));
 
-  const rootBgDecl = isSubframe ? '' : `background-color:${bg};`;
+  const rootDecls = isSubframe
+    ? `color:${text};`
+    : `color-scheme:dark!important;background-color:${bg};color:${text};`;
+  const htmlBodyDecls = isSubframe
+    ? `color:${text};`
+    : `color-scheme:dark;background-color:${bg};color:${text};`;
   let css =
-    `:root{color-scheme:dark!important;${rootBgDecl}color:${text};}` +
-    `:where(html,body){color-scheme:dark;${rootBgDecl}color:${text};}` +
+    `:root{${rootDecls}}` +
+    `:where(html,body){${htmlBodyDecls}}` +
     `:where(a:any-link){color:${link};}` +
     `:where(a:visited){color:${visited};}` +
     `:where(input,textarea,select,button){color-scheme:dark;background-color:${surface};color:${text};border-color:${border};caret-color:${text};}` +
@@ -58,7 +63,6 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
     `:where(option,optgroup){color-scheme:dark;background-color:${elevated};color:${text};}` +
     `:where(hr,fieldset,blockquote,table,thead,tbody,tfoot,tr,th,td,kbd){border-color:${border};}` +
     `:where(hr){color:${border};}` +
-    `:where(th){background-color:${surface};}` +
     `:where(code,pre,kbd,samp){background-color:${surface};color:${text};}` +
     `:where(pre>code){background-color:transparent;}` +
     `:where(mark){background-color:${markBg};color:${text};}` +

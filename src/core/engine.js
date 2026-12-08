@@ -44,6 +44,9 @@ export class DarkLiteEngine {
 
     this.config = mergeConfig(null);
     this.host = normalizeHost((this.win.location && this.win.location.hostname) || '');
+    let isSubframe = false;
+    try { isSubframe = !!(this.win && this.win.self !== this.win.top); } catch { isSubframe = true; }
+    this.isSubframe = isSubframe;
     this.themeHash = '';
     this.transformer = null;
     this.varGraph = new VarGraph();
@@ -282,9 +285,7 @@ export class DarkLiteEngine {
 
       const siteFix = getSiteFixCss(this.host);
       const customCss = getCustomCssForHost(this.config, this.host);
-      let isSubframe = false;
-      try { isSubframe = !!(this.win && this.win.self !== this.win.top); } catch { isSubframe = true; }
-      const baseCss = buildBaseCss(this.transformer, theme, siteFix, customCss, false, isSubframe);
+      const baseCss = buildBaseCss(this.transformer, theme, siteFix, customCss, false, this.isSubframe);
       if (!this.baseSheet) this.baseSheet = this._makeSheet(baseCss, 'base');
       else updateStyleSheet(this.baseSheet, baseCss);
       if (this.overlaySheet) {

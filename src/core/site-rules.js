@@ -44,6 +44,10 @@ const SITE_FIXES = [
     css: '.kix-canvas-tile-content{filter:invert(0.89) hue-rotate(180deg) contrast(0.95)}',
   },
   {
+    hosts: ['mail.google.com'],
+    css: 'form[role="search"]{border:1px solid rgba(255,255,255,0.12)!important}',
+  },
+  {
     hosts: ['notion.so', 'notion.site'],
     css: '.notion-page-content img[src*="math"]{filter:invert(0.91) hue-rotate(180deg)}',
   },

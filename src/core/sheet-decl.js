@@ -49,6 +49,7 @@ export const ICON_VAR_NON_INK_RE = /var\(\s*--[a-z0-9_-]*(?:border|grid|divider|
 const ELEV_SHADOW_RE = /(?:^|[,\s])-?\d*\.?\d+(?:px|rem|em)?\s+(-?\d*\.?\d+)(px|rem|em)?\s+(\d*\.?\d+)(px|rem|em)\b/gi;
 const PREFERS_DARK_RE = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i;
 const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/;
+const BLACK_MATERIAL_ICON_URL_RE = /url\(\s*["']?[^"')]*?(?:_black_\d+dp|\/(?:ic_)?[a-z0-9_-]+_black(?:_\d+dp)?)\.(?:png|svg)(?:[?#][^"')]*)?["']?\s*\)/i;
 
 // Geometry bitmask matching css-text-parser.js
 export const G_ZERO = 1;
@@ -334,6 +335,14 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     }
   }
 
+  const isBlackIconUrl = !!(
+    opts && opts.smartIcons &&
+    (prop === 'background-image' || prop === 'background') &&
+    (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1) &&
+    BLACK_MATERIAL_ICON_URL_RE.test(val)
+  );
+  const iconFilterDecl = isBlackIconUrl ? 'filter:invert(0.88) hue-rotate(180deg);' : '';
+
   const res = prop === 'scrollbar-color'
     ? rewriteScrollbarColor(val, transformer, onVarUse, opts)
     : prop === 'text-shadow'
@@ -342,7 +351,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
 
   if (res.changed) {
     markSeenProp(seen, prop);
-    const out = `${prop}:${res.value};`;
+    const out = `${prop}:${res.value};${iconFilterDecl}`;
     if (canDeclCache) {
       if (dCache.size >= 2048) {
         let drop = 512;
@@ -350,7 +359,11 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       }
       dCache.set(dKey, out);
     }
-    return important ? `${prop}:${res.value}!important;` : out;
+    return important ? `${prop}:${res.value}!important;${iconFilterDecl}` : out;
+  }
+  if (isBlackIconUrl) {
+    if (canDeclCache && dCache.size < 2048) dCache.set(dKey, iconFilterDecl);
+    return important ? 'filter:invert(0.88) hue-rotate(180deg)!important;' : iconFilterDecl;
   }
   if (res.isReset) {
     const lv = val.trim().toLowerCase();

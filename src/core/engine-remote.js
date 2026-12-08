@@ -278,7 +278,7 @@ export const remoteMethods = {
       }
       this._fetchRemoteRaw(imp.url).then((raw) => {
         if (!raw || !this.active || this.mode !== 'dynamic' || this._teardownGen !== gen) return;
-        const opts = { smartIcons: this.transformer.theme.smartIcons };
+        const opts = { smartIcons: this.transformer.theme.smartIcons, isSubframe: this.isSubframe };
         const res = compileCssText(raw, entry.id, this.transformer, this.varGraph, opts, imp.url);
         let css = res.css;
         for (let w = slot.wrappers.length - 1; w >= 0; w--) {
@@ -319,6 +319,7 @@ export const remoteMethods = {
     const hasPriorDelta = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
     const opts = {
       smartIcons: this.transformer.theme.smartIcons,
+      isSubframe: this.isSubframe,
       seen: { bg: hasPriorDelta, bgImg: hasPriorDelta, shadow: hasPriorDelta },
     };
     const rKey = 'r:' + hashString(raw);

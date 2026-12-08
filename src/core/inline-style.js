@@ -161,6 +161,18 @@ export const inlineStyleMethods = {
         if (sLum > 0.65 && sSpread < 36) svgTextHasLightStrokeHalo = true;
       }
     }
+    // Capture element's original inline background RGB so same-color borders (e.g. HTML email
+    // bulletproof CTA buttons `background:#008090; border:12px solid #008090`) use ROLE.BG and
+    // stay visually seamless instead of turning into a two-tone picture frame!
+    let inlineBgRgb = null;
+    if (!isSvg && hasBgOrShadow) {
+      const rawBg = origMap?.get('background-color')?.value || style.getPropertyValue('background-color') ||
+        origMap?.get('background')?.value || style.getPropertyValue('background') || '';
+      if (rawBg && rawBg.indexOf('var(') === -1) {
+        const bp = parseColor(rawBg.trim());
+        if (bp && bp[3] >= 0.85) inlineBgRgb = bp;
+      }
+    }
     let mutated = false;
     let pendingSh = null;
 
@@ -235,6 +247,14 @@ export const inlineStyleMethods = {
       } else if (svgTextHasLightStrokeHalo && prop === 'fill') {
         const fp = parseColor(curVal.trim());
         if (fp && relativeLuminance(fp[0], fp[1], fp[2]) > 0.72 && (Math.max(fp[0], fp[1], fp[2]) - Math.min(fp[0], fp[1], fp[2])) < 32) {
+          effRole = ROLE.BG;
+        }
+      } else if (inlineBgRgb && effRole === ROLE.BORDER && prop.startsWith('border') && curVal.indexOf('var(') === -1) {
+        const bp = parseColor(curVal.trim());
+        if (bp && bp[3] >= 0.85 &&
+            Math.abs(bp[0] - inlineBgRgb[0]) <= 2 &&
+            Math.abs(bp[1] - inlineBgRgb[1]) <= 2 &&
+            Math.abs(bp[2] - inlineBgRgb[2]) <= 2) {
           effRole = ROLE.BG;
         }
       }

@@ -9,6 +9,7 @@ import { VarGraph } from '../../src/core/var-graph.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
 import { curtainMethods } from '../../src/core/engine-curtain.js';
 import { buildBaseCss } from '../../src/core/sheet-base-css.js';
+import { compileCssText } from '../../src/core/sheet-engine.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -135,20 +136,75 @@ describe('Anti-flash curtain timeout & separate early-curtain registration', () 
 });
 
 describe('Transparent subframe & ARIA dialog wrapper preservation', () => {
-  it('omits opaque :root/html/body background in subframes and never paints opaque bg on ARIA [role="dialog"] wrappers', () => {
+  it('omits opaque :root/html/body background and color-scheme in subframes, skips th bg, and skips subframe color-scheme rewrite', () => {
     const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
     const topCss = buildBaseCss(tr, { imageDim: 100, smartIcons: true }, '', '', false, false);
     const subCss = buildBaseCss(tr, { imageDim: 100, smartIcons: true }, '', '', false, true);
 
     assert.ok(topCss.includes(`:root{color-scheme:dark!important;background-color:${tr.bgCss};`),
-      'Top-level document must still set dark :root background');
-    assert.ok(!subCss.includes(`:root{color-scheme:dark!important;background-color:`),
-      'Subframe :root must NOT paint an opaque background over transparent popover iframes');
-    assert.ok(!subCss.includes(`:where(html,body){color-scheme:dark;background-color:`),
-      'Subframe html,body must NOT paint an opaque background over transparent popover iframes');
+      'Top-level document must still set dark :root background and color-scheme');
+    assert.ok(!subCss.includes(`:root{color-scheme:`),
+      'Subframe :root must NOT set color-scheme:dark (prevents Blink/Gecko opaque iframe backdrop mismatch)');
+    assert.ok(!subCss.includes(`:where(html,body){color-scheme:`),
+      'Subframe html,body must NOT set color-scheme:dark or opaque background');
+    assert.ok(!topCss.includes(':where(th){background-color:'),
+      'Base CSS must NOT paint an opaque background on transparent <th> cells');
     assert.ok(subCss.includes(':where(dialog,[popover]){background-color:'),
       'Native <dialog>/[popover] should still receive elevated dark background');
     assert.ok(!subCss.includes('[role="dialog"]){background-color:'),
       'ARIA [role="dialog"]/[role="menu"] wrappers must NOT receive an opaque background-color');
+
+    const subCompiled = compileCssText(':root{color-scheme:light;background:#fff}', 1, tr, new VarGraph(), { smartIcons: true, isSubframe: true });
+    assert.ok(!subCompiled.css.includes('color-scheme:dark'),
+      'Subframe sheet compilation must NOT rewrite color-scheme:light to dark');
+  });
+});
+
+describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
+  it('inverts Google Material _black_20dp.png icons while preserving colored icons like star_googyellow500_20dp.png', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const css = `
+      .T-KT::before { background-image: url(https://www.gstatic.com/images/icons/material/system_gm/1x/star_border_black_20dp.png); }
+      .ajz { background-image: url(https://www.gstatic.com/images/icons/material/system_gm/1x/arrow_drop_down_black_20dp.png); }
+      .T-KT-Jp::before { background-image: url(https://www.gstatic.com/images/icons/material/system_gm/1x/star_googyellow500_20dp.png); }
+    `;
+    const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
+    assert.ok(res.css.includes('.T-KT::before{filter:invert(0.88) hue-rotate(180deg);'),
+      'Unstarred black Material star icon must be inverted');
+    assert.ok(res.css.includes('.ajz{filter:invert(0.88) hue-rotate(180deg);'),
+      'Black Material dropdown triangle icon must be inverted');
+    assert.ok(!res.css.includes('.T-KT-Jp'),
+      'Colored yellow star icon must NOT be inverted');
+  });
+
+  it('transforms same-color inline border with ROLE.BG so HTML email CTA buttons stay seamless single-color', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const engine = new InlineEngine(tr, new VarGraph(), {});
+    const props = { 'background-color': '#008090', 'border-top-color': '#008090', color: '#ffffff' };
+    const propList = Object.keys(props);
+    const styleObj = {
+      length: propList.length,
+      getPropertyValue: (p) => props[p] || '',
+      getPropertyPriority: () => '',
+      setProperty: (p, v) => { props[p] = v; },
+      removeProperty: (p) => { delete props[p]; },
+    };
+    propList.forEach((p, idx) => { styleObj[idx] = p; });
+    const el = {
+      nodeType: 1,
+      tagName: 'A',
+      isConnected: true,
+      parentNode: { nodeType: 1 },
+      firstChild: { nodeType: 3, data: 'Reset Password' },
+      childElementCount: 0,
+      style: styleObj,
+      hasAttribute: (k) => k === 'style',
+      getAttribute: (k) => k === 'style' ? 'background-color:#008090;border-top-color:#008090;color:#ffffff' : null,
+      setAttribute: () => {},
+      closest: () => null,
+    };
+    engine.processElement(el);
+    assert.equal(props['background-color'], props['border-top-color'],
+      'Border with the same color as background-color must transform identically (ROLE.BG)');
   });
 });

@@ -185,7 +185,7 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
     }
 
     if (prop === 'color-scheme') {
-      if (isLightOnlyColorScheme(style.getPropertyValue(prop))) {
+      if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(style.getPropertyValue(prop))) {
         body += `color-scheme:dark${style.getPropertyPriority(prop) === 'important' ? '!important' : ''};`;
       }
       continue;
@@ -525,7 +525,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           continue;
         }
         if (prop === 'color-scheme') {
-          if (isLightOnlyColorScheme(d[1])) body += `color-scheme:dark${d[2] ? '!important' : ''};`;
+          if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(d[1])) body += `color-scheme:dark${d[2] ? '!important' : ''};`;
           continue;
         }
         if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(d[1])) {
@@ -606,7 +606,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       const [prop, val, imp] = decls[i];
       if (prop === 'background-clip' || prop === '-webkit-background-clip' || prop === 'paint-order' || prop === '_mask-icon') continue;
       if (prop === 'color-scheme') {
-        if (isLightOnlyColorScheme(val)) body += `color-scheme:dark${imp ? '!important' : ''};`;
+        if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(val)) body += `color-scheme:dark${imp ? '!important' : ''};`;
         continue;
       }
       if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {

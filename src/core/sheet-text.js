@@ -43,9 +43,6 @@ const DF_BORDER_COLOR = 256;
 const DF_BG = 512;
 const DF_BORDER_SIDE_MULTI = 1024;
 
-function trimTrailSemi(s) {
-  return s.length > 0 && s.charCodeAt(s.length - 1) === 59 ? s.slice(0, -1) : s;
-}
 
 /**
  * Compile raw CSS text (or a pre-scanned `scanCssText()` / `flatTemplate` object for instant live re-theming).
@@ -85,15 +82,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         if (hasWhiteBg && shadowVal && hasElevatedDropShadow(shadowVal)) elevateWhite = true;
       }
       let body = '';
-      let hasOwnBgOrColor = false;
-      if (opts && opts.smartIcons) {
-        for (let i = 0; i < nDecls; i++) {
-          const p = decls[i][0];
-          if (p === 'background-color' || p === 'color') { hasOwnBgOrColor = true; break; }
-        }
-      }
-      const skipIconFilter = !!(opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, hasOwnBgOrColor));
-      const bgImgOpts = skipIconFilter ? { ...opts, _skipIconFilter: true } : opts;
+      let bgImgOpts = undefined;
       for (let i = 0; i < nDecls; i++) {
         const d = decls[i];
         const prop = d[0];
@@ -107,10 +96,21 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(d[1])) {
           seen.bg = true;
-          body += `${prop}:${transformer.elevatedCss}${d[2] ? '!important' : ''};`;
+          body += `background-color:${transformer.elevatedCss}${d[2] ? '!important' : ''};`;
           continue;
         }
-        const declOpts = (prop === 'background-image' || prop === 'background') ? bgImgOpts : opts;
+        let declOpts = opts;
+        if ((prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && (d[1].indexOf('url(') !== -1 || d[1].indexOf('URL(') !== -1)) {
+          if (bgImgOpts === undefined) {
+            let hasOwnBgOrColor = false;
+            for (let k = 0; k < nDecls; k++) {
+              const kp = decls[k][0];
+              if (kp === 'background-color' || kp === 'color') { hasOwnBgOrColor = true; break; }
+            }
+            bgImgOpts = shouldSkipMaterialIconFilter(fullSel, hasOwnBgOrColor) ? { ...opts, _skipIconFilter: true } : opts;
+          }
+          declOpts = bgImgOpts;
+        }
         body += rewriteDeclaration(prop, d[1], d[2], transformer, varUseCb, declOpts, 0, seen);
       }
       return body;
@@ -267,7 +267,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         const childCss = node.c ? emitNodes(node.c, wrappers, fullSel) : '';
         if (body || childCss) {
           stats.rewrittenRules++;
-          parts.push(`${node.s}{${childCss ? body + childCss : trimTrailSemi(body)}}`);
+          parts.push(`${node.s}{${body}${childCss}}`);
         } else {
           stats.skippedRules++;
         }
@@ -303,8 +303,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     const compiledBodies = new Array(nUniq);
     for (let u = 0; u < nUniq; u++) {
       const ub = uniqueBodies[u];
-      const b = emitDecls(ub.decls, '', emptyWrappers, 0, ub.dFlags);
-      compiledBodies[u] = b ? trimTrailSemi(b) : '';
+      compiledBodies[u] = emitDecls(ub.decls, '', emptyWrappers, 0, ub.dFlags);
     }
     const parts = [];
     for (let i = 0; i < ruleRefs.length; i += 2) {
@@ -316,8 +315,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         body = compiledBodies[idx];
       } else {
         const cr = complexRules[~idx];
-        const b = emitDecls(cr.decls, sel, emptyWrappers, cr.gFlags, cr.dFlags);
-        body = b ? trimTrailSemi(b) : '';
+        body = emitDecls(cr.decls, sel, emptyWrappers, cr.gFlags, cr.dFlags);
       }
       if (body) {
         stats.rewrittenRules++;
@@ -379,6 +377,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                 if (hit.m & 16) seen.textShadow = true;
                 if (hit.m & 32) seen.fill = true;
                 if (hit.m & 64) seen.stroke = true;
+                if (hit.m & 128) seen.bgUrl = true;
               }
               stats.rewrittenRules++;
               parts.push(`${sel}{${hit.b}}`);
@@ -410,7 +409,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           let storedIdx = -1;
           if (canCacheBody) {
             const prevSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
-              (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0);
+              (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0) | (seen.bgUrl ? 128 : 0);
             let capUses = null;
             const cb = (vn, vr) => {
               if (!capUses) capUses = [];
@@ -419,9 +418,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             };
             body = emitDecls(flatRes.decls, sel, emptyWrappers, 0, flatRes.dFlags, cb);
             if (body) {
-              body = trimTrailSemi(body);
               const nextSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
-                (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0);
+                (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0) | (seen.bgUrl ? 128 : 0);
               const addedMask = nextSeenMask & ~prevSeenMask;
               if (body.indexOf('transparent') === -1 && body.indexOf(':none') === -1 && body.indexOf('currentcolor') === -1) {
                 storedIdx = uniqueBodies.length;
@@ -431,7 +429,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             }
           } else {
             body = emitDecls(flatRes.decls, sel, emptyWrappers, flatRes.gFlags, flatRes.dFlags);
-            if (body) body = trimTrailSemi(body);
           }
 
           if (body) {

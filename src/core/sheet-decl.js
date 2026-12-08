@@ -2,10 +2,102 @@
 // used by both the CSSOM and CSS-text compilers in sheet-engine.js.
 
 import { PROP_ROLE, ROLE, isShadowVar, shadowVarName } from './constants.js';
-import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
+import { parseColor, splitWhitespaceTopLevel, findMatchingParen } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 import { rewriteCssValue, rewriteScrollbarColor, rewriteTextShadow } from './css-value.js';
-import { parseDimFlag } from './css-text-parser.js';
+
+const SINGLE_DIM_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?$/i;
+
+// Geometry hint bitmask shared between CSSOM & CSS-text compilers:
+// 1=zero-box, 2=thin-h(0.5..4.5px), 4=thin-w(0.5..4.5px), 8=small-w(<=44px), 16=small-h(<=44px), 32=wide-w(>48px), 64=tall-h(>48px)
+export function parseDimFlag(raw, isW, zeroState) {
+  if (!raw) return 0;
+  const m = SINGLE_DIM_RE.exec(raw.trim());
+  if (!m) return 0;
+  const num = parseFloat(m[1]);
+  const u = m[2] ? m[2].toLowerCase() : '';
+  if (u === '%') {
+    if (num === 0) { if (isW) zeroState.w = true; else zeroState.h = true; }
+    return 0;
+  }
+  if (u === 'vw' || u === 'vh') {
+    return num > 0 ? (isW ? 32 : 64) : 0;
+  }
+  const px = (u === 'rem' || u === 'em') ? num * 16 : num;
+  if (isW) {
+    if (px === 0) { zeroState.w = true; return 0; }
+    if (px > 0 && px <= 4.5) return 4 | 8;
+    if (px > 0 && px <= 44) return 8;
+    if (px > 48) return 32;
+  } else {
+    if (px === 0) { zeroState.h = true; return 0; }
+    if (px > 0 && px <= 4.5) return 2 | 16;
+    if (px > 0 && px <= 44) return 16;
+    if (px > 48) return 64;
+  }
+  return 0;
+}
+
+const BORDER_SHORTHAND_COLOR_PROP = new Map([
+  ['border', 'border-color'],
+  ['border-top', 'border-top-color'],
+  ['border-right', 'border-right-color'],
+  ['border-bottom', 'border-bottom-color'],
+  ['border-left', 'border-left-color'],
+  ['outline', 'outline-color'],
+]);
+const BORDER_STYLE_VISIBLE = new Set([
+  'solid', 'dashed', 'dotted', 'double', 'groove', 'ridge', 'inset', 'outset', 'hidden',
+]);
+const BORDER_WIDTH_RE = /^(?:0|(?:\d*\.?\d+)(?:px|em|rem|pt|%|cm|mm|in|ch|ex)|thin|medium|thick)$/i;
+const BORDER_RESET_KW = new Set(['none', 'transparent', 'currentcolor', 'inherit', 'initial', 'unset', 'revert']);
+
+function tryNarrowBorderColor(val, role, transformer) {
+  if (val.indexOf('var(') !== -1 || val.indexOf('VAR(') !== -1 || val.indexOf('calc(') !== -1) return null;
+  // Zero-alloc fast path for the overwhelmingly common `1px solid #hex` / `1px solid rgba(...)` pattern!
+  const sp1 = val.indexOf(' ');
+  if (sp1 > 0) {
+    const t0 = val.slice(0, sp1);
+    const sp2 = val.indexOf(' ', sp1 + 1);
+    if (sp2 > sp1 + 1 && BORDER_WIDTH_RE.test(t0)) {
+      const t1 = val.slice(sp1 + 1, sp2).toLowerCase();
+      if (BORDER_STYLE_VISIBLE.has(t1)) {
+        const rest = val.slice(sp2 + 1).trim();
+        if (rest && !BORDER_RESET_KW.has(rest.toLowerCase()) &&
+            (rest.indexOf(' ') === -1 || (rest.indexOf('(') !== -1 && findMatchingParen(rest, rest.indexOf('(')) === rest.length - 1))) {
+          return transformer.transformCss(rest, role);
+        }
+      }
+    }
+  }
+  const toks = splitWhitespaceTopLevel(val);
+  const n = toks.length;
+  if (n < 1 || n > 3) return null;
+  let colorTok = null;
+  for (let i = 0; i < n; i++) {
+    const tk = toks[i];
+    const lt = tk.toLowerCase();
+    if (BORDER_STYLE_VISIBLE.has(lt) || BORDER_WIDTH_RE.test(lt)) continue;
+    if (BORDER_RESET_KW.has(lt) || colorTok !== null) return null;
+    colorTok = tk;
+  }
+  if (!colorTok) return null;
+  return transformer.transformCss(colorTok, role);
+}
+
+function isSingleStaticGradient(val) {
+  const lv = val.toLowerCase();
+  let open = -1;
+  if (lv.startsWith('linear-gradient(')) open = 15;
+  else if (lv.startsWith('radial-gradient(')) open = 15;
+  else if (lv.startsWith('conic-gradient(')) open = 14;
+  else if (lv.startsWith('repeating-linear-gradient(')) open = 25;
+  else if (lv.startsWith('repeating-radial-gradient(')) open = 25;
+  else if (lv.startsWith('repeating-conic-gradient(')) open = 24;
+  else return false;
+  if (lv.indexOf('var(') !== -1) return false;
+  return findMatchingParen(val, open) === val.length - 1;
+}
 
 export const LONGHAND_TO_SHORTHAND = new Map([
   ['background-color', 'background'],
@@ -316,7 +408,9 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
   const len = val.length;
   // Fast path 1: 2-level ready-to-emit declaration cache (caches BOTH static AND var()-bearing declarations!)
   const dCache = transformer.declCache;
-  const smartIconsDisabledUrl = !!(opts && opts.smartIcons === false && (prop === 'background-image' || prop === 'background') && (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1));
+  const isBgUrl = (prop === 'background-image' || prop === 'background') && (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1);
+  if (seen && isBgUrl) seen.bgUrl = true;
+  const smartIconsDisabledUrl = !!(opts && opts.smartIcons === false && isBgUrl);
   const canDeclCache =
     dCache !== undefined &&
     roleOverride === 0 &&
@@ -393,6 +487,22 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     return '';
   }
 
+  // Fast path 3: narrow static `border`/`border-*`/`outline` shorthands to `*-color` longhands!
+  // Eliminates 10 wasted `border-*`/`border-image-*` longhands per rule in Blink CSSParser + RuleSet!
+  if (roleOverride === 0) {
+    const narrowBorderProp = BORDER_SHORTHAND_COLOR_PROP.get(prop);
+    if (narrowBorderProp) {
+      const tColor = tryNarrowBorderColor(val, role, transformer);
+      if (tColor !== null) {
+        markSeenProp(seen, prop);
+        const o = `${narrowBorderProp}:${tColor};`;
+        const impStr = `${narrowBorderProp}:${tColor}!important;`;
+        if (propMap && propMap.size < 512) propMap.set(val, o);
+        return important ? impStr : o;
+      }
+    }
+  }
+
   const rawIconFilter = (opts && opts.smartIcons && (prop === 'background-image' || prop === 'background'))
     ? getMaterialIconFilter(val)
     : '';
@@ -418,10 +528,24 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
 
   if (res.changed) {
     markSeenProp(seen, prop);
-    const out = `${prop}:${res.value};${iconFilterDecl}`;
+    // Narrow single-color or single-static-gradient `background:` shorthands to `background-color:` / `background-image:`
+    // (eliminates 7 wasted `background-*` longhands per rule in Blink CSSParser + RuleSet!)
+    let emitProp = prop;
+    if (prop === 'background' && roleOverride === 0 && !iconFilterDecl && !capturedUses) {
+      const tv = val.trim();
+      if (tv.indexOf(',') === -1 && tv.indexOf('/') === -1 && tv.indexOf('url(') === -1 && tv.indexOf('URL(') === -1 &&
+          tv.indexOf('var(') === -1 && tv.indexOf('VAR(') === -1 &&
+          (tv.indexOf(' ') === -1 || (tv.indexOf('(') !== -1 && findMatchingParen(tv, tv.indexOf('(')) === tv.length - 1)) &&
+          parseColor(tv) !== null) {
+        emitProp = 'background-color';
+      } else if (isSingleStaticGradient(tv)) {
+        emitProp = 'background-image';
+      }
+    }
+    const out = `${emitProp}:${res.value};${iconFilterDecl}`;
     const impOut = iconFilter
-      ? `${prop}:${res.value}!important;filter:${iconFilter}!important;`
-      : `${prop}:${res.value}!important;`;
+      ? `${emitProp}:${res.value}!important;filter:${iconFilter}!important;`
+      : `${emitProp}:${res.value}!important;`;
     if (propMap) {
       if (propMap.size >= 512) {
         let drop = 128;

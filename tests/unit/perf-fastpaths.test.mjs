@@ -1,0 +1,96 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { ROLE } from '../../src/core/constants.js';
+import { ThemeTransformer } from '../../src/core/color-math.js';
+import { VarGraph } from '../../src/core/var-graph.js';
+import { compileCssText } from '../../src/core/sheet-engine.js';
+import { scanCssText } from '../../src/core/css-text-parser.js';
+import { InlineEngine } from '../../src/core/inline-engine.js';
+
+describe('Performance fast-path parity (zero compromise)', () => {
+  it('flat streaming compiler + flatTemplate re-theme match full scanCssText output exactly', () => {
+    const rules = [':root { --bg: #ffffff; --fg: #1f2937; --sp: 8px; }'];
+    for (let i = 0; i < 120; i++) {
+      if (i % 4 === 0) {
+        rules.push(`.c-${i} { background-color: var(--bg); color: var(--fg); border: 1px solid #e5e7eb; }`);
+      } else if (i % 4 === 1) {
+        rules.push(`.c-${i} { background: linear-gradient(90deg, #ffffff, #f3f4f6); color: #0969da; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }`);
+      } else if (i % 4 === 2) {
+        rules.push(`.c-${i} { background: #fafafa; border-bottom: 1px solid rgba(0,0,0,0.12); }`);
+      } else {
+        rules.push(`.c-${i} { display: flex; padding: 8px; gap: 4px; margin: 2px; }`);
+      }
+    }
+    const css = rules.join('\n');
+    assert.ok(css.length >= 2048, 'Test stylesheet must trigger flat streaming path');
+
+    const tr1 = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const vgFlat = new VarGraph();
+    const resFlat = compileCssText(css, 1, tr1, vgFlat, { smartIcons: true });
+    assert.ok(resFlat.scanned && resFlat.scanned.flat === true, 'Should produce flatTemplate');
+
+    const vgAst = new VarGraph();
+    const resAst = compileCssText(css, 1, tr1, vgAst, { smartIcons: true }, '', scanCssText(css));
+    assert.equal(resFlat.css, resAst.css, 'Cold flat streaming output must match full AST output byte-for-byte');
+    assert.equal(vgFlat.emitCss(tr1), vgAst.emitCss(tr1), 'Cold VarGraph emission must match byte-for-byte');
+
+    // Live theme slider re-theme via flatTemplate
+    const tr2 = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3', brightness: 108, contrast: 106, sepia: 10 });
+    const vgFlat2 = new VarGraph();
+    const resFlat2 = compileCssText('', 1, tr2, vgFlat2, { smartIcons: true }, '', resFlat.scanned);
+    const vgAst2 = new VarGraph();
+    const resAst2 = compileCssText('', 1, tr2, vgAst2, { smartIcons: true }, '', resAst.scanned);
+    assert.equal(resFlat2.css, resAst2.css, 'flatTemplate re-theme CSS must match full AST re-theme byte-for-byte');
+    assert.equal(vgFlat2.emitCss(tr2), vgAst2.emitCss(tr2), 'flatTemplate re-theme VarGraph must match byte-for-byte');
+  });
+
+  it('narrows static border/background shorthands to minimal color longhands without clobbering var()/resets', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const vg = new VarGraph();
+    const css = `
+      .card { background: #ffffff; border: 1px solid #e5e7eb; border-bottom: 2px dashed rgba(0,0,0,0.15); outline: 1px solid #111111; }
+      .grad { background: linear-gradient(90deg, #ffffff, #f3f4f6); }
+      .var-border { border: 1px solid var(--bd); }
+      .reset-border { border: none; background: transparent; }
+    `;
+    const res = compileCssText(css, 1, tr, vg, { smartIcons: true });
+    assert.match(res.css, /\.card\{background-color:#[0-9a-f]{6};border-color:#[0-9a-f]{6};border-bottom-color:rgba\([^)]+\);outline-color:#[0-9a-f]{6};\}/);
+    assert.match(res.css, /\.grad\{background-image:linear-gradient\(90deg, #[0-9a-f]{6}, #[0-9a-f]{6}\);\}/);
+    assert.match(res.css, /\.var-border\{border:1px solid var\(--_dl-r-bd, var\(--bd\)\);\}/);
+    assert.ok(!res.css.includes('border:none'), 'border:none is not a color reset and must be skipped');
+  });
+
+  it('default ThemeTransformer fast path matches non-default constructor math exactly', () => {
+    const fast = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3', brightness: 100, contrast: 100, sepia: 0, grayscale: 0 });
+    // Force full constructor path using uppercase hex (same exact RGB!)
+    const full = new ThemeTransformer({ bgColor: '#181A1B', textColor: '#E8E6E3', brightness: 100, contrast: 100, sepia: 0, grayscale: 0 });
+    assert.equal(fast.bgCss, full.bgCss);
+    assert.equal(fast.textCss, full.textCss);
+    assert.equal(fast.surfaceCss, full.surfaceCss);
+    assert.equal(fast.elevatedCss, full.elevatedCss);
+    assert.equal(fast.borderCss, full.borderCss);
+    assert.equal(fast.linkCss, full.linkCss);
+    assert.equal(fast.visitedCss, full.visitedCss);
+    assert.equal(fast.invertedBgCss, full.invertedBgCss);
+    assert.equal(fast.invertedTextCss, full.invertedTextCss);
+    assert.equal(fast.mutedCss, full.transformCss('#767676', ROLE.TEXT));
+    assert.equal(fast.placeholderCss, full.transformCss('#888888', ROLE.TEXT));
+    assert.equal(fast.markBgCss, full.transformCss('#fef08a', ROLE.BG));
+    assert.equal(fast.selBgCss, full.transformCss('#1d4ed8', ROLE.BG));
+  });
+
+  it('InlineEngine lazily hydrates mixins on demand without breaking public API', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const vg = new VarGraph();
+    const ie = new InlineEngine(tr, vg, { smartIcons: true });
+    assert.equal(typeof ie.processElement, 'function');
+    assert.equal(typeof ie.scanUiIcons, 'function');
+    assert.equal(typeof ie.scanInvertedControls, 'function');
+    assert.equal(typeof ie.scanBrightBackdrops, 'function');
+    assert.equal(typeof ie.checkImage, 'function');
+    assert.equal(typeof ie.markExternalStyleMutation, 'function');
+    // Invoking scanUiIcons in Node (no window) cleanly returns without throwing after hydrating mixins
+    ie.scanUiIcons(null);
+    ie.restoreAll();
+  });
+});

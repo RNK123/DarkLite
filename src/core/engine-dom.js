@@ -3,8 +3,10 @@
 // attached to DarkLiteEngine.prototype.
 
 import /*@lazy*/ { VarGraph } from './var-graph.js';
-import /*@lazy*/ { compileCssomSheet, compileCssText, hashString } from './sheet-engine.js';
-import /*@lazy*/ { LEGACY_COLOR_TAGS } from './inline-style.js';
+import /*@lazy*/ { compileCssomSheet } from './sheet-engine.js';
+import /*@lazy*/ { compileCssText } from './sheet-text.js';
+import /*@lazy*/ { hashString } from './sheet-base-css.js';
+import /*@lazy*/ { LEGACY_COLOR_TAGS } from './inline-engine.js';
 import {
   CURTAIN_ID,
   SUPPORTS_ADOPTED,
@@ -115,14 +117,12 @@ export const domMethods = {
       }
     }
 
-    // Ultra-lean ShadowRoot discovery using live HTMLCollection (skips spec-forbidden tags!)
+    // Ultra-lean ShadowRoot discovery using live HTMLCollection (1 C++ rare-data bitfield check per node!)
     if (typeof body.getElementsByTagName === 'function') {
       const all = body.getElementsByTagName('*');
       for (let i = 0, len = all.length; i < len; i++) {
-        const el = all[i];
-        if (!NON_SHADOW_TAGS.has(el.tagName) && el.shadowRoot) {
-          this._processShadowRoot(el.shadowRoot);
-        }
+        const sr = all[i].shadowRoot;
+        if (sr) this._processShadowRoot(sr);
       }
     }
   },
@@ -229,7 +229,6 @@ export const domMethods = {
     }
 
     const opts = { smartIcons: this.transformer.theme.smartIcons };
-    const singleSource = shadowSources.length === 1;
     let toAttach = null;
     let firstDelta = null;
 
@@ -250,6 +249,7 @@ export const domMethods = {
       }
     }
 
+    const singleSource = shadowSources.length === 1;
     let sig = '';
     for (let i = 0; i < shadowSources.length; i++) {
       const s = shadowSources[i];
@@ -567,6 +567,7 @@ export const domMethods = {
           }
           if (!this.active || this.mode !== 'dynamic') continue;
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(el)) continue;
+          if (m.attributeName === 'style') this.inlineEngine.markExternalStyleMutation(el);
           if (m.attributeName === 'style' || m.attributeName === 'bgcolor' || m.attributeName === 'color' || m.attributeName === 'fill' || m.attributeName === 'stroke') {
             this.pendingInlineNodes.push(el);
           } else if (el.tagName === 'LINK' && (m.attributeName === 'href' || m.attributeName === 'disabled' || m.attributeName === 'rel' || m.attributeName === 'media')) {

@@ -12,7 +12,7 @@ import /*@lazy*/ {
   buildOverlayCss,
   buildFilterModeCss,
   hashString,
-} from './sheet-engine.js';
+} from './sheet-base-css.js';
 import /*@lazy*/ { InlineEngine } from './inline-engine.js';
 import { resolveSiteState, getSiteFixCss, getCustomCssForHost } from './site-rules.js';
 import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, updateStyleSheet } from './engine-sheet-utils.js';

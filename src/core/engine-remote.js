@@ -2,7 +2,8 @@
 // remote CSS fetching, and cross-origin @import recursion attached to DarkLiteEngine.prototype.
 
 import { ROLE } from './constants.js';
-import /*@lazy*/ { compileCssText, hashString } from './sheet-engine.js';
+import /*@lazy*/ { compileCssText } from './sheet-text.js';
+import /*@lazy*/ { hashString } from './sheet-base-css.js';
 import {
   FONT_ONLY_CSS_RE,
   SKIP_PROBE_WAIT_RE,
@@ -379,6 +380,9 @@ export const remoteMethods = {
     if (!cachedScan && res.scanned && raw.length >= 2048) {
       if (this.scannedCache.size >= 24) this.scannedCache.delete(this.scannedCache.keys().next().value);
       this.scannedCache.set(rKey, res.scanned);
+    }
+    if (this.inlineEngine && (raw.indexOf('url(') !== -1 || raw.indexOf('URL(') !== -1)) {
+      this.inlineEngine.hasCssBgUrl = true;
     }
     const sheetMedia = entry.src.media ? entry.src.media.mediaText : '';
     let css = res.css;

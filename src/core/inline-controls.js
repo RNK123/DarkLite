@@ -237,7 +237,7 @@ export const inlineControlMethods = {
 
     // Fast pre-filter + signature cache BEFORE invoking withoutOwnSheets (0 overhead on stable pills!)
     for (let i = 0; i < candidates.length; i++) {
-      if (checks >= MAX_INV_CTRL_CHECKS || (checks >= 24 && performance.now() >= deadline)) break;
+      if (checks >= MAX_INV_CTRL_CHECKS || ((checks >= 24 || (i & 31) === 31) && performance.now() >= deadline)) break;
       const el = candidates[i];
       if (!el.isConnected) continue;
       const alreadyMarked = el.getAttribute('data-dl-inv-ctrl') === '1';
@@ -249,19 +249,20 @@ export const inlineControlMethods = {
         continue;
       }
 
-      const info = this._isEligibleInvControl(el, vw);
-      if (!info) {
-        if (alreadyMarked) el.removeAttribute('data-dl-inv-ctrl');
-        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
-        continue;
-      }
-      checks++;
-
       if (alreadyMarked) {
+        const info = this._isEligibleInvControl(el, vw);
+        if (!info) {
+          el.removeAttribute('data-dl-inv-ctrl');
+          this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+          continue;
+        }
+        checks++;
         verifyList.push({ el, sig, alreadyMarked: true, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon });
         continue;
       }
 
+      // Check non-layout computed backgroundColor BEFORE `getBoundingClientRect()` inside `_isEligibleInvControl`
+      // (eliminates 280+ layout queries on transparent <a> links & unstyled buttons!)
       let cs;
       try { cs = window.getComputedStyle(el); } catch { continue; }
       if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.2) continue;
@@ -281,6 +282,13 @@ export const inlineControlMethods = {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
         continue;
       }
+
+      const info = this._isEligibleInvControl(el, vw);
+      if (!info) {
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        continue;
+      }
+      checks++;
 
       if (!this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36)) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });

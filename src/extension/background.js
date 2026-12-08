@@ -244,10 +244,18 @@ async function resolveCssRequest(url, themeHash) {
   if (compiledL1 !== undefined) {
     return { compiledCss: compiledL1, hasVars: false };
   }
-  const compiledL2 = await persistGet('compiled', key);
+  const rawL1 = lruGet(rawCache, url);
+  const [compiledL2, rawL2] = await Promise.all([
+    persistGet('compiled', key),
+    rawL1 === undefined ? persistGet('raw', url) : Promise.resolve(rawL1),
+  ]);
   if (compiledL2 !== null) {
     putCompiledCache(key, compiledL2, false);
     return { compiledCss: compiledL2, hasVars: false };
+  }
+  if (rawL2 !== null) {
+    if (rawL1 === undefined) putRawCache(url, rawL2, false);
+    return { css: rawL2 };
   }
   const css = await fetchRemoteCss(url);
   return css !== null ? { css } : null;

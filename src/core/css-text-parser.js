@@ -5,6 +5,7 @@
 
 import { PROP_ROLE } from './constants.js';
 import { mightBeColorVarValue } from './css-value.js';
+import { parseDimFlag } from './sheet-decl.js';
 
 const SKIP_AT_BLOCKS = new Set([
   'font-face', 'keyframes', '-webkit-keyframes', '-moz-keyframes',
@@ -18,7 +19,6 @@ const WRAP_AT_BLOCKS = new Set([
 
 // Native Irregexp prefilter (used only for non-flat/nested fallback blocks).
 const DIM_DECL_RE = /(?:^|[;{\s])(width|height)\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?\s*(?:;|!important|\s|$)/gi;
-const SINGLE_DIM_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?$/i;
 const MASK_ICON_VAL_RE = /\b(?:url|var)\(/i;
 const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/i;
 
@@ -111,35 +111,7 @@ function detachSlice(s) {
   return out;
 }
 
-// Geometry hint bitmask shared with sheet-engine.js:
-// 1=zero-box, 2=thin-h(0.5..4.5px), 4=thin-w(0.5..4.5px), 8=small-w(<=44px), 16=small-h(<=44px), 32=wide-w(>48px), 64=tall-h(>48px)
-export function parseDimFlag(raw, isW, zeroState) {
-  if (!raw) return 0;
-  const m = SINGLE_DIM_RE.exec(raw.trim());
-  if (!m) return 0;
-  const num = parseFloat(m[1]);
-  const u = m[2] ? m[2].toLowerCase() : '';
-  if (u === '%') {
-    if (num === 0) { if (isW) zeroState.w = true; else zeroState.h = true; }
-    return 0;
-  }
-  if (u === 'vw' || u === 'vh') {
-    return num > 0 ? (isW ? 32 : 64) : 0;
-  }
-  const px = (u === 'rem' || u === 'em') ? num * 16 : num;
-  if (isW) {
-    if (px === 0) { zeroState.w = true; return 0; }
-    if (px > 0 && px <= 4.5) return 4 | 8;
-    if (px > 0 && px <= 44) return 8;
-    if (px > 48) return 32;
-  } else {
-    if (px === 0) { zeroState.h = true; return 0; }
-    if (px > 0 && px <= 4.5) return 2 | 16;
-    if (px > 0 && px <= 44) return 16;
-    if (px > 48) return 64;
-  }
-  return 0;
-}
+export { parseDimFlag };
 
 function extractGeometryFlags(rawBody) {
   if (rawBody.indexOf('width') === -1 && rawBody.indexOf('height') === -1 &&

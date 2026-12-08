@@ -510,8 +510,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         if (body || nestedOut) {
           if (sel === null) sel = rule.selectorText || '';
           stats.rewrittenRules++;
-          const b = !nestedOut && body.length > 0 && body.charCodeAt(body.length - 1) === 59 ? body.slice(0, -1) : body;
-          out.push(`${sel}{${b}${nestedOut}}`);
+          out.push(`${sel}{${body}${nestedOut}}`);
         } else {
           stats.skippedRules++;
         }

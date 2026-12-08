@@ -68,39 +68,6 @@ export const inlineUiIconMethods = {
   },
 
   /**
-   * Coalesced post-style-recalc computed-style dark UI icon & bright-backdrop scan (safe to call
-   * after stylesheets compile, cross-origin CSS finishes, or SPA header/card hydration).
-   */
-  scheduleUiIconScan(root) {
-    if (!this.transformer) return;
-    if (this.isVeilActive && this.isVeilActive()) return;
-    const target = root && root.nodeType === 9 ? root.body : root;
-    if (!target || target.nodeType !== 1) return;
-    this.pendingUiRoots.add(target);
-    if (this.uiIconRafId) return;
-    const run = () => {
-      this.uiIconRafId = 0;
-      if (!this.transformer || (this.isVeilActive && this.isVeilActive())) {
-        this.pendingUiRoots.clear();
-        return;
-      }
-      const roots = [...this.pendingUiRoots];
-      this.pendingUiRoots.clear();
-      for (let i = 0; i < roots.length; i++) {
-        if (!roots[i].isConnected) continue;
-        this.scanInvertedControls(roots[i]);
-        this.scanBrightBackdrops(roots[i]);
-        if (this.smartIcons) this.scanUiIcons(roots[i]);
-      }
-    };
-    if (typeof requestAnimationFrame === 'function') {
-      this.uiIconRafId = requestAnimationFrame(run);
-    } else {
-      this.uiIconRafId = setTimeout(run, 16);
-    }
-  },
-
-  /**
    * Bounded computed-style pass scoped to interactive UI chrome (`button, a, [role="button"],
    * summary, label, header, nav`). Rescues multi-rule/Tailwind-split hamburger bars, `::before`/
    * `::after` dark bars, multi-rule `mask-image` icons, external `.svg` `background-image` /

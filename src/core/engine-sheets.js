@@ -1,7 +1,9 @@
 // Document stylesheet management, Xray-safe adoptedStyleSheets attachment, entry compilation,
 // variable sheet flushing, and lazy shadow base stylesheet creation attached to DarkLiteEngine.prototype.
 
-import /*@lazy*/ { compileCssomSheet, compileCssText, buildOverlayCss, hashString } from './sheet-engine.js';
+import /*@lazy*/ { compileCssomSheet } from './sheet-engine.js';
+import /*@lazy*/ { compileCssText } from './sheet-text.js';
+import /*@lazy*/ { buildOverlayCss, hashString } from './sheet-base-css.js';
 import {
   CURTAIN_ID,
   FONT_ONLY_CSS_RE,
@@ -188,8 +190,9 @@ export const sheetMethods = {
     }
 
     const nextOrdered = [];
-    const docSeen = { bg: false, bgImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+    const docSeen = { bg: false, bgImg: false, bgUrl: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
     const opts = { smartIcons: this.transformer.theme.smartIcons, seen: docSeen, isSubframe: this.isSubframe };
+    let hasUnloadedCrossOrigin = false;
 
     for (let i = 0; i < sources.length; i++) {
       const src = sources[i];
@@ -284,11 +287,18 @@ export const sheetMethods = {
       if (this._compileEntry(entry, opts, this.dirtyCssomSheets.has(src), rawStyleText)) {
         anyChanged = true;
       }
+      if (entry.crossOrigin && !entry.cached && !entry.css && !(entry.cssBytes > 0)) {
+        hasUnloadedCrossOrigin = true;
+      }
       this.dirtyCssomSheets.delete(src);
       nextOrdered.push(entry);
     }
 
     this.orderedEntries = nextOrdered;
+    if (this.inlineEngine) {
+      if (docSeen.bgUrl || hasUnloadedCrossOrigin) this.inlineEngine.hasCssBgUrl = true;
+      else if (this.inlineEngine.hasCssBgUrl === undefined) this.inlineEngine.hasCssBgUrl = false;
+    }
     if (anyChanged) {
       this._probeDirty = true;
       if (this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {

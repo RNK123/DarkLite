@@ -34,17 +34,19 @@ export const inlineBackdropMethods = {
     this.dimmedEls.add(new WeakRef(el));
   },
 
-  _markOnLight(textEls) {
+  _markOnLight(textEls, backdropEl = null) {
     if (!textEls || textEls.length === 0) return;
     let markedAny = false;
     for (let i = 0; i < textEls.length; i++) {
       const t = textEls[i];
       if (!t || !t.isConnected) continue;
-      // Guard: NEVER force dark ink onto an element whose own rendered surface (or direct button/pill container) is opaque dark!
+      // Guard: NEVER force dark ink onto an element whose own rendered surface (or direct button/pill container)
+      // in front of the bright backdrop is opaque dark (stop walking once we reach or wrap `backdropEl` itself!).
       let skipDarkSelf = false;
       try {
         let cur = t;
         for (let depth = 0; depth < 3 && cur && cur.nodeType === 1; depth++) {
+          if (backdropEl && (cur === backdropEl || (cur.contains && cur.contains(backdropEl)))) break;
           const cs = window.getComputedStyle(cur);
           const bg = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
           if (bg && bg[3] >= 0.65 && relativeLuminance(bg[0], bg[1], bg[2]) < 0.22) {
@@ -554,7 +556,7 @@ export const inlineBackdropMethods = {
         } else {
           this._applyBackdropDimFilter(c.el);
         }
-        this._markOnLight(c.textEls);
+        this._markOnLight(c.textEls, c.el);
       } else if (c.kind === 'img' && this.probeImage && !this.probedRemoteBackdrops.has(c.el) && (validCount === 0 || minOrigLum < 0.55)) {
         // Cross-origin raster backdrop where original text was NOT explicitly bright white (protects white-text game covers/banners!):
         // probe exact pixel luminance in background via OffscreenCanvas
@@ -582,7 +584,7 @@ export const inlineBackdropMethods = {
       if (res && typeof res.meanLum === 'number' && res.meanLum >= 0.32) {
         this._applyBackdropDimFilter(el);
         const liveTexts = textEls.filter((t) => t && t.isConnected);
-        if (liveTexts.length > 0) this._markOnLight(liveTexts);
+        if (liveTexts.length > 0) this._markOnLight(liveTexts, el);
       }
     };
     if (this.imgProbeCache.has(cacheKey)) {
@@ -688,63 +690,68 @@ export const inlineBackdropMethods = {
     }
 
     // (d): CSS `background-image: url(...)` containers holding visible light text (check `backgroundImage` BEFORE `getBoundingClientRect`!)
-    const bgContainers = [];
-    if (scope.matches && scope.matches(BG_CONTAINER_SELECTOR)) bgContainers.push(scope);
-    if (typeof scope.querySelectorAll === 'function') {
-      const found = scope.querySelectorAll(BG_CONTAINER_SELECTOR);
-      for (let i = 0; i < found.length; i++) bgContainers.push(found[i]);
-    }
-
-    const curGen = this.sheetGen;
-    const bgDeadline = performance.now() + BACKDROP_BUDGET_MS;
-    let bgChecks = 0;
-    for (let i = 0; i < bgContainers.length; i++) {
-      if (checks >= MAX_BACKDROP_CHECKS || (bgChecks >= 16 && performance.now() >= bgDeadline)) break;
-      const el = bgContainers[i];
-      if (!el || !el.isConnected || el.tagName === 'BODY' || el.tagName === 'HTML') continue;
-      if (this.checkedBackdrops.has(el) || this.checkedBgGen.get(el) === curGen) continue;
-      if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
-      if (el.childElementCount === 0 && !(el.textContent && el.textContent.trim())) continue;
-
-      let cs;
-      try { cs = window.getComputedStyle(el); } catch { continue; }
-      const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
-      if (!bgImg || bgImg === 'none' || !bgImg.includes('url(')) {
-        this.checkedBgGen.set(el, curGen);
-        continue;
-      }
-      // Repeating dot/grid textures or small non-cover SVG decorations are transparent patterns, NOT opaque bright photos!
-      if (cs.backgroundRepeat === 'repeat' || (/(?:data:image\/svg|\.svg(?:[?#")']|$))/i.test(bgImg) && !/cover|100%/i.test(cs.backgroundSize || ''))) {
-        this.checkedBgGen.set(el, curGen);
-        continue;
-      }
-      if (!el.getBoundingClientRect) continue;
-      const bRect = el.getBoundingClientRect();
-      if (bRect.width < 100 || bRect.height < 50) continue;
-      checks++;
-      bgChecks++;
-      if (this._hasLeadingDarkScrim(bgImg)) {
-        this.checkedBgGen.set(el, curGen);
-        continue;
+    // Fast skip when zero compiled stylesheets or inline styles on this document contain any `url(...)` background-image!
+    if (this.hasCssBgUrl !== false || this.hasInlineBgUrl) {
+      const bgContainers = [];
+      if (scope.matches && scope.matches(BG_CONTAINER_SELECTOR)) bgContainers.push(scope);
+      if (typeof scope.querySelectorAll === 'function') {
+        const found = scope.querySelectorAll(BG_CONTAINER_SELECTOR);
+        for (let i = 0; i < found.length; i++) bgContainers.push(found[i]);
       }
 
-      let overlaid = this._findOverlaidLightText(el, bRect, el, false);
-      if (!overlaid && this._hasDirectNonEmptyText(el)) {
-        const p = cs.color ? parseColor(cs.color) : null;
-        if (p && p[3] >= 0.45 && relativeLuminance(p[0], p[1], p[2]) > 0.48) {
-          overlaid = { textEls: [el], textRects: [bRect] };
+      const curGen = this.sheetGen;
+      const bgDeadline = performance.now() + BACKDROP_BUDGET_MS;
+      let bgChecks = 0;
+      for (let i = 0; i < bgContainers.length; i++) {
+        if (checks >= MAX_BACKDROP_CHECKS || (((i & 31) === 31 || bgChecks >= 16) && performance.now() >= bgDeadline)) break;
+        const el = bgContainers[i];
+        if (!el || !el.isConnected || el.tagName === 'BODY' || el.tagName === 'HTML') continue;
+        if (this.checkedBackdrops.has(el) || this.checkedBgGen.get(el) === curGen) continue;
+        if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
+        if (el.childElementCount === 0 && !(el.textContent && el.textContent.trim())) continue;
+
+        let cs;
+        try { cs = window.getComputedStyle(el); } catch { continue; }
+        const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
+        if (!bgImg || bgImg === 'none' || !bgImg.includes('url(')) {
+          this.checkedBgGen.set(el, curGen);
+          continue;
         }
-      }
-      if (!overlaid) continue;
+        // Repeating dot/grid textures or small non-cover SVG decorations are transparent patterns, NOT opaque bright photos!
+        // Note: CSS default `background-repeat` is `repeat`, so `background-size: cover|100%` is still a full-bleed backdrop.
+        const isCoverBg = /cover|100%/i.test(cs.backgroundSize || '');
+        if ((cs.backgroundRepeat === 'repeat' && !isCoverBg) || (/(?:data:image\/svg|\.svg(?:[?#")']|$))/i.test(bgImg) && !isCoverBg)) {
+          this.checkedBgGen.set(el, curGen);
+          continue;
+        }
+        if (!el.getBoundingClientRect) continue;
+        const bRect = el.getBoundingClientRect();
+        if (bRect.width < 100 || bRect.height < 50) continue;
+        checks++;
+        bgChecks++;
+        if (this._hasLeadingDarkScrim(bgImg)) {
+          this.checkedBgGen.set(el, curGen);
+          continue;
+        }
 
-      this.checkedBackdrops.add(el);
-      needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg });
+        let overlaid = this._findOverlaidLightText(el, bRect, el, false);
+        if (!overlaid && this._hasDirectNonEmptyText(el)) {
+          const p = cs.color ? parseColor(cs.color) : null;
+          if (p && p[3] >= 0.45 && relativeLuminance(p[0], p[1], p[2]) > 0.48) {
+            overlaid = { textEls: [el], textRects: [bRect] };
+          }
+        }
+        if (!overlaid) continue;
+
+        this.checkedBackdrops.add(el);
+        needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg });
+      }
     }
 
     // Flush batched backdrop dim + on-light writes AFTER all reads complete (zero interleaved layout thrashing!)
     for (let i = 0; i < pendingDims.length; i++) {
       this._applyBackdropDimFilter(pendingDims[i][0]);
-      this._markOnLight(pendingDims[i][1]);
+      this._markOnLight(pendingDims[i][1], pendingDims[i][0]);
     }
 
     if (needsOrigTextCheck.length > 0) {

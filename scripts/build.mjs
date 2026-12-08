@@ -12,6 +12,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { mangleModuleBody, makeShortNameGen } from './minify-mangle.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -361,10 +362,13 @@ function bundleIife(entryPath, opts = {}) {
 
   function parseModule(filePath) {
     if (visited.has(filePath)) return visited.get(filePath);
-    const rec = { id: '', filePath, body: '', exports: [], lazyMap: new Map() };
+    const rec = { id: '', filePath, body: '', exports: [], lazyMap: new Map(), usedExports: new Set(), exportKeyMap: new Map() };
     visited.set(filePath, rec);
 
     let src = fs.readFileSync(filePath, 'utf8');
+    if (opts.stripUiLabels && path.basename(filePath) === 'config.js') {
+      src = src.replace(/\blabel(?:Fr|En)\s*:\s*'[^']*'\s*,?\s*/g, '');
+    }
     const dir = path.dirname(filePath);
     const importRe = /^import\s+(\/\*@lazy\*\/\s+)?\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"]\s*;?/gm;
 
@@ -372,40 +376,42 @@ function bundleIife(entryPath, opts = {}) {
     src = src.replace(importRe, (_m, lazyMark, spec, rel) => {
       const target = path.resolve(dir, rel);
       const depRec = parseModule(target);
-      const items = spec.split(',').map((s) => s.trim()).filter(Boolean);
+      const items = spec.split(',').map((s) => s.trim()).filter(Boolean).map((item) => {
+        const parts = item.split(/\s+as\s+/);
+        const expName = parts[0].trim();
+        const localName = (parts[1] || parts[0]).trim();
+        depRec.usedExports.add(expName);
+        return { expName, localName };
+      });
       if (lazyMark) {
-        for (const item of items) {
-          const parts = item.split(/\s+as\s+/);
-          const expName = parts[0].trim();
-          const localName = (parts[1] || parts[0]).trim();
-          rec.lazyMap.set(localName, { depRec, expName });
+        for (const it of items) {
+          rec.lazyMap.set(it.localName, { depRec, expName: it.expName });
         }
         return '';
       }
-      const bindings = items
-        .map((s) => s.replace(/\s+as\s+/, ': '))
-        .join(', ');
-      deps.push({ depRec, bindings });
+      deps.push({ depRec, items });
       return `__IMPORT_PLACEHOLDER_${deps.length - 1}__`;
     });
 
-    const exports = [];
+    const exports = []; // { expName, localName }
     src = src.replace(/^export\s+(?:async\s+)?function\s+([a-zA-Z0-9_$]+)/gm, (m, name) => {
-      exports.push(name);
+      exports.push({ expName: name, localName: name });
       return m.replace(/^export\s+/, '');
     });
     src = src.replace(/^export\s+class\s+([a-zA-Z0-9_$]+)/gm, (m, name) => {
-      exports.push(name);
+      exports.push({ expName: name, localName: name });
       return m.replace(/^export\s+/, '');
     });
     src = src.replace(/^export\s+(const|let|var)\s+([a-zA-Z0-9_$]+)/gm, (m, kw, name) => {
-      exports.push(name);
+      exports.push({ expName: name, localName: name });
       return `${kw} ${name}`;
     });
     src = src.replace(/^export\s+\{([\s\S]*?)\}\s*;?/gm, (_m, spec) => {
       for (const item of spec.split(',').map((s) => s.trim()).filter(Boolean)) {
         const parts = item.split(/\s+as\s+/);
-        exports.push(parts.length === 2 ? `${parts[1]}: ${parts[0]}` : parts[0]);
+        exports.push(parts.length === 2
+          ? { expName: parts[1].trim(), localName: parts[0].trim() }
+          : { expName: parts[0].trim(), localName: parts[0].trim() });
       }
       return '';
     });
@@ -420,27 +426,45 @@ function bundleIife(entryPath, opts = {}) {
 
   parseModule(absEntry);
 
+  // Assign short export keys ONLY for exports actually referenced by another module in this bundle
+  for (let i = 0; i < order.length; i++) {
+    const rec = order[i];
+    const nextKey = makeShortNameGen(new Set());
+    for (const exp of rec.exports) {
+      if (rec.usedExports.has(exp.expName)) {
+        rec.exportKeyMap.set(exp.expName, nextKey());
+      }
+    }
+  }
+
   const chunks = [];
   for (let i = 0; i < order.length; i++) {
     const rec = order[i];
     let body = rec.body;
     for (let d = 0; d < rec.deps.length; d++) {
-      const { depRec, bindings } = rec.deps[d];
-      body = body.replace(`__IMPORT_PLACEHOLDER_${d}__`, `const{${bindings.replace(/:\s+/g, ':').replace(/,\s+/g, ',')}}=${depRec.id}();`);
+      const { depRec, items } = rec.deps[d];
+      const binds = items.map((it) => `${depRec.exportKeyMap.get(it.expName)}:${it.localName}`).join(',');
+      body = body.replace(`__IMPORT_PLACEHOLDER_${d}__`, `const{${binds}}=${depRec.id}();`);
     }
     const resolvedLazy = new Map();
     for (const [localName, info] of rec.lazyMap) {
-      resolvedLazy.set(localName, `(${info.depRec.id}().${info.expName})`);
+      resolvedLazy.set(localName, `(${info.depRec.id}().${info.depRec.exportKeyMap.get(info.expName)})`);
     }
     const isConstantsFile = path.basename(rec.filePath) === 'constants.js';
     const compact = opts.compact !== false
       ? compactJs(body, { lazyMap: resolvedLazy, foldRole: !isConstantsFile })
       : body.trim();
     if (i === order.length - 1 && rec.exports.length === 0) {
-      chunks.push(compact);
+      const finalBody = opts.compact !== false ? mangleModuleBody(compact) : compact;
+      chunks.push(finalBody);
     } else {
+      const activeExports = rec.exports
+        .filter((e) => rec.usedExports.has(e.expName))
+        .map((e) => `${rec.exportKeyMap.get(e.expName)}:${e.localName}`);
+      const withReturn = `${compact}\nreturn{${activeExports.join(',')}};`;
+      const finalBody = opts.compact !== false ? mangleModuleBody(withReturn) : withReturn;
       // Lazy memoized module thunk: uncalled modules stay in V8 PreParser (zero bytecode, zero heap alloc!)
-      chunks.push(`let _c${i};function ${rec.id}(){return _c${i}||(_c${i}=(()=>{${compact}\nreturn{${rec.exports.map((e) => e.replace(/:\s+/, ':')).join(',')}};})());}`);
+      chunks.push(`let _c${i};function ${rec.id}(){return _c${i}||(_c${i}=(()=>{${finalBody}})());}`);
     }
   }
 
@@ -675,8 +699,8 @@ function build() {
 
   // Build shared JS bundles
   const earlyCurtainBundle = compactJs(buildEarlyCurtainSnippet()) + '\n';
-  const contentBundle = bundleIife(path.join(SRC, 'extension', 'content.js'));
-  const bgBundle = bundleIife(path.join(SRC, 'extension', 'background.js'));
+  const contentBundle = bundleIife(path.join(SRC, 'extension', 'content.js'), { stripUiLabels: true });
+  const bgBundle = bundleIife(path.join(SRC, 'extension', 'background.js'), { stripUiLabels: true });
   const popupBundle = bundleIife(path.join(SRC, 'extension', 'popup.js'));
   const optionsBundle = bundleIife(path.join(SRC, 'extension', 'options.js'));
   const auditOverlayBundle = bundleIife(path.join(SRC, 'extension', 'audit-overlay.js'));

@@ -313,6 +313,9 @@ export const inlineStyleMethods = {
           effRole = ROLE.BG;
         }
       }
+      if ((prop === 'background-image' || prop === 'background') && (curVal.indexOf('url(') !== -1 || curVal.indexOf('URL(') !== -1)) {
+        this.hasInlineBgUrl = true;
+      }
       if (this.smartIcons && !isSvg && (prop === 'background-image' || prop === 'background')) {
         const iconFilter = getMaterialIconFilter(curVal);
         const tag = el.tagName;

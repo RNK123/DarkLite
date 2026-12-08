@@ -5,15 +5,24 @@
 // Prototype submodules: inline-style.js, inline-svg.js, inline-logos.js,
 // inline-ui-icons.js, inline-controls.js, inline-backdrops.js.
 
-import { LEGACY_COLOR_TAGS, applyCachedInlineWrites, inlineStyleMethods } from './inline-style.js';
-import { inlineSvgMethods } from './inline-svg.js';
-import { inlineLogoMethods } from './inline-logos.js';
-import { UI_CHROME_SELECTOR, inlineUiIconMethods } from './inline-ui-icons.js';
-import { inlineControlMethods } from './inline-controls.js';
-import { inlineBackdropMethods } from './inline-backdrops.js';
+import /*@lazy*/ { applyCachedInlineWrites, inlineStyleMethods } from './inline-style.js';
+import /*@lazy*/ { inlineSvgMethods } from './inline-svg.js';
+import /*@lazy*/ { inlineLogoMethods } from './inline-logos.js';
+import /*@lazy*/ { inlineUiIconMethods } from './inline-ui-icons.js';
+import /*@lazy*/ { inlineControlMethods } from './inline-controls.js';
+import /*@lazy*/ { inlineBackdropMethods } from './inline-backdrops.js';
 
+export const LEGACY_COLOR_TAGS = new Set([
+  'BODY', 'TABLE', 'TR', 'TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'FONT', 'HR', 'BASEFONT', 'MARQUEE',
+]);
+export const UI_CHROME_SELECTOR = 'button,a,[role="button"],summary,label,header,nav';
 const INLINE_SELECTOR = '[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,text,marker';
 const FRAME_BUDGET_MS = 3.5;
+
+let _styleMixed = false;
+let _svgMixed = false;
+let _logoMixed = false;
+let _postPaintMixed = false;
 
 export class InlineEngine {
   constructor(transformer, varGraph, opts = {}) {
@@ -51,6 +60,9 @@ export class InlineEngine {
     this.checkedBackdrops = new WeakSet();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
+    this.extMutatedEls = new WeakSet();
+    this.hasCssBgUrl = undefined;
+    this.hasInlineBgUrl = false;
     this.sheetGen = 0;
     this.imgProbeCache = new Map();
     this.loadListenedImgs = new WeakSet();
@@ -102,6 +114,120 @@ export class InlineEngine {
           else el.setAttribute(attr, val);
         }
       }
+    }
+  }
+
+  markExternalStyleMutation(el) {
+    if (el) this.extMutatedEls.add(el);
+  }
+
+  _ensureStyleMixin() {
+    if (!_styleMixed) {
+      _styleMixed = true;
+      Object.assign(InlineEngine.prototype, inlineStyleMethods);
+    }
+  }
+
+  _ensureSvgMixin() {
+    if (!_svgMixed) {
+      _svgMixed = true;
+      this._ensureStyleMixin();
+      Object.assign(InlineEngine.prototype, inlineSvgMethods);
+    }
+  }
+
+  _ensureLogoMixin() {
+    if (!_logoMixed) {
+      _logoMixed = true;
+      this._ensurePostPaintMixins();
+      Object.assign(InlineEngine.prototype, inlineLogoMethods);
+    }
+  }
+
+  _ensurePostPaintMixins() {
+    if (!_postPaintMixed) {
+      _postPaintMixed = true;
+      this._ensureStyleMixin();
+      Object.assign(InlineEngine.prototype, inlineUiIconMethods, inlineControlMethods, inlineBackdropMethods);
+    }
+  }
+
+  _processInlineStyle(el, skipTrackedAdd, preRawStyle, preIsSvg) {
+    this._ensureStyleMixin();
+    return this._processInlineStyle(el, skipTrackedAdd, preRawStyle, preIsSvg);
+  }
+
+  _processLegacyAttrs(el) {
+    this._ensureStyleMixin();
+    return this._processLegacyAttrs(el);
+  }
+
+  _revertInlineProp(el, prop) {
+    this._ensureStyleMixin();
+    return this._revertInlineProp(el, prop);
+  }
+
+  _processSvgElement(el) {
+    this._ensureSvgMixin();
+    return this._processSvgElement(el);
+  }
+
+  scanImages(root) {
+    this._ensureLogoMixin();
+    return this.scanImages(root);
+  }
+
+  checkImage(img) {
+    this._ensureLogoMixin();
+    return this.checkImage(img);
+  }
+
+  scanUiIcons(root) {
+    this._ensurePostPaintMixins();
+    this._ensureLogoMixin();
+    return this.scanUiIcons(root);
+  }
+
+  scanInvertedControls(root) {
+    this._ensurePostPaintMixins();
+    return this.scanInvertedControls(root);
+  }
+
+  scanBrightBackdrops(root) {
+    this._ensurePostPaintMixins();
+    return this.scanBrightBackdrops(root);
+  }
+
+  scheduleUiIconScan(root) {
+    if (!this.transformer) return;
+    if (this.isVeilActive && this.isVeilActive()) return;
+    const target = root && root.nodeType === 9 ? root.body : root;
+    if (!target || target.nodeType !== 1) return;
+    this.pendingUiRoots.add(target);
+    if (this.uiIconRafId) return;
+    const run = () => {
+      this.uiIconRafId = 0;
+      if (!this.transformer || (this.isVeilActive && this.isVeilActive())) {
+        this.pendingUiRoots.clear();
+        return;
+      }
+      this._ensurePostPaintMixins();
+      const roots = [...this.pendingUiRoots];
+      this.pendingUiRoots.clear();
+      for (let i = 0; i < roots.length; i++) {
+        if (!roots[i].isConnected) continue;
+        this.scanInvertedControls(roots[i]);
+        this.scanBrightBackdrops(roots[i]);
+        if (this.smartIcons) {
+          this._ensureLogoMixin();
+          this.scanUiIcons(roots[i]);
+        }
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this.uiIconRafId = requestAnimationFrame(run);
+    } else {
+      this.uiIconRafId = setTimeout(run, 16);
     }
   }
 
@@ -197,9 +323,7 @@ export class InlineEngine {
       }
       const smap = this.origStyles.get(el);
       if (smap) {
-        const savedAttr = this.lastStyleAttr.get(el);
-        const curAttr = el.getAttribute('style') || '';
-        if (smap._rawAttr !== undefined && curAttr === savedAttr) {
+        if (smap._rawAttr !== undefined && !this.extMutatedEls.has(el)) {
           const rawAttr = smap._rawAttr;
           const hit = this._inlineStyleCache.get(rawAttr);
           if (hit) {
@@ -209,12 +333,13 @@ export class InlineEngine {
           } else {
             el.setAttribute('style', rawAttr);
             this.origStyles.delete(el);
-            this._processInlineStyle(el, true);
+            this._processInlineStyle(el, true, rawAttr, false);
             if (!this.origStyles.has(el)) {
               this.lastStyleAttr.set(el, rawAttr);
             }
           }
         } else {
+          this.extMutatedEls.delete(el);
           for (const [prop, rec] of smap) {
             if (rec.value) el.style.setProperty(prop, rec.value, rec.priority);
             else el.style.removeProperty(prop);
@@ -287,6 +412,8 @@ export class InlineEngine {
     const deadline = performance.now() + Math.max(0.25, budgetMs);
     const seen = len > 1 ? new Set() : null;
     const parentChromeCache = this.smartIcons && len > 4 ? new Map() : null;
+    let lastPar = null;
+    let lastParChrome = false;
     let processed = 0;
     let timedOut = false;
 
@@ -298,7 +425,7 @@ export class InlineEngine {
         seen.add(el);
       }
 
-      const hasKids = el.childElementCount > 0;
+      const hasKids = el.firstElementChild !== null;
       if (!timedOut && (i & 31) === 31 && performance.now() >= deadline) {
         timedOut = true;
       }
@@ -325,14 +452,23 @@ export class InlineEngine {
       if (!scheduleUi && this.smartIcons && el.closest) {
         if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || tag === 'LABEL' || tag === 'HEADER' || tag === 'NAV') {
           scheduleUi = true;
-        } else if (parentChromeCache && el.parentElement) {
+        } else if (parentChromeCache) {
           const par = el.parentElement;
-          let pc = parentChromeCache.get(par);
-          if (pc === undefined) {
-            pc = !!par.closest(UI_CHROME_SELECTOR);
-            parentChromeCache.set(par, pc);
+          if (par) {
+            let pc;
+            if (par === lastPar) {
+              pc = lastParChrome;
+            } else {
+              pc = parentChromeCache.get(par);
+              if (pc === undefined) {
+                pc = !!par.closest(UI_CHROME_SELECTOR);
+                parentChromeCache.set(par, pc);
+              }
+              lastPar = par;
+              lastParChrome = pc;
+            }
+            scheduleUi = pc || (el.hasAttribute('role') && el.getAttribute('role') === 'button');
           }
-          scheduleUi = pc || (el.hasAttribute('role') && el.getAttribute('role') === 'button');
         } else {
           scheduleUi = !!el.closest(UI_CHROME_SELECTOR);
         }
@@ -519,6 +655,8 @@ export class InlineEngine {
     this.checkedBackdrops = new WeakSet();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
+    this.extMutatedEls = new WeakSet();
+    this.hasInlineBgUrl = false;
     this.imgProbeCache = new Map();
     this.loadListenedImgs = new WeakSet();
     this.backdropLoadImgs = new WeakSet();
@@ -529,13 +667,3 @@ export class InlineEngine {
     this._rwOpts = { smartIcons: this.smartIcons };
   }
 }
-
-Object.assign(
-  InlineEngine.prototype,
-  inlineStyleMethods,
-  inlineSvgMethods,
-  inlineLogoMethods,
-  inlineUiIconMethods,
-  inlineControlMethods,
-  inlineBackdropMethods
-);

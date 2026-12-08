@@ -443,7 +443,10 @@ export function runVisualAudit(doc = document, options = {}) {
     'bright-surface': 0,
     'invisible-icon': 0,
     'inverted-media': 0,
+    'extra-frame': 0,
   };
+  const SYNTH_RIM_RE = /(?:rgba\(\s*255\s*,\s*255\s*,\s*255\s*,\s*([0-9.]+)\s*\)\s+0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+1px|0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+1px\s+rgba\(\s*255\s*,\s*255\s*,\s*255\s*,\s*([0-9.]+)\s*\))/i;
+  const NON_CARD_FRAME_TAGS = new Set(['HEADER', 'NAV', 'FOOTER', 'IMG', 'SVG', 'VIDEO', 'PICTURE']);
   const flaggedBrightEls = new Set();
 
   const pushIssue = (issue) => {
@@ -757,6 +760,54 @@ export function runVisualAudit(doc = document, options = {}) {
         }
       }
     }
+
+    // 5. EXTRA FRAMES / DOUBLE BORDERS / HARSH SYNTHETIC RIMS CHECK
+    if (rect.width >= 32 && rect.height >= 16) {
+      const bs = cs.boxShadow || '';
+      const rimM = bs && bs !== 'none' ? SYNTH_RIM_RE.exec(bs) : null;
+      const bStyle = cs.borderTopStyle || 'none';
+      const bWidth = parseFloat(cs.borderTopWidth) || 0;
+      const bCol = bStyle !== 'none' && bStyle !== 'hidden' && bWidth >= 0.5 && cs.borderTopColor ? parseColor(cs.borderTopColor) : null;
+      const hasVisibleBorder = !!(bCol && bCol[3] >= 0.12);
+      if (rimM) {
+        const rimAlpha = parseFloat(rimM[1] || rimM[2] || '0');
+        if (hasVisibleBorder) {
+          pushIssue({
+            type: 'extra-frame',
+            severity: 'medium',
+            pattern: 'double-frame',
+            selector: buildReadableSelector(el),
+            rect: rBox,
+            details: { tag: tag.toLowerCase(), border: rgbToHex(bCol), rimAlpha, boxShadow: bs.slice(0, 100) },
+          });
+        } else if (NON_CARD_FRAME_TAGS.has(tag) || rimAlpha >= 0.13) {
+          pushIssue({
+            type: 'extra-frame',
+            severity: 'medium',
+            pattern: 'harsh-synthetic-rim',
+            selector: buildReadableSelector(el),
+            rect: rBox,
+            details: { tag: tag.toLowerCase(), rimAlpha, boxShadow: bs.slice(0, 100) },
+          });
+        }
+      } else if (hasVisibleBorder && bCol[3] >= 0.8 && rect.width * rect.height >= 1600 && el.getAttribute('data-dl-inv-ctrl') !== '1') {
+        const bLum = relativeLuminance(bCol[0], bCol[1], bCol[2]);
+        const bHsl = rgb255ToHsl(bCol[0], bCol[1], bCol[2]);
+        if (bLum >= 0.78 && bHsl[1] <= 20 && pageBgLum < 0.15) {
+          const ctx = getVisualContext(el);
+          if (ctx.visible && !ctx.overMedia && ctx.renderedBgLum < 0.20) {
+            pushIssue({
+              type: 'extra-frame',
+              severity: 'medium',
+              pattern: 'phantom-white-border',
+              selector: buildReadableSelector(el),
+              rect: rBox,
+              details: { tag: tag.toLowerCase(), border: rgbToHex(bCol), borderLum: +bLum.toFixed(3), bg: rgbToHex(ctx.renderedBg) },
+            });
+          }
+        }
+      }
+    }
   }
 
   // Group issues by root-cause pattern
@@ -807,7 +858,7 @@ export function formatAuditReport(result) {
   const lines = [
     `## DarkLite Visual Audit — ${result.host || result.url}`,
     `- **Score**: ${result.score}/100 | **Page BG**: \`${result.pageBg}\` (lum ${result.pageBgLum})`,
-    `- **Issues**: ${result.counts.total} (${result.counts.high} high, ${result.counts.medium} medium) — text: ${result.counts['low-contrast-text']}, bright: ${result.counts['bright-surface']}, icons: ${result.counts['invisible-icon']}, media: ${result.counts['inverted-media']}`,
+    `- **Issues**: ${result.counts.total} (${result.counts.high} high, ${result.counts.medium} medium) — text: ${result.counts['low-contrast-text']}, bright: ${result.counts['bright-surface']}, icons: ${result.counts['invisible-icon']}, media: ${result.counts['inverted-media']}, frames: ${result.counts['extra-frame'] || 0}`,
   ];
   const patterns = Object.entries(result.byPattern).sort((a, b) => b[1] - a[1]);
   if (patterns.length) {
@@ -824,7 +875,9 @@ export function formatAuditReport(result) {
           ? `bg=${d.bg} lum=${d.bgLum} ${it.rect.w}x${it.rect.h}`
           : it.type === 'invisible-icon'
             ? `fg=${d.fg || '?'} bg=${d.bg} cr=${d.contrast ?? '?'}`
-            : `netInvert=${d.netInvert} src=${d.src || ''}`;
+            : it.type === 'extra-frame'
+              ? `border=${d.border || '-'} rimA=${d.rimAlpha ?? '-'}`
+              : `netInvert=${d.netInvert} src=${d.src || ''}`;
       lines.push(`- **[${it.severity.toUpperCase()}] \`${it.pattern}\`** \`${it.selector}\` — ${extra}`);
     }
   }

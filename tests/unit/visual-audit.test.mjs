@@ -277,3 +277,62 @@ test('buildBaseCss resets top-level iframe color-scheme to normal to prevent W3C
   assert.ok(!subCss.includes(':where(iframe){color-scheme:normal;}'));
 });
 
+test('runVisualAudit detects double-frame, harsh-synthetic-rim, and phantom-white-border extra frames', () => {
+  const doc = createMockDom([
+    // Clean subtle card with NO border and subtle 0.07 rim -> 0 extra-frame issues
+    {
+      tag: 'div',
+      className: 'clean-card',
+      style: {
+        backgroundColor: 'rgb(34, 38, 42)',
+        boxShadow: 'rgba(255, 255, 255, 0.07) 0px 0px 0px 1px, rgba(0, 0, 0, 0.35) 0px 4px 20px 0px',
+      },
+      rect: { left: 20, top: 20, width: 220, height: 120 },
+    },
+    // Double frame: visible border + synthetic 1px rim
+    {
+      tag: 'div',
+      className: 'double-card',
+      style: {
+        backgroundColor: 'rgb(30, 32, 34)',
+        borderTopStyle: 'solid',
+        borderTopWidth: '1px',
+        borderTopColor: 'rgb(50, 54, 58)',
+        boxShadow: 'rgba(255, 255, 255, 0.07) 0px 0px 0px 1px',
+      },
+      rect: { left: 260, top: 20, width: 220, height: 120 },
+    },
+    // Harsh synthetic rim on sticky header
+    {
+      tag: 'header',
+      className: 'sticky-nav',
+      style: {
+        backgroundColor: 'rgb(24, 26, 27)',
+        boxShadow: 'rgba(255, 255, 255, 0.14) 0px 0px 0px 1px',
+      },
+      rect: { left: 0, top: 160, width: 800, height: 56 },
+    },
+    // Un-darkened blinding white border box on dark page
+    {
+      tag: 'div',
+      className: 'white-frame',
+      style: {
+        backgroundColor: 'rgb(24, 26, 27)',
+        borderTopStyle: 'solid',
+        borderTopWidth: '1px',
+        borderTopColor: 'rgb(255, 255, 255)',
+      },
+      rect: { left: 20, top: 240, width: 240, height: 90 },
+    },
+  ]);
+
+  const res = runVisualAudit(doc);
+  assert.equal(res.counts['extra-frame'], 3, `Expected 3 extra-frame issues, got ${JSON.stringify(res.issues)}`);
+  assert.equal(res.byPattern['double-frame'], 1);
+  assert.equal(res.byPattern['harsh-synthetic-rim'], 1);
+  assert.equal(res.byPattern['phantom-white-border'], 1);
+  const md = formatAuditReport(res);
+  assert.ok(md.includes('frames: 3'), `Expected markdown report to include frame count: ${md}`);
+});
+
+

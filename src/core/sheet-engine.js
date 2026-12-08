@@ -455,6 +455,74 @@ function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer
   return body;
 }
 
+const KF_SHORTHAND_FALLBACKS = ['background', 'border', 'border-top', 'border-right', 'border-bottom', 'border-left', 'outline'];
+
+function compileCssomKeyframesRule(rule, transformer, onVarUse, opts, seen, stats) {
+  const name = rule.name;
+  const frames = rule.cssRules;
+  if (!name || !frames || frames.length === 0) return '';
+
+  // Fast pre-pass: skip ~95%+ of @keyframes that animate only transform/opacity/layout
+  let hasColorProp = false;
+  outer: for (let f = 0, fn = frames.length; f < fn; f++) {
+    const st = frames[f] && frames[f].style;
+    if (!st) continue;
+    for (let j = 0, sn = st.length; j < sn; j++) {
+      const p = st[j];
+      if (getPropRole(p) || p === 'text-emphasis') { hasColorProp = true; break outer; }
+    }
+  }
+  if (!hasColorProp) return '';
+
+  let anyChanged = false;
+  const frameParts = [];
+  for (let f = 0, fn = frames.length; f < fn; f++) {
+    const kf = frames[f];
+    const keyText = kf && kf.keyText;
+    const st = kf && kf.style;
+    if (!keyText || !st) continue;
+    let fBody = '';
+    let sawEmpty = false;
+    for (let j = 0, sn = st.length; j < sn; j++) {
+      const p = st[j];
+      const val = st.getPropertyValue(p);
+      if (!val) { sawEmpty = true; continue; }
+      const imp = st.getPropertyPriority(p) === 'important';
+      if (getPropRole(p) || p === 'text-emphasis') {
+        const rew = rewriteDeclaration(p, val, imp, transformer, onVarUse, opts, 0, seen);
+        if (rew) {
+          anyChanged = true;
+          fBody += rew;
+          continue;
+        }
+      }
+      fBody += `${p}:${val}${imp ? '!important' : ''};`;
+    }
+    if (sawEmpty) {
+      for (let s = 0; s < KF_SHORTHAND_FALLBACKS.length; s++) {
+        const sh = KF_SHORTHAND_FALLBACKS[s];
+        const sval = st.getPropertyValue(sh);
+        if (!sval) continue;
+        const imp = st.getPropertyPriority(sh) === 'important';
+        const rew = rewriteDeclaration(sh, sval, imp, transformer, onVarUse, opts, 0, seen);
+        if (rew) {
+          anyChanged = true;
+          if (!rew.startsWith(sh + ':')) fBody += `${sh}:${sval}${imp ? '!important' : ''};`;
+          fBody += rew;
+        } else {
+          fBody += `${sh}:${sval}${imp ? '!important' : ''};`;
+        }
+      }
+    }
+    frameParts.push(`${keyText}{${fBody}}`);
+  }
+
+  if (!anyChanged) return '';
+  stats.totalRules++;
+  stats.rewrittenRules++;
+  return `@keyframes ${name}{${frameParts.join('')}}`;
+}
+
 /**
  * Compile a live accessible CSSStyleSheet via direct CSSOM traversal.
  */
@@ -517,7 +585,13 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         continue;
       }
 
-      if (t === 5 || t === 6 || t === 7 || t === 8 || t === 10 || t === 11) continue;
+      if (t === 7 || (t !== 1 && rule.constructor && rule.constructor.name === 'CSSKeyframesRule')) {
+        const kfCss = compileCssomKeyframesRule(rule, transformer, onVarUse, opts, seen, stats);
+        if (kfCss) out.push(kfCss);
+        continue;
+      }
+
+      if (t === 5 || t === 6 || t === 8 || t === 10 || t === 11) continue;
 
       if (t === 4) {
         const cond = rule.conditionText || (rule.media ? rule.media.mediaText : '');

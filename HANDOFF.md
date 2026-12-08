@@ -1,21 +1,21 @@
 # HANDOFF — DarkLite
 
 ## Done
-- **2x+ Faster Rendering & Zero-Compromise Efficiency Overhaul**:
-  - **Zero-AST Flat CSS Streaming Compiler (`src/core/sheet-text.js`, `src/core/css-text-parser.js`)**: extracted lazy `sheet-text.js`, added native C++ Irregexp `COLOR_JUMP_RE` + whole-block `bodyCache` + deduplicated `flatTemplate` for O(uniqueBodies) live slider re-theming (`coldTotalMs 17.25 → 6.65 ms` = **2.59x**, `rethemeEmitMs 3.90 → 0.95 ms` = **4.11x**).
-  - **Minimal-Longhand Delta CSS & Fast Color Math (`src/core/sheet-decl.js`, `src/core/color-math.js`, `src/core/color-parse.js`, `src/core/var-graph.js`)**: narrowed static `border`/`border-*`/`outline`/`background` shorthands to minimal color longhands (-24% Blink `replaceSync` time), decoupled `parseDimFlag` from `css-text-parser.js`, added default-preset precomputed fast path + per-role color cache Maps + pure linear-sRGB `ROLE.TEXT` contrast loop.
-  - **Layout-Thrashing Elimination & Lazy Mixins (`src/core/inline-engine.js`, `inline-style.js`, `inline-backdrops.js`, `inline-controls.js`, `inline-logos.js`, `inline-ui-icons.js`, `engine-curtain.js`)**: lazy-hydrated 6 `InlineEngine` submodules (~70 KB skipped during `initMs`), direct `el.style[camel]=val` cached writes (6.25x faster than `setAttribute`), pure read-then-write batching, zero-layout `_withoutOwnSheets()` + `hasCssBgUrl` backdrop gating, and fixed `_markOnLight` + `background-size: cover` backdrop bugs.
-  - **Shadow DOM, MutationObserver & Bundle Compaction (`src/core/engine-dom.js`, `engine-sheets.js`, `engine.js`, `background.js`, `scripts/build.mjs`, `scripts/minify-mangle.mjs`)**: folded shadow base CSS into single shared Constructable Stylesheet per shadow root, `WeakMap` shadow tracking, preserved `insertRule()` rules across live re-theme, parallelized SW L2 cache, and added zero-dependency collision-free identifier compactor + lazy module thunks (`content.js 300.0 KB`, `background.js 34.1 KB`, `audit-overlay.js 62.9 KB`).
-  - Added fast-path parity unit tests in `tests/unit/perf-fastpaths.test.mjs`.
-- **Extension Error Telemetry, E2E Log Gate & Multi-Browser CLI Reader**:
-  - Wired `background.js` `error`/`unhandledrejection` handlers into `bg-telemetry.js` (`recordBackgroundError`), upgraded `tests/e2e/cdp-test.mjs` to assert 0 page/SW/options exceptions or `console.error` + `GET_TELEMETRY` `recentErrors=0`, and added zero-dep `scripts/read-telemetry.mjs` (reads live Firefox SQLite+Snappy+StructuredClone and Brave/Helium LevelDB).
-- **Gmail `.T-ays` Tooltip Spacer Border & Shorthand Cascade Reset Fix**:
-  - Inspected live Gmail (`mail.google.com`) DOM & 4.3 MB `<style>` rules: `.T-ays` sets `border: 1px solid #666` early and overrides with `border: solid transparent; border-width: 10px 0;` later (wrapping `.T-ays-iP`). Fixed `sheet-decl.js`, `sheet-text.js`, and `engine-sheets.js` so shorthand `border*`/`outline` `transparent`/`currentcolor` resets, multi-token `border-color` resets, `background:` cross-layer resets, and cross-sheet `seen.border` propagation are preserved; bumped `computeThemeHash` (`c4` → `c5`), verified in real Firefox 160 & added regression tests.
+- **CSS `@keyframes` Color Rewriting (`src/core/css-text-parser.js`, `src/core/sheet-text.js`, `src/core/sheet-engine.js`, `src/core/config.js`)**:
+  - Added color-changing `@keyframes` / `@-webkit-keyframes` / `CSSKeyframesRule` (type 7) rewriting with a zero-allocation `COLOR_JUMP_RE` prefilter (95%+ pure transform/opacity animations skipped).
+  - Re-emits complete keyframe blocks preserving non-color animated declarations (`transform`, `opacity`, narrowed shorthand width/style) and `var()` usages; fixes `animation-fill-mode: forwards` white-flash/stuck bright banners such as Apple's `colorChangeRibbon` (`#ffffff` -> `#181a1b`). Bumped `computeThemeHash` cache version `c5` -> `c6`.
+- **Hardened Monochrome Raster Logo Classifier (`src/core/raster-logo.js`, `src/core/inline-logos.js`, `src/extension/background.js`)**:
+  - Extracted zero-dependency `isDarkMonochromeRasterData()` shared across same-origin canvas and MV3 background `OffscreenCanvas` probing (bumped SW `probeKey` to `v2|`).
+  - Rejects dark chromatic product photos (e.g. burgundy iPhone 18 Pro chapternav PNG), 3D-shaded grayscale product renders (`stdL > 11 && spanL > 42`), and solid filled color swatches (`_SW_COLOR` discs with 100% opaque core) while preserving real dark monochrome wordmarks (including `#0f2b46` dark navy) and UI icons.
+- **Visual Audit Accuracy (`src/core/visual-audit.js`)**:
+  - Fixed `overMedia` detection when a shared opaque ancestor (`<a>`) contains the `<img>` (its background sits *behind* the media, not above it).
+  - Skipped WCAG 1.4.3 inactive/dimmed subtrees (`aria-hidden="true"`, `inert`, `opacity < 0.55`) and fixed ancestor-opacity compositing for solid-backed controls.
+- **Regression Tests**: Added `tests/unit/keyframes-and-raster-logo.test.mjs` (+7 tests).
 
 ## Current state
-- **Build & Lint**: `dist/chromium/` & `dist/firefox/` clean; `node scripts/lint.mjs` 0 errors, 0 warnings.
-- **Benchmarks (`stress-10k`)**: engine `20.30 → 10.0–10.5 ms` (**~2.0x**), `Δheap 5078 → ~3000 KB` (-40%), `recalcCount 3 → 1`, `incMs 1.40 → 0.90 ms`, `ui-icons` recalcs `12 → 5` & layouts `1 → 0`.
-- **Tests**: **97/97 unit tests**, **15/15 Chromium CDP E2E**, **9/9 Firefox 160 Gecko E2E** + live Gmail `.T-ays`/`.amH` Firefox 160 verification passing.
+- **Build & Lint**: `dist/chromium/` & `dist/firefox/` rebuilt cleanly (`content.js 306.7 KB`, `background.js 35.4 KB`, `audit-overlay.js 63.4 KB`); `node scripts/lint.mjs` 0 errors, 0 warnings across 58 JS/MJS + 6 JSON files.
+- **Tests**: **102/102 unit tests**, **28/28 Chromium MV3 E2E**, **37/37 Firefox 160 E2E** (core + readability + UI icons), and **10/10 Pillow visual checks** passing (`0.000/255` diff on photos & already-dark).
+- **Live `www.apple.com/fr/` verification**: homepage top (`colorChangeRibbon`), TV gallery, `/fr/iphone/`, and `/fr/store` all score **100/100** with **0** issues and **0** false-positive image/swatch inversions (Trade In dark monochrome wordmark remains inverted).
 
 ## Next
-- Optional: run `bg-build node tests/e2e/audit-crawler.mjs --compare-baseline` to verify live 20-site audit scores remain >= 96.2/100 after the `_markOnLight` + `background-size: cover` fixes.
+- Optional: run `bg-build node tests/e2e/audit-crawler.mjs --compare-baseline` to refresh the 20-site baseline scores after the `@keyframes` and visual-audit improvements.

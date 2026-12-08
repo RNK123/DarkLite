@@ -9,6 +9,7 @@
 
 import { mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.js';
 import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
+import { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly } from './storage.js';
 import { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
 
@@ -287,7 +288,7 @@ async function probeRemoteImage(msg) {
   const isSvgImg = !!msg.isSvgImg;
   const region = msg.region && typeof msg.region === 'object' ? msg.region : null;
   const regKey = region ? `${region.rx},${region.ry},${region.rw},${region.rh}` : '';
-  const probeKey = `${kind}|${isSmallIcon ? 1 : 0}|${isSvgImg ? 1 : 0}|${regKey}|${url}`;
+  const probeKey = `v2|${kind}|${isSmallIcon ? 1 : 0}|${isSvgImg ? 1 : 0}|${regKey}|${url}`;
 
   const l1 = lruGet(imgProbeCache, probeKey);
   if (l1 !== undefined) return l1;
@@ -362,19 +363,7 @@ async function probeRemoteImage(msg) {
           ctx.clearRect(0, 0, sz, sz);
           ctx.drawImage(bitmap, 0, 0, sz, sz);
           const data = ctx.getImageData(0, 0, sz, sz).data;
-          let transparent = 0, visible = 0, dark = 0, colorful = 0;
-          for (let i = 0; i < data.length; i += 4) {
-            const a = data[i + 3];
-            if (a < 20) { transparent++; continue; }
-            visible++;
-            const r = data[i], g = data[i + 1], b = data[i + 2];
-            const luma = r * 0.299 + g * 0.587 + b * 0.114;
-            const spread = Math.max(r, g, b) - Math.min(r, g, b);
-            if (spread > 108 || (spread > 48 && luma > 76)) colorful++;
-            if (luma < 82 || (isSmallIcon && luma < 105 && spread <= 32)) dark++;
-          }
-          const minTransparent = isSvgImg && isSmallIcon ? 8 : 32;
-          const invert = visible >= 6 && transparent >= minTransparent && dark / visible >= 0.84 && colorful / visible <= 0.12;
+          const invert = isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg);
           const verdict = { kind: 'logo', invert };
           putImgCache(probeKey, verdict, true);
           return verdict;

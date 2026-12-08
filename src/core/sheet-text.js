@@ -2,7 +2,7 @@
 // Lazy-loaded on demand when compiling >= 4 KB inline <style> sheets, cross-origin <link> CSS,
 // or lossy CSSOM pending-substitution shorthands (small pages skip parsing/compiling this module!).
 
-import { isShadowVar } from './constants.js';
+import { isShadowVar, PROP_ROLE } from './constants.js';
 import { splitWhitespaceTopLevel } from './color-parse.js';
 import {
   scanCssText,
@@ -279,6 +279,37 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           parts.push(`${node.s}{${body}${childCss}}`);
         } else {
           stats.skippedRules++;
+        }
+        i++;
+        continue;
+      }
+      if (node.t === 'k') {
+        let anyChanged = false;
+        const frameParts = [];
+        for (let f = 0; f < node.c.length; f++) {
+          const fr = node.c[f];
+          let fBody = '';
+          for (let k = 0; k < fr.d.length; k++) {
+            const [prop, val, imp] = fr.d[k];
+            if (PROP_ROLE.has(prop) || prop === 'text-emphasis') {
+              const rew = rewriteDeclaration(prop, val, imp, transformer, onVarUse, opts, 0, seen);
+              if (rew) {
+                anyChanged = true;
+                if (!rew.startsWith(prop + ':')) {
+                  fBody += `${prop}:${val}${imp ? '!important' : ''};`;
+                }
+                fBody += rew;
+                continue;
+              }
+            }
+            fBody += `${prop}:${val}${imp ? '!important' : ''};`;
+          }
+          frameParts.push(`${fr.s}{${fBody}}`);
+        }
+        if (anyChanged) {
+          stats.totalRules++;
+          stats.rewrittenRules++;
+          parts.push(`${node.h}{${frameParts.join('')}}`);
         }
         i++;
         continue;

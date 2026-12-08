@@ -310,6 +310,8 @@ export function runVisualAudit(doc = document, options = {}) {
     const ownFilterOps = [];
     const ancestorFilterOps = [];
     let opacity = 1;
+    let ownOpacity = 1;
+    let inactiveSubtree = false;
     let overBgImage = false;
     let hasGradient = false;
     let hasSolidOwnBg = false;
@@ -319,10 +321,17 @@ export function runVisualAudit(doc = document, options = {}) {
     const elRect = el.getBoundingClientRect();
 
     while (cur && cur.nodeType === 1 && depth < 40) {
+      if (cur.getAttribute && (cur.getAttribute('aria-hidden') === 'true' || cur.hasAttribute('inert'))) {
+        inactiveSubtree = true;
+      }
       const cs = getCS(cur);
       if (cs) {
         const op = parseFloat(cs.opacity);
-        if (Number.isFinite(op)) opacity *= clamp(op, 0, 1);
+        if (Number.isFinite(op)) {
+          const clampedOp = clamp(op, 0, 1);
+          opacity *= clampedOp;
+          if (cur === el) ownOpacity = clampedOp;
+        }
 
         const fOps = parseCssFilterOps(cs.filter);
         if (fOps.length) {
@@ -391,24 +400,24 @@ export function runVisualAudit(doc = document, options = {}) {
       }
     }
 
-    // Check if sitting directly over an overlapping media element without an opaque backing layer
+    // Check if sitting directly over an overlapping media element without an opaque backing layer above that media
     let overMedia = overBgImage;
     if (!overMedia && !hasSolidOwnBg && mediaRects.length > 0) {
-      let hasOpaqueBgAboveMedia = false;
-      for (let i = 0; i < ancestorLayers.length; i++) {
-        if (ancestorLayers[i].el === htmlEl || ancestorLayers[i].el === bodyEl) continue;
-        if (ancestorLayers[i].color[3] >= 0.75) {
-          hasOpaqueBgAboveMedia = true;
-          break;
-        }
-      }
-      if (!hasOpaqueBgAboveMedia) {
-        for (let i = 0; i < mediaRects.length; i++) {
-          const m = mediaRects[i];
-          if (m.el !== el && !el.contains(m.el) && rectIntersects(elRect, m.rect, 0.4)) {
-            overMedia = true;
+      for (let i = 0; i < mediaRects.length; i++) {
+        const m = mediaRects[i];
+        if (m.el === el || el.contains(m.el) || !rectIntersects(elRect, m.rect, 0.4)) continue;
+        let hasOpaqueBgAboveMedia = false;
+        for (let k = 0; k < ancestorLayers.length; k++) {
+          const layer = ancestorLayers[k];
+          if (layer.el === htmlEl || layer.el === bodyEl) continue;
+          if (layer.color[3] >= 0.75 && (!layer.el.contains || !layer.el.contains(m.el))) {
+            hasOpaqueBgAboveMedia = true;
             break;
           }
+        }
+        if (!hasOpaqueBgAboveMedia) {
+          overMedia = true;
+          break;
         }
       }
     }
@@ -416,6 +425,9 @@ export function runVisualAudit(doc = document, options = {}) {
     return {
       visible: true,
       opacity,
+      ownOpacity,
+      inactiveSubtree,
+      hasSolidOwnBg,
       filterOps,
       rawBg: effBg,
       renderedBg,
@@ -595,10 +607,11 @@ export function runVisualAudit(doc = document, options = {}) {
       if (fontSize >= 8) {
         checkedText++;
         const ctx = getVisualContext(el);
-        if (ctx.visible && !ctx.overMedia) {
+        if (ctx.visible && !ctx.overMedia && !ctx.inactiveSubtree && ctx.opacity >= 0.55) {
           const fgCol = parseColor(cs.color);
           if (fgCol && fgCol[3] > 0.1) {
-            const effFgRaw = blendOver([fgCol[0], fgCol[1], fgCol[2], fgCol[3] * ctx.opacity], ctx.rawBg);
+            const fgAlpha = fgCol[3] * (ctx.hasSolidOwnBg ? ctx.ownOpacity : ctx.opacity);
+            const effFgRaw = blendOver([fgCol[0], fgCol[1], fgCol[2], fgAlpha], ctx.rawBg);
             const effFg = applyFilterOpsToRgb(effFgRaw, ctx.filterOps);
             const cr = contrastRatio(effFg, ctx.renderedBg);
             const fgLum = relativeLuminance(effFg[0], effFg[1], effFg[2]);

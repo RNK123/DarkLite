@@ -4,6 +4,7 @@
 
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
+import { isDarkMonochromeRasterData } from './raster-logo.js';
 
 const MAX_SVG_TEXT_CACHE = 128;
 const MAX_LOGO_PROBES = 96;
@@ -312,22 +313,7 @@ export const inlineLogoMethods = {
       ctx.drawImage(img, 0, 0, PROBE_SIZE, PROBE_SIZE);
       const data = ctx.getImageData(0, 0, PROBE_SIZE, PROBE_SIZE).data;
 
-      let transparent = 0;
-      let visible = 0;
-      let dark = 0;
-      let colorful = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        const a = data[i + 3];
-        if (a < 20) { transparent++; continue; }
-        visible++;
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        const luma = r * 0.299 + g * 0.587 + b * 0.114;
-        const spread = Math.max(r, g, b) - Math.min(r, g, b);
-        if (spread > 108 || (spread > 48 && luma > 76)) colorful++;
-        if (luma < 82 || (isSmallIcon && luma < 105 && spread <= 32)) dark++;
-      }
-      const minTransparent = isSvgImg && isSmallIcon ? 8 : 32;
-      if (visible >= 6 && transparent >= minTransparent && dark / visible >= 0.84 && colorful / visible <= 0.12) {
+      if (isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg)) {
         if (this._isOnDarkSurface(img, false, surfaceCache)) {
           if (pendingInverts) pendingInverts.push(img);
           else this._markInverted(img);

@@ -8,10 +8,12 @@ import { mightBeColorVarValue } from './css-value.js';
 import { parseDimFlag } from './sheet-decl.js';
 
 const SKIP_AT_BLOCKS = new Set([
-  'font-face', 'keyframes', '-webkit-keyframes', '-moz-keyframes',
+  'font-face',
   'page', 'counter-style', 'font-feature-values', 'font-palette-values',
   'property', 'position-try', 'view-transition',
 ]);
+
+const KEYFRAMES_AT_BLOCKS = new Set(['keyframes', '-webkit-keyframes', '-moz-keyframes']);
 
 const WRAP_AT_BLOCKS = new Set([
   'media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'document', '-moz-document',
@@ -508,6 +510,87 @@ export function scanCssText(css) {
     return scanFlatBodySlice(css, start, end, makeDecl, flatVal);
   }
 
+  function parseKeyframesBlock(start, end) {
+    // Fast prefilter: skip ~95%+ of @keyframes that animate only transform/opacity/layout
+    if (!hasSpecialBefore(start, end)) {
+      COLOR_JUMP_RE.lastIndex = start;
+      const m = COLOR_JUMP_RE.exec(css);
+      if (!m || m.index >= end) return null;
+    }
+    const frames = [];
+    let anyColorProp = false;
+    let i = start;
+    while (i < end) {
+      i = skipCommentAndWs(css, i, end);
+      if (i >= end) break;
+      const c = css.charCodeAt(i);
+      if (c === 125) { i++; break; }
+      if (c === 59) { i++; continue; }
+      const k = findSelEndFast(i, end);
+      if (k >= end || css.charCodeAt(k) !== 123) { i = k + 1; continue; }
+      const frameEnd = skipBlockFast(k, end);
+      const sel = flatSel(sliceClean(i, k));
+      if (sel) {
+        const decls = [];
+        let p = k + 1;
+        const limit = frameEnd - 1;
+        while (p < limit) {
+          p = skipCommentAndWs(css, p, limit);
+          if (p >= limit) break;
+          if (css.charCodeAt(p) === 59) { p++; continue; }
+          let q = p;
+          let colon = -1;
+          let paren = 0;
+          while (q < limit) {
+            const ch = css.charCodeAt(q);
+            if (ch === 34 || ch === 39) {
+              const quote = ch; q++;
+              while (q < limit) {
+                if (css.charCodeAt(q) === 92) q += 2;
+                else if (css.charCodeAt(q) === quote) { q++; break; }
+                else q++;
+              }
+              continue;
+            }
+            if (ch === 47 && q + 1 < limit && css.charCodeAt(q + 1) === 42) {
+              const ce = css.indexOf('*/', q + 2);
+              q = ce === -1 ? limit : ce + 2;
+              continue;
+            }
+            if (ch === 40) paren++;
+            else if (ch === 41 && paren > 0) paren--;
+            else if (paren === 0) {
+              if (ch === 58 && colon === -1) colon = q;
+              else if (ch === 59) break;
+            }
+            q++;
+          }
+          if (colon !== -1 && colon > p) {
+            let prop = sliceClean(p, colon);
+            if (prop) {
+              if (!prop.startsWith('--')) prop = prop.toLowerCase();
+              let val = sliceClean(colon + 1, q);
+              let imp = false;
+              const bang = val.lastIndexOf('!');
+              if (bang !== -1 && val.slice(bang + 1).trim().toLowerCase() === 'important') {
+                imp = true;
+                val = val.slice(0, bang).trim();
+              }
+              if (val) {
+                if (PROP_ROLE.has(prop) || prop === 'text-emphasis') anyColorProp = true;
+                decls.push(makeDecl(prop, val, imp));
+              }
+            }
+          }
+          p = q + 1;
+        }
+        if (decls.length > 0) frames.push({ s: sel, d: decls });
+      }
+      i = frameEnd;
+    }
+    return anyColorProp && frames.length > 0 ? frames : null;
+  }
+
   function parseBlock(start, end) {
     const nodes = [];
     let i = start;
@@ -606,6 +689,16 @@ export function scanCssText(css) {
           continue;
         }
         if (name === 'media' && PRINT_MEDIA_RE.test(prelude) && prelude.indexOf(',') === -1) {
+          i = blockEnd;
+          continue;
+        }
+        if (KEYFRAMES_AT_BLOCKS.has(name)) {
+          if (prelude) {
+            const kfFrames = parseKeyframesBlock(k + 1, blockEnd - 1);
+            if (kfFrames) {
+              nodes.push({ t: 'k', h: `@${name} ${prelude}`, c: kfFrames });
+            }
+          }
           i = blockEnd;
           continue;
         }

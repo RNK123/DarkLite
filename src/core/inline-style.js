@@ -1,0 +1,385 @@
+// Inline `style` attribute rewriting, legacy HTML color attributes, thin-bar/shadow
+// heuristics, and reversible inline property storage attached to InlineEngine.prototype.
+
+import { ALL_ROLE_BITS, PROP_ROLE, ROLE, shadowVarName, isShadowVar } from './constants.js';
+import { parseColor } from './color-parse.js';
+import { relativeLuminance } from './color-math.js';
+import {
+  rewriteCssValue,
+  rewriteTextShadow,
+  transformCustomPropValue,
+  mightBeColorVarValue,
+} from './css-value.js';
+
+const LEGACY_ATTR_PROPS = [
+  ['bgcolor', 'background-color', ROLE.BG],
+  ['text', 'color', ROLE.TEXT],
+  ['color', 'color', ROLE.TEXT],
+];
+export const LEGACY_COLOR_TAGS = new Set([
+  'BODY', 'TABLE', 'TR', 'TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'FONT', 'HR', 'BASEFONT', 'MARQUEE',
+]);
+const INLINE_LONGHAND_TO_SH = new Map([
+  ['background-color', 'background'],
+  ['background-image', 'background'],
+  ['border-top-color', 'border-top'],
+  ['border-right-color', 'border-right'],
+  ['border-bottom-color', 'border-bottom'],
+  ['border-left-color', 'border-left'],
+  ['outline-color', 'outline'],
+  ['column-rule-color', 'column-rule'],
+  ['text-decoration-color', 'text-decoration'],
+]);
+const NON_BAR_TAGS = new Set([
+  'HTML', 'BODY', 'HEADER', 'NAV', 'FOOTER', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE',
+  'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH',
+  'IMG', 'VIDEO', 'CANVAS', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'FORM', 'HR',
+]);
+const INLINE_BAR_TAGS = new Set(['SPAN', 'I', 'EM', 'B', 'DIV']);
+
+export const inlineStyleMethods = {
+  _processLegacyAttrs(el) {
+    const tag = el.tagName;
+    if (!LEGACY_COLOR_TAGS.has(tag)) return;
+    for (let i = 0; i < LEGACY_ATTR_PROPS.length; i++) {
+      const [attr, cssProp, role] = LEGACY_ATTR_PROPS[i];
+      if (!el.hasAttribute(attr)) continue;
+      if (attr === 'color' && tag !== 'FONT' && tag !== 'HR' && tag !== 'BASEFONT') continue;
+      const raw = el.getAttribute(attr);
+      if (!raw) continue;
+      const existing = el.style && el.style.getPropertyValue(cssProp);
+      const origMap = this.origStyles.get(el);
+      if (existing && (!origMap || !origMap.has(cssProp))) continue;
+
+      let candidate = raw.trim();
+      if (/^[0-9a-f]{3,6}$/i.test(candidate)) candidate = '#' + candidate;
+      const out = this.transformer.transformCss(candidate, role);
+      if (out) {
+        this._writeInlineProp(el, cssProp, out, '');
+      }
+    }
+  },
+
+  _processInlineStyle(el, skipTrackedAdd = false, preRawStyle = undefined) {
+    const isSvg = el.namespaceURI === 'http://www.w3.org/2000/svg';
+    const origMap = this.origStyles.get(el);
+    let cacheKey = '';
+    if (!origMap && !isSvg && this.onLightEls.size === 0 && this.invCtrlEls.size === 0) {
+      const rawAttr = preRawStyle !== undefined ? preRawStyle : (el.getAttribute('style') || '');
+      if (!rawAttr) return;
+      if (
+        rawAttr.length <= 256 &&
+        rawAttr.indexOf('--') === -1 &&
+        rawAttr.indexOf('var(') === -1
+      ) {
+        const fc = el.firstChild;
+        const hasContent = el.childElementCount > 0 ||
+          (fc !== null && fc.nodeType === 3 && fc.data.length > 0 && (fc.data.charCodeAt(0) > 32 || fc.data.trim().length > 0));
+        if (hasContent) {
+          const hit = this._inlineStyleCache.get(rawAttr);
+          if (hit !== undefined) {
+            if (hit === null) return;
+            el.setAttribute('style', hit.outAttr);
+            this.origStyles.set(el, hit.origMap);
+            if (!skipTrackedAdd) {
+              this.touchedRefs.add(new WeakRef(el));
+              this.stats.inlineTouched++;
+            }
+            this.lastStyleAttr.set(el, hit.outAttr);
+            return;
+          }
+          cacheKey = rawAttr;
+        }
+      }
+    }
+
+    const style = el.style;
+    const len = style ? style.length : 0;
+    if (len === 0) return;
+
+    // Single pass to snapshot declared properties AND detect rare flags (eliminates 6 DOM calls per element!)
+    const props = new Array(len);
+    let hasColorOrVar = false;
+    let hasBgClip = false;
+    let hasMask = false;
+    let hasBgOrShadow = false;
+    for (let i = 0; i < len; i++) {
+      const p = style[i];
+      props[i] = p;
+      if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) {
+        hasColorOrVar = true;
+      } else if (PROP_ROLE.has(p)) {
+        hasColorOrVar = true;
+        if (p === 'background-color' || p === 'background' || p === 'box-shadow' || p === '-webkit-box-shadow') {
+          hasBgOrShadow = true;
+        }
+      } else if (p === 'background-clip' || p === '-webkit-background-clip') {
+        hasBgClip = true;
+      } else if (p === 'mask-image' || p === '-webkit-mask-image' || p === 'mask' || p === '-webkit-mask') {
+        hasMask = true;
+      }
+    }
+    if (!hasColorOrVar) {
+      if (cacheKey && this._inlineStyleCache.size < 256) this._inlineStyleCache.set(cacheKey, null);
+      return;
+    }
+
+    const onVarUse = this._onVarUse;
+    const opts = this._rwOpts;
+    const isTextClip = hasBgClip &&
+      (style.getPropertyValue('background-clip') || style.getPropertyValue('-webkit-background-clip') || '').trim().toLowerCase() === 'text';
+    const tagLower = isSvg ? el.tagName.toLowerCase() : '';
+    const isSvgText = isSvg && (tagLower === 'text' || tagLower === 'tspan');
+    const inSvgMaskOrClip = isSvg && !!(el.closest && el.closest('mask,clipPath'));
+    const svgRoot = isSvg ? (el.ownerSVGElement || (tagLower === 'svg' ? el : null)) : null;
+    const svgKind = svgRoot ? this._classifySvg(svgRoot) : '';
+
+    let isMaskIcon = false;
+    if (!isSvg && hasMask) {
+      const maskImg = (
+        style.getPropertyValue('mask-image') ||
+        style.getPropertyValue('-webkit-mask-image') ||
+        style.getPropertyValue('mask') ||
+        style.getPropertyValue('-webkit-mask') || ''
+      ).trim().toLowerCase();
+      if (maskImg && maskImg !== 'none' && maskImg.indexOf('url(') !== -1) {
+        isMaskIcon = true;
+      }
+    }
+    const isThinBar = !isSvg && !isMaskIcon && hasBgOrShadow && this._isInlineThinBar(el, style);
+    const inLightZone = (this.onLightEls.size > 0 || this.invCtrlEls.size > 0) &&
+      !!(el.closest && el.closest('[data-dl-on-light="1"],[data-dl-inv-ctrl="1"]'));
+
+    let svgTextHasLightStrokeHalo = false;
+    if (isSvgText) {
+      const stVal = origMap?.get('stroke')?.value || style.getPropertyValue('stroke') ||
+        this.origSvgAttrs.get(el)?.get('stroke')?.orig || el.getAttribute('stroke') || '';
+      const sp = stVal ? parseColor(stVal.trim()) : null;
+      if (sp && sp[3] > 0.05) {
+        const sLum = relativeLuminance(sp[0], sp[1], sp[2]);
+        const sSpread = Math.max(sp[0], sp[1], sp[2]) - Math.min(sp[0], sp[1], sp[2]);
+        if (sLum > 0.65 && sSpread < 36) svgTextHasLightStrokeHalo = true;
+      }
+    }
+    let mutated = false;
+    let pendingSh = null;
+
+    for (let i = 0; i < len; i++) {
+      const prop = props[i];
+      if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
+        if (!isShadowVar(prop) && this.varGraph) {
+          const val = style.getPropertyValue(prop).trim();
+          if (val && mightBeColorVarValue(val)) {
+            const mask = this.varGraph.roles.get(prop) || (ROLE.BG | ROLE.TEXT | ROLE.BORDER);
+            this._writeInlineShadowVars(el, prop, val, mask, opts);
+            mutated = true;
+          }
+        }
+        continue;
+      }
+
+      const role = PROP_ROLE.get(prop);
+      if (!role) continue;
+
+      const curVal = style.getPropertyValue(prop);
+      if (curVal === '') {
+        const sh = INLINE_LONGHAND_TO_SH.get(prop);
+        if (sh) {
+          if (!pendingSh) pendingSh = new Set();
+          pendingSh.add(sh);
+        }
+        continue;
+      }
+
+      const prevRec = origMap ? origMap.get(prop) : undefined;
+      if (prevRec && prevRec.written === curVal) continue;
+
+      const curPrio = style.getPropertyPriority(prop);
+
+      if (inSvgMaskOrClip && (prop === 'fill' || prop === 'stroke')) continue;
+      if (inLightZone && (prop === 'color' || prop === 'fill' || prop === 'stroke')) continue;
+
+      if (isSvg && (prop === 'fill' || prop === 'stroke') && curVal.indexOf('var(') === -1) {
+        const lc = curVal.trim().toLowerCase();
+        if (lc === 'none' || lc === 'transparent' || lc === 'currentcolor' || lc.startsWith('url(')) continue;
+        const parsed = parseColor(lc);
+        if (parsed) {
+          const svgRole = this._classifySvgColorRole(el, prop, parsed, svgKind, svgRoot, svgTextHasLightStrokeHalo);
+          if (!svgRole) continue;
+          const out = svgRole === 'ELEVATED'
+            ? this.transformer.elevatedCss
+            : this.transformer.transformCss(lc, svgRole);
+          if (out && out !== curVal) {
+            this._writeInlineProp(el, prop, out, curPrio, curVal, curPrio, true);
+            mutated = true;
+          }
+          continue;
+        }
+      }
+
+      let effRole = isTextClip && (prop === 'background-image' || prop === 'background') ? ROLE.TEXT : role;
+      if (isMaskIcon && (prop === 'background-color' || prop === 'background')) {
+        effRole = ROLE.TEXT;
+      } else if (isThinBar && (prop === 'background-color' || prop === 'background')) {
+        const bp = parseColor(curVal.trim());
+        if (bp && bp[3] > 0.25) {
+          const bLum = relativeLuminance(bp[0], bp[1], bp[2]);
+          const bSpread = Math.max(bp[0], bp[1], bp[2]) - Math.min(bp[0], bp[1], bp[2]);
+          if (bLum < 0.18 && bSpread < 45) effRole = ROLE.TEXT;
+        }
+      } else if (isThinBar && (prop === 'box-shadow' || prop === '-webkit-box-shadow') && this._isStackedDarkBarShadow(curVal)) {
+        effRole = ROLE.TEXT;
+      }
+      if (svgTextHasLightStrokeHalo && prop === 'stroke') {
+        effRole = ROLE.BG;
+      } else if (svgTextHasLightStrokeHalo && prop === 'fill') {
+        const fp = parseColor(curVal.trim());
+        if (fp && relativeLuminance(fp[0], fp[1], fp[2]) > 0.72 && (Math.max(fp[0], fp[1], fp[2]) - Math.min(fp[0], fp[1], fp[2])) < 32) {
+          effRole = ROLE.BG;
+        }
+      }
+      const res = prop === 'text-shadow'
+        ? rewriteTextShadow(curVal, this.transformer, onVarUse, opts)
+        : rewriteCssValue(curVal, effRole, this.transformer, onVarUse, opts);
+      if (res.changed && res.value !== curVal) {
+        this._writeInlineProp(el, prop, res.value, curPrio, curVal, curPrio, true);
+        mutated = true;
+      }
+    }
+
+    if (pendingSh) {
+      for (const sh of pendingSh) {
+        const shVal = style.getPropertyValue(sh);
+        if (!shVal || shVal.indexOf('var(') === -1) continue;
+        const prevRec = origMap ? origMap.get(sh) : undefined;
+        if (prevRec && prevRec.written === shVal) continue;
+        const role = PROP_ROLE.get(sh);
+        if (!role) continue;
+        const effShRole = (isMaskIcon || isTextClip) && sh === 'background' ? ROLE.TEXT : role;
+        const shPrio = style.getPropertyPriority(sh);
+        const res = rewriteCssValue(shVal, effShRole, this.transformer, onVarUse, opts);
+        if (res.changed && res.value !== shVal) {
+          this._writeInlineProp(el, sh, res.value, shPrio, shVal, shPrio, true);
+          mutated = true;
+        }
+      }
+    }
+
+    if (mutated) {
+      const outAttr = el.getAttribute('style') || '';
+      this.lastStyleAttr.set(el, outAttr);
+      if (cacheKey && !hasBgClip && !hasMask && !isThinBar && this._inlineStyleCache.size < 256) {
+        const elMap = this.origStyles.get(el);
+        if (elMap) {
+          elMap._shared = true;
+          elMap._rawAttr = cacheKey;
+          this._inlineStyleCache.set(cacheKey, { outAttr, origMap: elMap });
+        }
+      }
+    } else if (cacheKey && !hasBgClip && !hasMask && !isThinBar && this._inlineStyleCache.size < 256) {
+      this._inlineStyleCache.set(cacheKey, null);
+    }
+  },
+
+  _isInlineThinBar(el, style) {
+    if (!el || NON_BAR_TAGS.has(el.tagName)) return false;
+    if (el.childElementCount > 0) return false;
+    if (el.textContent && el.textContent.trim().length > 0) return false;
+
+    const parsePx = (v) => {
+      if (!v) return 0;
+      const m = v.trim().match(/^(\d*\.?\d+)px$/i);
+      return m ? parseFloat(m[1]) : 0;
+    };
+    const wInline = parsePx(style.getPropertyValue('width'));
+    const hInline = parsePx(style.getPropertyValue('height'));
+    const w = wInline || (el.offsetWidth > 0 ? el.offsetWidth : 0);
+    const h = hInline || (el.offsetHeight > 0 ? el.offsetHeight : 0);
+
+    // Thin horizontal bar (e.g. 18x2px hamburger stroke) or vertical bar (2x18px close/plus stroke)
+    if (h >= 1 && h <= 4.5) {
+      if (w >= 4 && w <= 44) return true;
+      if (w === 0 && hInline > 0 && INLINE_BAR_TAGS.has(el.tagName)) return true;
+    }
+    if (w >= 1 && w <= 4.5 && h >= 4 && h <= 44) return true;
+    return false;
+  },
+
+  _isStackedDarkBarShadow(val) {
+    if (!val || /\binset\b/i.test(val)) return false;
+    // Detect zero-blur stacked bar shadows like `0 6px 0 #111, 0 -6px 0 #111` (single-element CSS hamburger)
+    const layers = val.split(',');
+    let foundDark = false;
+    for (let i = 0; i < layers.length; i++) {
+      const layer = layers[i].trim();
+      if (!layer) continue;
+      const nums = layer.match(/(?:^|\s)(-?\d*\.?\d+)(?:px|em|rem)?(?=\s|$)/g);
+      if (nums && nums.length >= 3) {
+        const blur = Math.abs(parseFloat(nums[2]));
+        if (blur > 1) return false;
+      }
+      const colMatch = layer.match(/(#[0-9a-f]{3,8}|rgba?\([^)]+\)|hsla?\([^)]+\)|\b[a-z]+\b)$/i) ||
+        layer.match(/^(#[0-9a-f]{3,8}|rgba?\([^)]+\)|hsla?\([^)]+\))/i);
+      if (colMatch) {
+        const p = parseColor(colMatch[1].trim());
+        if (p && p[3] > 0.25) {
+          const lum = relativeLuminance(p[0], p[1], p[2]);
+          const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+          if (lum < 0.18 && spread < 45) foundDark = true;
+        }
+      }
+    }
+    return foundDark;
+  },
+
+  _writeInlineShadowVars(el, prop, rawVal, mask, opts) {
+    for (let i = 0; i < ALL_ROLE_BITS.length; i++) {
+      const r = ALL_ROLE_BITS[i];
+      if ((mask & r) === 0) continue;
+      const out = transformCustomPropValue(rawVal, r, this.transformer, null, opts);
+      if (out !== null) {
+        this._writeInlineProp(el, shadowVarName(prop, r), out, '');
+      }
+    }
+  },
+
+  _writeInlineProp(el, prop, newVal, newPrio, origVal = undefined, origPrio = undefined, deferAttrSync = false) {
+    let map = this.origStyles.get(el);
+    if (!map) {
+      map = new Map();
+      this.origStyles.set(el, map);
+      this.touchedRefs.add(new WeakRef(el));
+      this.stats.inlineTouched++;
+    } else if (map._shared) {
+      map = new Map(map);
+      this.origStyles.set(el, map);
+    }
+    if (!map.has(prop)) {
+      map.set(prop, {
+        value: origVal !== undefined ? origVal : el.style.getPropertyValue(prop),
+        priority: origPrio !== undefined ? origPrio : el.style.getPropertyPriority(prop),
+        written: '',
+      });
+    } else if (origVal !== undefined) {
+      const rec = map.get(prop);
+      rec.value = origVal;
+      rec.priority = origPrio;
+    }
+    el.style.setProperty(prop, newVal, newPrio);
+    map.get(prop).written = el.style.getPropertyValue(prop);
+    if (!deferAttrSync) {
+      this.lastStyleAttr.set(el, el.getAttribute('style') || '');
+    }
+  },
+
+  _revertInlineProp(el, prop) {
+    const smap = this.origStyles.get(el);
+    if (!smap || !smap.has(prop)) return;
+    const rec = smap.get(prop);
+    if (rec.value) el.style.setProperty(prop, rec.value, rec.priority);
+    else el.style.removeProperty(prop);
+    smap.delete(prop);
+    if (el.getAttribute('style') === '') el.removeAttribute('style');
+    this.lastStyleAttr.set(el, el.getAttribute('style') || '');
+  },
+};

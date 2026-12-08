@@ -1,0 +1,353 @@
+// Bounded post-style-recalc computed-style pass for dark UI icons, pseudo-element bars,
+// mask icons, and dark-surface verification attached to InlineEngine.prototype.
+
+import { ROLE } from './constants.js';
+import { parseColor } from './color-parse.js';
+import { relativeLuminance } from './color-math.js';
+import { rewriteCssValue } from './css-value.js';
+
+const UI_ICON_BUDGET_MS = 4.0;
+const MAX_UI_ICON_CHECKS = 400;
+export const UI_CHROME_SELECTOR = 'button,a,[role="button"],summary,label,header,nav';
+const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
+
+export const inlineUiIconMethods = {
+  _isDarkNeutralColor(cssColor, maxLum = 0.18, maxSpread = 38) {
+    if (!cssColor || cssColor === 'none' || cssColor === 'transparent') return false;
+    const p = parseColor(cssColor.trim());
+    if (!p || p[3] < 0.4) return false;
+    const lum = relativeLuminance(p[0], p[1], p[2]);
+    const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+    return (lum < maxLum && spread < maxSpread) || (lum < 0.06 && spread < 95);
+  },
+
+  _isOnDarkSurface(el, includeSelf = false, cache = null) {
+    if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+      return true;
+    }
+    if (el.closest && el.closest('[data-dl-inv-ctrl="1"],[data-dl-on-light="1"]')) {
+      return false;
+    }
+    let cur = includeSelf ? el : el.parentElement;
+    for (let depth = 0; cur && cur.nodeType === 1 && depth < 16; depth++) {
+      if (cache && cache.has(cur)) {
+        const hit = cache.get(cur);
+        if (hit !== null) return hit;
+        cur = cur.parentElement;
+        continue;
+      }
+      let cs;
+      try { cs = window.getComputedStyle(cur); } catch { break; }
+      const p = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      if (p && p[3] >= 0.45) {
+        const isDark = relativeLuminance(p[0], p[1], p[2]) < 0.25;
+        if (cache) cache.set(cur, isDark);
+        return isDark;
+      }
+      if (cache) cache.set(cur, null);
+      cur = cur.parentElement;
+    }
+    return this.transformer ? this.transformer.bgLum < 0.25 : true;
+  },
+
+  _markPseudoBar(el, tokens) {
+    if (!el || !tokens || tokens.length === 0) return;
+    const prev = (el.getAttribute('data-dl-pseudo-bar') || '').split(/\s+/).filter(Boolean);
+    const set = new Set(prev);
+    let changed = false;
+    for (let i = 0; i < tokens.length; i++) {
+      if (!set.has(tokens[i])) {
+        set.add(tokens[i]);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (prev.length === 0) this.pseudoBarEls.add(new WeakRef(el));
+    el.setAttribute('data-dl-pseudo-bar', [...set].join(' '));
+  },
+
+  /**
+   * Coalesced post-style-recalc computed-style dark UI icon & bright-backdrop scan (safe to call
+   * after stylesheets compile, cross-origin CSS finishes, or SPA header/card hydration).
+   */
+  scheduleUiIconScan(root) {
+    if (!this.transformer) return;
+    if (this.isVeilActive && this.isVeilActive()) return;
+    const target = root && root.nodeType === 9 ? root.body : root;
+    if (!target || target.nodeType !== 1) return;
+    this.pendingUiRoots.add(target);
+    if (this.uiIconRafId) return;
+    const run = () => {
+      this.uiIconRafId = 0;
+      if (!this.transformer || (this.isVeilActive && this.isVeilActive())) {
+        this.pendingUiRoots.clear();
+        return;
+      }
+      const roots = [...this.pendingUiRoots];
+      this.pendingUiRoots.clear();
+      for (let i = 0; i < roots.length; i++) {
+        if (!roots[i].isConnected) continue;
+        this.scanInvertedControls(roots[i]);
+        this.scanBrightBackdrops(roots[i]);
+        if (this.smartIcons) this.scanUiIcons(roots[i]);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this.uiIconRafId = requestAnimationFrame(run);
+    } else {
+      this.uiIconRafId = setTimeout(run, 16);
+    }
+  },
+
+  /**
+   * Bounded computed-style pass scoped to interactive UI chrome (`button, a, [role="button"],
+   * summary, label, header, nav`). Rescues multi-rule/Tailwind-split hamburger bars, `::before`/
+   * `::after` dark bars, multi-rule `mask-image` icons, external `.svg` `background-image` /
+   * `<use href="...svg#id">` icons, cross-origin `.svg` `<img>` icons, and CSS-styled small `<svg>`s
+   * ONLY when sitting on an actually dark surface (`lum < 0.25`).
+   */
+  scanUiIcons(root) {
+    if (!this.smartIcons || !this.transformer) return;
+    if (this.isVeilActive && this.isVeilActive()) return;
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    const scope = root && root.nodeType === 9 ? root.body : root;
+    if (!scope || scope.nodeType !== 1 || !scope.isConnected) return;
+
+    const containers = [];
+    if (scope.matches && scope.matches(UI_CHROME_SELECTOR)) {
+      containers.push(scope);
+    } else if (scope.closest && scope.closest(UI_CHROME_SELECTOR)) {
+      containers.push(scope);
+    }
+    if (typeof scope.querySelectorAll === 'function') {
+      const found = scope.querySelectorAll(UI_CHROME_SELECTOR);
+      for (let i = 0; i < found.length; i++) containers.push(found[i]);
+    }
+    if (containers.length === 0) return;
+
+    const deadline = performance.now() + UI_ICON_BUDGET_MS;
+    const visited = new Set();
+    const surfaceCache = new Map();
+    let checks = 0;
+
+    for (let c = 0; c < containers.length; c++) {
+      if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) break;
+      const box = containers[c];
+      if (!box || !box.isConnected) continue;
+
+      // Inspect button/link/label itself for ::before/::after hamburger bars or empty icon button
+      if (!visited.has(box)) {
+        visited.add(box);
+        checks++;
+        this._inspectUiChromeElement(box, true, surfaceCache);
+      }
+
+      if (typeof box.querySelectorAll !== 'function') continue;
+
+      // (a-d) Empty small HTML elements inside UI chrome
+      const leaves = box.querySelectorAll(UI_LEAF_SELECTOR);
+      for (let i = 0; i < leaves.length; i++) {
+        if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) break;
+        const el = leaves[i];
+        if (visited.has(el)) continue;
+        visited.add(el);
+        checks++;
+        this._inspectUiChromeElement(el, false, surfaceCache);
+      }
+
+      // (e-f) Small inline <svg> icons inside UI chrome
+      const svgs = box.querySelectorAll('svg');
+      for (let i = 0; i < svgs.length; i++) {
+        if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) break;
+        const svg = svgs[i];
+        if (visited.has(svg)) continue;
+        visited.add(svg);
+        checks++;
+        this._inspectUiSvgIcon(svg, surfaceCache);
+      }
+
+      // Re-check any unprobed small <img> icons inside UI chrome (e.g. cross-origin .svg after CSS loaded)
+      const imgs = box.querySelectorAll('img');
+      for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        if (!this.probedImgs.has(img)) this.checkImage(img);
+      }
+    }
+  },
+
+  _inspectPseudoBars(el, isChromeSelf, surfaceCache) {
+    const tokens = [];
+    for (const [pName, bgTok, bdTok] of [['::before', 'before', 'before-bd'], ['::after', 'after', 'after-bd']]) {
+      let pcs;
+      try { pcs = window.getComputedStyle(el, pName); } catch { continue; }
+      if (!pcs || pcs.content === 'none' || pcs.content === 'normal') continue;
+
+      const pw = parseFloat(pcs.width) || 0;
+      const ph = parseFloat(pcs.height) || 0;
+      const isThinPseudo =
+        (ph >= 0.5 && ph <= 5 && pw >= 6 && pw <= 44) ||
+        (pw >= 0.5 && pw <= 5 && ph >= 6 && ph <= 44);
+      const pMask = (pcs.maskImage || pcs.webkitMaskImage || '').toLowerCase();
+      const isMaskPseudo = !!pMask && pMask !== 'none' && pMask.includes('url(') && pw <= 48 && ph <= 48;
+
+      if ((isThinPseudo || isMaskPseudo) && this._isDarkNeutralColor(pcs.backgroundColor)) {
+        if (this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
+          tokens.push(bgTok);
+        }
+        continue;
+      }
+
+      // Border-drawn pseudo hamburger (`border-top: 2px solid #111; border-bottom: 2px solid #111` or `double`)
+      if (pw >= 6 && pw <= 44 && ph >= 3 && ph <= 24) {
+        const btW = parseFloat(pcs.borderTopWidth) || 0;
+        const bbW = parseFloat(pcs.borderBottomWidth) || 0;
+        const blW = parseFloat(pcs.borderLeftWidth) || 0;
+        const brW = parseFloat(pcs.borderRightWidth) || 0;
+        const isBurgerBorder = (btW >= 1.5 || bbW >= 1.5) &&
+          ((blW < 0.5 && brW < 0.5) || pcs.borderTopStyle === 'double' || pcs.borderBottomStyle === 'double');
+        if (isBurgerBorder && (this._isDarkNeutralColor(pcs.borderTopColor) || this._isDarkNeutralColor(pcs.borderBottomColor))) {
+          if (this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
+            tokens.push(bdTok);
+          }
+        }
+      }
+    }
+    if (tokens.length > 0) this._markPseudoBar(el, tokens);
+  },
+
+  _inspectUiChromeElement(el, isChromeSelf, surfaceCache) {
+    if (!el || !el.getBoundingClientRect) return;
+    const rect = el.getBoundingClientRect();
+    const w = rect.width;
+    const h = rect.height;
+    if (w <= 0 || h <= 0) return;
+
+    // For buttons/links/headers themselves: check ::before / ::after up to normal button size (260x64)
+    if (isChromeSelf) {
+      if (w <= 260 && h <= 64) {
+        this._inspectPseudoBars(el, true, surfaceCache);
+      }
+      if (w > 48 || h > 48) return;
+      if (el.childElementCount > 0 || (el.textContent && el.textContent.trim().length > 0)) return;
+    } else {
+      if (w > 48 || h > 48) return;
+      // Check ::before / ::after on small icon wrappers (even if they hold a center bar child)
+      if (w <= 44 && h <= 44 && !(el.textContent && el.textContent.trim().length > 0)) {
+        this._inspectPseudoBars(el, false, surfaceCache);
+      }
+      if (el.childElementCount > 0 || (el.textContent && el.textContent.trim().length > 0)) return;
+    }
+
+    let cs;
+    try { cs = window.getComputedStyle(el); } catch { return; }
+    if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.02) return;
+
+    const isThinBar =
+      (h >= 0.5 && h <= 5 && w >= 6 && w <= 44) ||
+      (w >= 0.5 && w <= 5 && h >= 6 && h <= 44);
+
+    // (a) Multi-rule / Tailwind-split thin hamburger / close bar
+    if (isThinBar) {
+      if (this._isDarkNeutralColor(cs.backgroundColor) && this._isOnDarkSurface(el, false, surfaceCache)) {
+        this._writeInlineProp(el, 'background-color', this.transformer.textCss, 'important');
+      }
+      if (cs.boxShadow && cs.boxShadow !== 'none' && this._isStackedDarkBarShadow(cs.boxShadow) && this._isOnDarkSurface(el, false, surfaceCache)) {
+        const rw = rewriteCssValue(cs.boxShadow, ROLE.TEXT, this.transformer);
+        if (rw.changed && rw.value !== cs.boxShadow) {
+          this._writeInlineProp(el, 'box-shadow', rw.value, 'important');
+        }
+      }
+      return;
+    }
+
+    // (a2) Border-drawn empty hamburger (`border-top` / `border-bottom` or `double` border)
+    if (w <= 44 && h <= 24) {
+      const btW = parseFloat(cs.borderTopWidth) || 0;
+      const bbW = parseFloat(cs.borderBottomWidth) || 0;
+      const blW = parseFloat(cs.borderLeftWidth) || 0;
+      const brW = parseFloat(cs.borderRightWidth) || 0;
+      const isBurgerBorder = (btW >= 1.5 || bbW >= 1.5) &&
+        ((blW < 0.5 && brW < 0.5) || cs.borderTopStyle === 'double' || cs.borderBottomStyle === 'double');
+      if (isBurgerBorder && this._isOnDarkSurface(el, false, surfaceCache)) {
+        if (btW >= 1.5 && this._isDarkNeutralColor(cs.borderTopColor)) {
+          this._writeInlineProp(el, 'border-top-color', this.transformer.textCss, 'important');
+        }
+        if (bbW >= 1.5 && this._isDarkNeutralColor(cs.borderBottomColor)) {
+          this._writeInlineProp(el, 'border-bottom-color', this.transformer.textCss, 'important');
+        }
+      }
+    }
+
+    // (c) Multi-rule `mask-image` / `-webkit-mask-image` + separate dark `background-color`
+    const maskVal = (cs.maskImage || cs.webkitMaskImage || '').toLowerCase();
+    if (maskVal && maskVal !== 'none' && maskVal.includes('url(')) {
+      if (this._isDarkNeutralColor(cs.backgroundColor) && this._isOnDarkSurface(el, false, surfaceCache)) {
+        this._writeInlineProp(el, 'background-color', this.transformer.textCss, 'important');
+      }
+      return;
+    }
+
+    // (d) External CSS `background-image: url(".../burger.svg")` on small empty icon element
+    const bgImg = cs.backgroundImage || '';
+    if (bgImg && bgImg !== 'none' && el.getAttribute('data-dl-inv') !== '1' && !this.probedBgSvgs.has(el)) {
+      const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
+      if (urlMatch && urlMatch[1]) {
+        const rawUrl = urlMatch[1].trim();
+        if (/^data:image\/svg\+xml/i.test(rawUrl)) {
+          this.probedBgSvgs.add(el);
+          if (this._isDarkMonochromeSvgDataUri(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
+            this._markInverted(el);
+          }
+        } else if (/\.svg(?:[?#]|$)/i.test(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
+          this.probedBgSvgs.add(el);
+          this._inspectExternalSvgAndInvert(el, rawUrl, '');
+        }
+      }
+    }
+  },
+
+  _inspectUiSvgIcon(svg, surfaceCache) {
+    if (!svg || !svg.getBoundingClientRect || svg.getAttribute('data-dl-inv') === '1') return;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || rect.width > 48 || rect.height > 48) return;
+
+    // (e2) External SVG sprite `<use href="https://.../sprites.svg#burger">`
+    const uses = svg.querySelectorAll('use');
+    for (let i = 0; i < uses.length; i++) {
+      const href = (uses[i].getAttribute('href') || uses[i].getAttribute('xlink:href') || '').trim();
+      if (href && !href.startsWith('#') && !this.probedBgSvgs.has(svg)) {
+        const hashIdx = href.indexOf('#');
+        const baseUrl = hashIdx !== -1 ? href.slice(0, hashIdx) : href;
+        const fragId = hashIdx !== -1 ? href.slice(hashIdx + 1) : '';
+        if (baseUrl && this._isOnDarkSurface(svg, false, surfaceCache)) {
+          this.probedBgSvgs.add(svg);
+          this._inspectExternalSvgAndInvert(svg, baseUrl, fragId);
+          return;
+        }
+      }
+    }
+
+    // (f) Computed-paint safety net for small inline `<svg>` shapes (CSS rules, internal `<style>`, Tailwind `.fill-black`)
+    if (!this._isOnDarkSurface(svg, false, surfaceCache)) return;
+    const shapes = svg.querySelectorAll('path,rect,circle,ellipse,line,polyline,polygon');
+    const limit = Math.min(shapes.length, 24);
+    for (let i = 0; i < limit; i++) {
+      const sh = shapes[i];
+      if (sh.closest && sh.closest('mask,clipPath,defs')) continue;
+      let scs;
+      try { scs = window.getComputedStyle(sh); } catch { continue; }
+      if (!scs) continue;
+
+      if (this._isDarkNeutralColor(scs.fill, 0.16, 36)) {
+        // Never lift a full-canvas dark background <rect> inside a dark app-badge icon
+        const isDarkBackdrop = sh.tagName.toLowerCase() === 'rect' && this._isBackdropShape(sh, svg);
+        if (!isDarkBackdrop) {
+          this._writeInlineProp(sh, 'fill', this.transformer.textCss, 'important');
+        }
+      }
+      if (parseFloat(scs.strokeWidth) > 0 && this._isDarkNeutralColor(scs.stroke, 0.16, 36)) {
+        this._writeInlineProp(sh, 'stroke', this.transformer.textCss, 'important');
+      }
+    }
+  },
+};

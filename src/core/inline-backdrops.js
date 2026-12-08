@@ -1,0 +1,685 @@
+// Bright backdrop behind overlaid light text dimming & dark-ink restoration pass
+// (`data-dl-dim="1"` / `data-dl-on-light="1"`) attached to InlineEngine.prototype.
+
+import { parseColor } from './color-parse.js';
+import { relativeLuminance } from './color-math.js';
+
+const BACKDROP_BUDGET_MS = 12.0;
+const MAX_BACKDROP_CHECKS = 320;
+const BACKDROP_PROBE_SIZE = 16;
+const BG_CONTAINER_SELECTOR = 'div,section,article,a,header,aside,figure,li';
+
+export const inlineBackdropMethods = {
+  _computeOverlapUnion(bRect, textRects) {
+    let ux0 = bRect.right, uy0 = bRect.bottom, ux1 = bRect.left, uy1 = bRect.top;
+    for (let i = 0; i < textRects.length; i++) {
+      const r = textRects[i];
+      const l = Math.max(bRect.left, r.left);
+      const t = Math.max(bRect.top, r.top);
+      const ri = Math.min(bRect.right, r.right);
+      const bo = Math.min(bRect.bottom, r.bottom);
+      if (ri > l && bo > t) {
+        if (l < ux0) ux0 = l;
+        if (t < uy0) uy0 = t;
+        if (ri > ux1) ux1 = ri;
+        if (bo > uy1) uy1 = bo;
+      }
+    }
+    return ux1 > ux0 && uy1 > uy0 ? [ux0, uy0, ux1, uy1] : null;
+  },
+
+  _markDimmed(el) {
+    if (el.getAttribute('data-dl-dim') === '1') return;
+    el.setAttribute('data-dl-dim', '1');
+    this.dimmedEls.add(new WeakRef(el));
+  },
+
+  _markOnLight(textEls) {
+    if (!textEls || textEls.length === 0) return;
+    if (this.onNeedOverlay) this.onNeedOverlay();
+    for (let i = 0; i < textEls.length; i++) {
+      const t = textEls[i];
+      if (!t || !t.isConnected) continue;
+      if (t.getAttribute('data-dl-on-light') !== '1') {
+        t.setAttribute('data-dl-on-light', '1');
+        this.onLightEls.add(new WeakRef(t));
+      }
+      if (t.getAttribute('data-dl-inv') === '1') {
+        t.removeAttribute('data-dl-inv');
+      }
+      this._revertInlineProp(t, 'color');
+      this._revertInlineProp(t, 'fill');
+      this._revertInlineProp(t, 'stroke');
+
+      if (t.namespaceURI === 'http://www.w3.org/2000/svg' && t.tagName.toLowerCase() === 'svg') {
+        // Also revert any DarkLite-written fill/stroke/color on the <svg> root itself
+        const rootMap = this.origSvgAttrs.get(t);
+        if (rootMap) {
+          for (const attr of ['fill', 'stroke', 'color']) {
+            const rec = rootMap.get(attr);
+            if (!rec) continue;
+            if (rec.orig === null) t.removeAttribute(attr);
+            else t.setAttribute(attr, rec.orig);
+            rootMap.delete(attr);
+          }
+        }
+        const shapes = t.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,line,text,tspan');
+        for (let j = 0; j < Math.min(shapes.length, 32); j++) {
+          const sh = shapes[j];
+          this._revertInlineProp(sh, 'fill');
+          this._revertInlineProp(sh, 'stroke');
+          const amap = this.origSvgAttrs.get(sh);
+          if (amap) {
+            for (const attr of ['fill', 'stroke']) {
+              const rec = amap.get(attr);
+              if (!rec) continue;
+              if (rec.orig === null) sh.removeAttribute(attr);
+              else sh.setAttribute(attr, rec.orig);
+              amap.delete(attr);
+            }
+          }
+        }
+      }
+    }
+  },
+
+  _hasDirectNonEmptyText(el) {
+    const nodes = el.childNodes;
+    if (!nodes) return false;
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].nodeType === 3 && nodes[i].nodeValue && nodes[i].nodeValue.trim().length > 0) {
+        return true;
+      }
+    }
+    return false;
+  },
+
+  _hasOwnOpaqueBg(el, stopAncestor, excludeEl) {
+    let cur = el;
+    for (let depth = 0; cur && cur !== stopAncestor && cur.nodeType === 1 && depth < 8; depth++) {
+      if (cur === excludeEl || (excludeEl && cur.contains && cur.contains(excludeEl))) break;
+      let cs;
+      try { cs = window.getComputedStyle(cur); } catch { break; }
+      const p = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      if (p && p[3] >= 0.72) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  },
+
+  _getStackingInfo(el, stopAncestor) {
+    let cur = el;
+    let positioned = false;
+    let z = 0;
+    let hasExplicitZ = false;
+    for (let depth = 0; cur && cur !== stopAncestor && cur.nodeType === 1 && depth < 10; depth++) {
+      let cs;
+      try { cs = window.getComputedStyle(cur); } catch { break; }
+      if (cs) {
+        if (cs.position && cs.position !== 'static') positioned = true;
+        const zi = parseInt(cs.zIndex, 10);
+        if (!Number.isNaN(zi)) {
+          z = zi;
+          hasExplicitZ = true;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return { positioned, z, hasExplicitZ };
+  },
+
+  _paintsAbove(textEl, backdropEl, container) {
+    const ti = this._getStackingInfo(textEl, container);
+    const bi = this._getStackingInfo(backdropEl, container);
+
+    if (ti.hasExplicitZ && bi.hasExplicitZ && ti.z !== bi.z) return ti.z > bi.z;
+    if (bi.hasExplicitZ && bi.z < 0 && (!ti.hasExplicitZ || ti.z >= 0)) return true;
+    if (ti.hasExplicitZ && ti.z < 0 && (!bi.hasExplicitZ || bi.z >= 0)) return false;
+    if (ti.positioned && !bi.positioned) return ti.z >= 0;
+    if (bi.positioned && !ti.positioned) return bi.z < 0;
+    if (ti.z !== bi.z) return ti.z > bi.z;
+
+    // Equal stacking level: later in DOM order paints on top
+    if (typeof backdropEl.compareDocumentPosition === 'function') {
+      return !!(backdropEl.compareDocumentPosition(textEl) & 4);
+    }
+    return true;
+  },
+
+  _findBackdropContainer(backdropEl, bRect) {
+    let parent = backdropEl.parentElement;
+    if (parent && parent.tagName === 'PICTURE') parent = parent.parentElement;
+    if (!parent || parent.nodeType !== 1) return null;
+
+    // For position: absolute/fixed backdrops, offsetParent jumps straight to the card containing block!
+    let cs;
+    try { cs = window.getComputedStyle(backdropEl); } catch {}
+    if (cs && (cs.position === 'absolute' || cs.position === 'fixed')) {
+      const op = backdropEl.offsetParent;
+      if (op && op.nodeType === 1 && op.tagName !== 'HTML' && op.tagName !== 'BODY') {
+        return op;
+      }
+    }
+
+    // Walk up past single-child decorative wrappers (`<div class="bg-wrap"><img/></div>`)
+    let cur = parent;
+    for (let depth = 0; depth < 2 && cur.parentElement; depth++) {
+      const pTag = cur.parentElement.tagName;
+      if (pTag === 'BODY' || pTag === 'HTML') break;
+      if (cur.childElementCount === 1) {
+        cur = cur.parentElement;
+        continue;
+      }
+      const cRect = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+      if (cRect && cRect.width <= bRect.width * 1.15 && cRect.height <= bRect.height * 1.15) {
+        // Check if parent is a tight card holding sibling text
+        const pRect = cur.parentElement.getBoundingClientRect ? cur.parentElement.getBoundingClientRect() : null;
+        if (pRect && pRect.width <= bRect.width * 1.5 && pRect.height <= bRect.height * 2.2) {
+          cur = cur.parentElement;
+          continue;
+        }
+      }
+      break;
+    }
+    return cur;
+  },
+
+  _getLightWordmarkLum(svgEl) {
+    let cs;
+    try { cs = window.getComputedStyle(svgEl); } catch { return -1; }
+    if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.1) return -1;
+    const shapes = svgEl.querySelectorAll('path,rect,circle,ellipse,polygon,text,tspan');
+    const lim = Math.min(shapes.length, 16);
+    let maxLum = -1;
+    for (let i = 0; i < lim; i++) {
+      let scs;
+      try { scs = window.getComputedStyle(shapes[i]); } catch { continue; }
+      if (!scs) continue;
+      for (const prop of ['fill', 'stroke']) {
+        const v = scs[prop];
+        if (!v || v === 'none' || v === 'transparent' || v.startsWith('url(')) continue;
+        const p = parseColor(v);
+        if (p && p[3] >= 0.45) {
+          const l = relativeLuminance(p[0], p[1], p[2]);
+          if (l > maxLum) maxLum = l;
+        }
+      }
+    }
+    if (maxLum < 0 && cs.color) {
+      const p = parseColor(cs.color);
+      if (p && p[3] >= 0.45) maxLum = relativeLuminance(p[0], p[1], p[2]);
+    }
+    return maxLum;
+  },
+
+  _findOverlaidLightText(backdropEl, bRect, container, requirePaintAbove) {
+    if (!container || typeof container.querySelectorAll !== 'function') return null;
+    const bArea = bRect.width * bRect.height;
+    const hits = [];
+    const hitRects = [];
+    let hasBrightText = false;
+
+    const all = container.querySelectorAll('*');
+    const limit = Math.min(all.length, 120);
+    for (let i = 0; i < limit; i++) {
+      const t = all[i];
+      if (t === backdropEl) continue;
+      if (requirePaintAbove && backdropEl.contains && backdropEl.contains(t)) continue;
+      const tag = t.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IMG' || tag === 'PICTURE' || tag === 'CANVAS' || tag === 'DEFS' || tag === 'CLIPPATH' || tag === 'MASK') {
+        continue;
+      }
+
+      const isSvgWordmark = t.namespaceURI === 'http://www.w3.org/2000/svg' && tag.toLowerCase() === 'svg';
+      const isHtmlText = !isSvgWordmark && t.namespaceURI !== 'http://www.w3.org/2000/svg' && this._hasDirectNonEmptyText(t);
+      if (!isHtmlText && !isSvgWordmark) continue;
+
+      const tRect = t.getBoundingClientRect ? t.getBoundingClientRect() : null;
+      if (!tRect || tRect.width < 8 || tRect.height < 8) continue;
+      if (isSvgWordmark && (tRect.width < 24 || tRect.height < 10 || tRect.height > 84)) continue;
+
+      const tArea = tRect.width * tRect.height;
+      if (requirePaintAbove && bArea < 1.8 * tArea) continue;
+
+      const ix = Math.max(0, Math.min(tRect.right, bRect.right) - Math.max(tRect.left, bRect.left));
+      const iy = Math.max(0, Math.min(tRect.bottom, bRect.bottom) - Math.max(tRect.top, bRect.top));
+      if (ix * iy < 0.35 * tArea) continue;
+
+      if (this._hasOwnOpaqueBg(t, container, requirePaintAbove ? backdropEl : null)) continue;
+
+      let lum = -1;
+      if (isHtmlText) {
+        let tcs;
+        try { tcs = window.getComputedStyle(t); } catch { continue; }
+        if (!tcs || tcs.visibility === 'hidden' || parseFloat(tcs.opacity) <= 0.1) continue;
+        const p = tcs.color ? parseColor(tcs.color) : null;
+        if (!p || p[3] < 0.45) continue;
+        lum = relativeLuminance(p[0], p[1], p[2]);
+      } else {
+        lum = this._getLightWordmarkLum(t);
+      }
+      // Include secondary/accent lifted text (lum > 0.22, e.g. lifted teal #69bcb3 lum ~ 0.44)
+      // while requiring at least one clearly light text/wordmark (lum > 0.45) to trigger!
+      if (lum <= 0.22) continue;
+
+      if (requirePaintAbove && !this._paintsAbove(t, backdropEl, container)) continue;
+
+      if (lum > 0.45) hasBrightText = true;
+      hits.push(t);
+      hitRects.push(tRect);
+      if (hits.length >= 16) break;
+    }
+
+    return hasBrightText && hits.length > 0 ? { textEls: hits, textRects: hitRects } : null;
+  },
+
+  _sampleMediaLuminance(mediaEl, bRect, textRects) {
+    const isCanvas = mediaEl.tagName === 'CANVAS';
+    const nw = isCanvas ? mediaEl.width : mediaEl.naturalWidth;
+    const nh = isCanvas ? mediaEl.height : mediaEl.naturalHeight;
+    if (!nw || !nh) return -1; // Not loaded yet
+
+    try {
+      if (!this.backdropCanvas) {
+        this.backdropCanvas = document.createElement('canvas');
+        this.backdropCanvas.width = BACKDROP_PROBE_SIZE;
+        this.backdropCanvas.height = BACKDROP_PROBE_SIZE;
+        this.backdropCtx = this.backdropCanvas.getContext('2d', { willReadFrequently: true });
+      }
+      const ctx = this.backdropCtx;
+      if (!ctx) return null;
+
+      const union = this._computeOverlapUnion(bRect, textRects);
+      const sampleRegion = (sx, sy, sw, sh) => {
+        ctx.clearRect(0, 0, BACKDROP_PROBE_SIZE, BACKDROP_PROBE_SIZE);
+        ctx.drawImage(mediaEl, sx, sy, sw, sh, 0, 0, BACKDROP_PROBE_SIZE, BACKDROP_PROBE_SIZE);
+        const data = ctx.getImageData(0, 0, BACKDROP_PROBE_SIZE, BACKDROP_PROBE_SIZE).data;
+        let sum = 0;
+        let count = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] < 128) continue;
+          sum += relativeLuminance(data[i], data[i + 1], data[i + 2]);
+          count++;
+        }
+        return { mean: count > 0 ? sum / count : 0, count };
+      };
+
+      let res = { mean: 0, count: 0 };
+      if (union) {
+        const scaleX = nw / Math.max(1, bRect.width);
+        const scaleY = nh / Math.max(1, bRect.height);
+        const sx = Math.max(0, Math.min(nw - 1, (union[0] - bRect.left) * scaleX));
+        const sy = Math.max(0, Math.min(nh - 1, (union[1] - bRect.top) * scaleY));
+        const sw = Math.max(1, Math.min(nw - sx, (union[2] - union[0]) * scaleX));
+        const sh = Math.max(1, Math.min(nh - sy, (union[3] - union[1]) * scaleY));
+        res = sampleRegion(sx, sy, sw, sh);
+      }
+      if (res.count < 8) {
+        // Fallback to full backdrop if text region mostly sits over transparent wave margin
+        res = sampleRegion(0, 0, nw, nh);
+      }
+      return res.count >= 4 ? res.mean : 0;
+    } catch {
+      // Cross-origin tainted canvas SecurityError -> caller falls back to batched original-text check!
+      return null;
+    }
+  },
+
+  _sampleSvgBackdropLuminance(svg) {
+    const nodes = svg.querySelectorAll('stop,path,rect,circle,polygon,ellipse');
+    const lim = Math.min(nodes.length, 60);
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < lim; i++) {
+      const n = nodes[i];
+      if (n.closest && n.closest('mask,clipPath')) continue;
+      const isStop = n.tagName.toLowerCase() === 'stop';
+      let raw = isStop
+        ? (n.getAttribute('stop-color') || (n.style && n.style.stopColor) || '')
+        : (n.getAttribute('fill') || (n.style && n.style.fill) || '');
+      let lc = raw.trim().toLowerCase();
+      if (!lc || lc === 'none' || lc === 'transparent' || lc.startsWith('url(')) {
+        try {
+          const cs = window.getComputedStyle(n);
+          raw = isStop ? (cs.stopColor || '') : (cs.fill || '');
+          lc = raw.trim().toLowerCase();
+        } catch {}
+      }
+      if (!lc || lc === 'none' || lc === 'transparent' || lc.startsWith('url(')) continue;
+      const p = parseColor(lc);
+      if (!p || p[3] < 0.25) continue;
+      sum += relativeLuminance(p[0], p[1], p[2]);
+      count++;
+    }
+    return count > 0 ? sum / count : null;
+  },
+
+  _applyBackdropDimFilter(el) {
+    // Gentle anti-glare softening keeps bright pastel artwork visually vibrant while overlaid
+    // text/wordmarks render in crisp dark ink via `[data-dl-on-light="1"]`!
+    const dimClause = 'brightness(0.84) contrast(1.02)';
+    let existing = '';
+    try {
+      const inlineF = (el.style && el.style.getPropertyValue('filter') || '').trim();
+      const compF = window.getComputedStyle(el).filter || '';
+      if (inlineF && inlineF !== 'none') existing = inlineF;
+      else if (compF && compF !== 'none') existing = compF;
+    } catch {}
+    const fullFilter = existing ? `${existing} ${dimClause}` : dimClause;
+    this._writeInlineProp(el, 'filter', fullFilter, 'important');
+    this._markDimmed(el);
+  },
+
+  _applyBgImageScrim(el, curBgImg, alpha = 0.12) {
+    const aStr = alpha.toFixed(2);
+    const scrim = `linear-gradient(rgba(16, 18, 20, ${aStr}), rgba(16, 18, 20, ${aStr})), ${curBgImg}`;
+    this._writeInlineProp(el, 'background-image', scrim, 'important');
+    this._markDimmed(el);
+  },
+
+  _hasLeadingDarkScrim(bgImg) {
+    if (!bgImg) return false;
+    const m = bgImg.match(/^\s*linear-gradient\(([^)]*(?:\([^)]*\)[^)]*)*)\)\s*,/i);
+    if (!m) return false;
+    const stops = m[1].match(/(?:rgba?\([^)]+\)|#[0-9a-f]{3,8})/gi);
+    if (!stops || stops.length === 0) return false;
+    let darkOpaque = 0;
+    for (let i = 0; i < stops.length; i++) {
+      const p = parseColor(stops[i]);
+      if (p && p[3] >= 0.35 && relativeLuminance(p[0], p[1], p[2]) < 0.15) darkOpaque++;
+    }
+    return darkOpaque === stops.length;
+  },
+
+  _attachBackdropImgLoadListener(img, container) {
+    if (!img || this.backdropLoadImgs.has(img)) return;
+    this.backdropLoadImgs.add(img);
+    img.addEventListener('load', () => {
+      if (img.isConnected && this.transformer) {
+        this.scheduleUiIconScan(container || img.parentElement || document.body);
+      }
+    }, { once: true });
+  },
+
+  _evaluateOrigTextAndDim(candidates) {
+    if (!candidates || candidates.length === 0 || typeof this.withoutOwnSheets !== 'function') return;
+
+    // Collect unique overlaid text elements so we can restore any inline styles/SVG attrs during the single probe
+    const allTexts = new Set();
+    for (let i = 0; i < candidates.length; i++) {
+      const els = candidates[i].textEls;
+      for (let j = 0; j < els.length; j++) allTexts.add(els[j]);
+    }
+
+    const origLums = new Map();
+    const savedInline = [];
+    const savedAttrs = [];
+
+    this.withoutOwnSheets(() => {
+      try {
+        for (const t of allTexts) {
+          const smap = this.origStyles.get(t);
+          if (smap && smap.size > 0) {
+            const snap = [];
+            for (const [prop, rec] of smap) {
+              if (prop === 'color' || prop === 'fill' || prop === 'stroke') {
+                snap.push([prop, t.style.getPropertyValue(prop), t.style.getPropertyPriority(prop)]);
+                if (rec.value) t.style.setProperty(prop, rec.value, rec.priority);
+                else t.style.removeProperty(prop);
+              }
+            }
+            if (snap.length > 0) savedInline.push([t, snap]);
+          }
+          const amap = this.origSvgAttrs.get(t);
+          if (amap && amap.size > 0) {
+            const snap = [];
+            for (const [attr, rec] of amap) {
+              if (attr === 'fill' || attr === 'stroke' || attr === 'color') {
+                snap.push([attr, t.getAttribute(attr)]);
+                if (rec.orig === null) t.removeAttribute(attr);
+                else t.setAttribute(attr, rec.orig);
+              }
+            }
+            if (snap.length > 0) savedAttrs.push([t, snap]);
+          }
+          if (t.namespaceURI === 'http://www.w3.org/2000/svg' && t.tagName.toLowerCase() === 'svg') {
+            const shapes = t.querySelectorAll('path,rect,circle,ellipse,polygon,text');
+            for (let k = 0; k < Math.min(shapes.length, 16); k++) {
+              const sh = shapes[k];
+              const shMap = this.origSvgAttrs.get(sh);
+              if (shMap && shMap.size > 0) {
+                const snap = [];
+                for (const [attr, rec] of shMap) {
+                  if (attr === 'fill' || attr === 'stroke') {
+                    snap.push([attr, sh.getAttribute(attr)]);
+                    if (rec.orig === null) sh.removeAttribute(attr);
+                    else sh.setAttribute(attr, rec.orig);
+                  }
+                }
+                if (snap.length > 0) savedAttrs.push([sh, snap]);
+              }
+            }
+          }
+        }
+
+        for (const t of allTexts) {
+          if (t.namespaceURI === 'http://www.w3.org/2000/svg' && t.tagName.toLowerCase() === 'svg') {
+            origLums.set(t, this._getLightWordmarkLum(t));
+          } else {
+            try {
+              const cs = window.getComputedStyle(t);
+              const p = cs && cs.color ? parseColor(cs.color) : null;
+              origLums.set(t, p && p[3] >= 0.4 ? relativeLuminance(p[0], p[1], p[2]) : -1);
+            } catch {
+              origLums.set(t, -1);
+            }
+          }
+        }
+      } finally {
+        this._restoreTempProps(savedInline, savedAttrs);
+      }
+    });
+
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      let darkCount = 0;
+      let validCount = 0;
+      let minOrigLum = 1;
+      for (let j = 0; j < c.textEls.length; j++) {
+        const lum = origLums.get(c.textEls[j]);
+        if (lum === undefined || lum < 0) continue;
+        validCount++;
+        if (lum < minOrigLum) minOrigLum = lum;
+        if (lum < 0.38) darkCount++;
+      }
+      // Author originally wrote dark text -> backdrop is bright -> gently soften backdrop & restore crisp dark ink!
+      if (validCount > 0 && darkCount / validCount >= 0.5) {
+        if (c.kind === 'bg') {
+          this._applyBgImageScrim(c.el, c.bgImg, 0.12);
+        } else {
+          this._applyBackdropDimFilter(c.el);
+        }
+        this._markOnLight(c.textEls);
+      } else if (c.kind === 'img' && this.probeImage && !this.probedRemoteBackdrops.has(c.el) && (validCount === 0 || minOrigLum < 0.55)) {
+        // Cross-origin raster backdrop where original text was NOT explicitly bright white (protects white-text game covers/banners!):
+        // probe exact pixel luminance in background via OffscreenCanvas
+        this._probeRemoteBackdrop(c.el, c.textEls, c.region);
+      }
+    }
+  },
+
+  _probeRemoteBackdrop(el, textEls, region) {
+    if (!this.probeImage || !el || !el.isConnected) return;
+    const rawUrl = el.currentSrc || el.getAttribute('src') || '';
+    if (!rawUrl || /^data:|^blob:/i.test(rawUrl)) return;
+    let absUrl = rawUrl;
+    try {
+      const base = (typeof document !== 'undefined' && document.baseURI) || undefined;
+      absUrl = new URL(rawUrl, base).href;
+    } catch { return; }
+    if (!/^https?:\/\//i.test(absUrl)) return;
+    this.probedRemoteBackdrops.add(el);
+    const cacheKey = 'bd|' + absUrl + '|' + (region ? `${region.rx},${region.ry},${region.rw},${region.rh}` : '');
+    const gen = this._gen;
+    const applyRes = (res) => {
+      if (gen !== this._gen || !this.transformer || !el.isConnected) return;
+      if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') return;
+      if (res && typeof res.meanLum === 'number' && res.meanLum >= 0.32) {
+        this._applyBackdropDimFilter(el);
+        const liveTexts = textEls.filter((t) => t && t.isConnected);
+        if (liveTexts.length > 0) this._markOnLight(liveTexts);
+      }
+    };
+    if (this.imgProbeCache.has(cacheKey)) {
+      applyRes(this.imgProbeCache.get(cacheKey));
+      return;
+    }
+    Promise.resolve(this.probeImage({ url: absUrl, kind: 'backdrop', region })).then((res) => {
+      if (this.imgProbeCache.size >= 120) {
+        this.imgProbeCache.delete(this.imgProbeCache.keys().next().value);
+      }
+      this.imgProbeCache.set(cacheKey, res || null);
+      applyRes(res);
+    }).catch(() => {});
+  },
+
+  /**
+   * Bounded pass detecting bright pastel/light backdrop images, decorative inline SVGs, canvases,
+   * and CSS `background-image: url(...)` cards sitting behind overlaid light text (e.g. Optima
+   * mint-wave promo card), dimming ONLY bright backdrops behind overlaid light text while leaving
+   * standalone photos and dark hero photos 100% untouched.
+   */
+  scanBrightBackdrops(root) {
+    if (!this.transformer) return;
+    if (this.isVeilActive && this.isVeilActive()) return;
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    const scope = root && root.nodeType === 9 ? root.body : root;
+    if (!scope || scope.nodeType !== 1 || !scope.isConnected) return;
+
+    const deadline = performance.now() + BACKDROP_BUDGET_MS;
+    const needsOrigTextCheck = [];
+    let checks = 0;
+
+    // (a), (b), (c): Positioned/stacked <img>, large decorative <svg>, and <canvas> backdrops
+    const mediaNodes = [];
+    const sTag = scope.tagName;
+    if (sTag === 'IMG' || sTag === 'CANVAS' || (scope.namespaceURI === 'http://www.w3.org/2000/svg' && sTag.toLowerCase() === 'svg')) {
+      mediaNodes.push(scope);
+    }
+    if (typeof scope.querySelectorAll === 'function') {
+      const found = scope.querySelectorAll('img,svg,canvas');
+      for (let i = 0; i < found.length; i++) mediaNodes.push(found[i]);
+    }
+
+    let mediaChecks = 0;
+    for (let i = 0; i < mediaNodes.length; i++) {
+      if (checks >= MAX_BACKDROP_CHECKS || (mediaChecks >= 16 && performance.now() >= deadline)) break;
+      const el = mediaNodes[i];
+      if (!el || !el.isConnected) continue;
+      if (this.checkedBackdrops.has(el) || el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
+      if (!el.getBoundingClientRect) continue;
+
+      const bRect = el.getBoundingClientRect();
+      if (bRect.width < 100 || bRect.height < 50) continue;
+      checks++;
+      mediaChecks++;
+
+      const container = this._findBackdropContainer(el, bRect);
+      if (!container || container.tagName === 'HTML') continue;
+      // Avoid walking entire document.body unless this is a bounded positioned card backdrop
+      if (container.tagName === 'BODY') {
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 900;
+        if (bRect.width > vw * 0.95 && bRect.height > vh * 0.95) continue;
+      }
+
+      const overlaid = this._findOverlaidLightText(el, bRect, container, true);
+      if (!overlaid) continue; // Rule 0: NO overlaid light text -> NEVER touch!
+
+      const tag = el.tagName;
+      if (tag === 'IMG' || tag === 'CANVAS') {
+        if (tag === 'IMG' && (!el.complete || el.naturalWidth === 0)) {
+          this._attachBackdropImgLoadListener(el, container);
+          continue;
+        }
+        this.checkedBackdrops.add(el);
+        const meanLum = this._sampleMediaLuminance(el, bRect, overlaid.textRects);
+        if (meanLum === null) {
+          // Cross-origin tainted canvas: batch original-text-color check + optional background OffscreenCanvas probe!
+          let region = null;
+          if (tag === 'IMG' && bRect.width > 0 && bRect.height > 0 && overlaid.textRects.length > 0) {
+            const union = this._computeOverlapUnion(bRect, overlaid.textRects);
+            if (union) {
+              region = {
+                rx: +Math.max(0, Math.min(1, (union[0] - bRect.left) / bRect.width)).toFixed(3),
+                ry: +Math.max(0, Math.min(1, (union[1] - bRect.top) / bRect.height)).toFixed(3),
+                rw: +Math.max(0.01, Math.min(1, (union[2] - union[0]) / bRect.width)).toFixed(3),
+                rh: +Math.max(0.01, Math.min(1, (union[3] - union[1]) / bRect.height)).toFixed(3),
+              };
+            }
+          }
+          needsOrigTextCheck.push({ kind: 'img', el, textEls: overlaid.textEls, region });
+        } else if (meanLum >= 0.32) {
+          this._applyBackdropDimFilter(el);
+          this._markOnLight(overlaid.textEls);
+        }
+      } else if (el.namespaceURI === 'http://www.w3.org/2000/svg' && tag.toLowerCase() === 'svg') {
+        this.checkedBackdrops.add(el);
+        const svgLum = this._sampleSvgBackdropLuminance(el);
+        if (svgLum === null) {
+          needsOrigTextCheck.push({ kind: 'svg', el, textEls: overlaid.textEls });
+        } else if (svgLum >= 0.32) {
+          this._applyBackdropDimFilter(el);
+          this._markOnLight(overlaid.textEls);
+        }
+      }
+    }
+
+    // (d): CSS `background-image: url(...)` containers holding visible light text
+    const bgContainers = [];
+    if (scope.matches && scope.matches(BG_CONTAINER_SELECTOR)) bgContainers.push(scope);
+    if (typeof scope.querySelectorAll === 'function') {
+      const found = scope.querySelectorAll(BG_CONTAINER_SELECTOR);
+      for (let i = 0; i < found.length; i++) bgContainers.push(found[i]);
+    }
+
+    const bgDeadline = performance.now() + BACKDROP_BUDGET_MS;
+    let bgChecks = 0;
+    for (let i = 0; i < bgContainers.length; i++) {
+      if (checks >= MAX_BACKDROP_CHECKS || (bgChecks >= 16 && performance.now() >= bgDeadline)) break;
+      const el = bgContainers[i];
+      if (!el || !el.isConnected || el.tagName === 'BODY' || el.tagName === 'HTML') continue;
+      if (this.checkedBackdrops.has(el) || el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
+      if (el.childElementCount === 0 && !(el.textContent && el.textContent.trim())) continue;
+      if (!el.getBoundingClientRect) continue;
+
+      const bRect = el.getBoundingClientRect();
+      if (bRect.width < 100 || bRect.height < 50) continue;
+      checks++;
+      bgChecks++;
+
+      let cs;
+      try { cs = window.getComputedStyle(el); } catch { continue; }
+      const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
+      if (!bgImg || bgImg === 'none' || !bgImg.includes('url(')) continue;
+      if (this._hasLeadingDarkScrim(bgImg)) continue;
+
+      // Check for overlaid light text inside this container (not sitting on an inner opaque card)
+      let overlaid = this._findOverlaidLightText(el, bRect, el, false);
+      if (!overlaid && this._hasDirectNonEmptyText(el)) {
+        const p = cs.color ? parseColor(cs.color) : null;
+        if (p && p[3] >= 0.45 && relativeLuminance(p[0], p[1], p[2]) > 0.48) {
+          overlaid = { textEls: [el], textRects: [bRect] };
+        }
+      }
+      if (!overlaid) continue;
+
+      this.checkedBackdrops.add(el);
+      needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg });
+    }
+
+    if (needsOrigTextCheck.length > 0) {
+      this._evaluateOrigTextAndDim(needsOrigTextCheck);
+    }
+  },
+};

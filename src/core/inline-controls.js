@@ -1,0 +1,330 @@
+// Inverted monochrome selected pills / active buttons (`data-dl-inv-ctrl="1"`) scanner
+// attached to InlineEngine.prototype.
+
+import { parseColor } from './color-parse.js';
+import { relativeLuminance } from './color-math.js';
+
+const INV_CTRL_BUDGET_MS = 6.0;
+const MAX_INV_CTRL_CHECKS = 280;
+const INV_CTRL_SELECTOR =
+  'button,[role="button"],[role="tab"],[role="option"],[role="radio"],[role="menuitemradio"],' +
+  '[aria-selected="true"],[aria-current],[aria-pressed="true"],[aria-checked="true"],' +
+  '[data-state="active"],[data-state="on"],[data-state="checked"],[data-active="true"],[data-selected="true"],' +
+  'label,a,[class*="active" i],[class*="selected" i],[class*="chip" i],[class*="pill" i],' +
+  '[class*="option" i],[class*="variant" i],[class*="tab" i],[class*="btn" i],' +
+  '[class*="bg-black" i],[class*="bg-zinc-9" i],[class*="bg-neutral-9" i],[class*="bg-gray-9" i],[class*="bg-slate-9" i],' +
+  '[data-dl-inv-ctrl="1"]';
+const INV_CTRL_EXCLUDED_TAGS = new Set([
+  'HTML', 'BODY', 'HEADER', 'FOOTER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE',
+  'FORM', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'PRE', 'CODE',
+  'DIALOG', 'UL', 'OL', 'FIGURE', 'IMG', 'VIDEO', 'CANVAS', 'SVG',
+]);
+const INV_CTRL_EXCLUDED_ROLES = new Set([
+  'dialog', 'alertdialog', 'tooltip', 'menu', 'menubar', 'navigation',
+  'banner', 'contentinfo', 'main', 'region', 'complementary', 'status', 'alert',
+]);
+const INV_CTRL_EXCLUDED_HINT_RE = /(?:tooltip|popover|toast|snackbar|navbar|topbar|header|footer|hero|banner|modal|dialog|drawer|sidebar|code|prism|hljs|syntax|terminal|console|player|video)/i;
+
+export const inlineControlMethods = {
+  _markInvertedCtrl(el) {
+    if (this.onNeedOverlay) this.onNeedOverlay();
+    if (el.getAttribute('data-dl-inv-ctrl') !== '1') {
+      el.setAttribute('data-dl-inv-ctrl', '1');
+      this.invCtrlEls.add(new WeakRef(el));
+    }
+    // Ensure child icons inside a newly-light selected pill don't stay white-on-white
+    if (typeof el.querySelectorAll === 'function') {
+      const pseudos = el.querySelectorAll('[data-dl-pseudo-bar]');
+      for (let i = 0; i < pseudos.length; i++) pseudos[i].removeAttribute('data-dl-pseudo-bar');
+      const shapes = el.querySelectorAll('svg path,svg rect,svg circle,svg ellipse,svg polygon,svg polyline,svg line');
+      for (let i = 0; i < Math.min(shapes.length, 24); i++) {
+        this._revertInlineProp(shapes[i], 'fill');
+        this._revertInlineProp(shapes[i], 'stroke');
+      }
+    }
+  },
+
+  _isLightNeutralColor(cssColor, minLum = 0.62, maxSpread = 28) {
+    if (!cssColor || cssColor === 'none' || cssColor === 'transparent') return false;
+    const p = parseColor(cssColor.trim());
+    if (!p || p[3] < 0.55) return false;
+    const lum = relativeLuminance(p[0], p[1], p[2]);
+    const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+    return lum > minLum && spread < maxSpread;
+  },
+
+  _hasLightNeutralSvgIcon(el, minLum = 0.62, maxSpread = 28) {
+    const svgs = el.querySelectorAll ? el.querySelectorAll('svg') : [];
+    for (let i = 0; i < Math.min(svgs.length, 3); i++) {
+      const svg = svgs[i];
+      let scs;
+      try { scs = window.getComputedStyle(svg); } catch { continue; }
+      if (scs && this._isLightNeutralColor(scs.color, minLum, maxSpread)) {
+        if (svg.querySelector('path,rect,circle,ellipse,polygon,polyline,line')) return true;
+      }
+      const shapes = svg.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,line');
+      for (let j = 0; j < Math.min(shapes.length, 12); j++) {
+        let pcs;
+        try { pcs = window.getComputedStyle(shapes[j]); } catch { continue; }
+        if (!pcs) continue;
+        if (this._isLightNeutralColor(pcs.fill, minLum, maxSpread) ||
+            (parseFloat(pcs.strokeWidth) > 0 && this._isLightNeutralColor(pcs.stroke, minLum, maxSpread))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  },
+
+  _readControlFgIsLightNeutral(el, hasText, hasSvgIcon, minLum, maxSpread) {
+    let cs;
+    try { cs = window.getComputedStyle(el); } catch { return false; }
+    if (hasText) {
+      if (cs && this._isLightNeutralColor(cs.color, minLum, maxSpread)) return true;
+      if (typeof el.querySelectorAll === 'function') {
+        const kids = el.querySelectorAll('span,p,div,strong,b,em,small,a');
+        for (let i = 0; i < Math.min(kids.length, 6); i++) {
+          if (!this._hasDirectNonEmptyText(kids[i])) continue;
+          try {
+            const kcs = window.getComputedStyle(kids[i]);
+            if (kcs && this._isLightNeutralColor(kcs.color, minLum, maxSpread)) return true;
+          } catch {}
+        }
+      }
+      return false;
+    }
+    if (hasSvgIcon) {
+      return this._hasLightNeutralSvgIcon(el, minLum, maxSpread);
+    }
+    return false;
+  },
+
+  _isEligibleInvControl(el, vw) {
+    if (!el || !el.isConnected || el.nodeType !== 1) return null;
+    if (INV_CTRL_EXCLUDED_TAGS.has(el.tagName)) return null;
+    const role = (el.getAttribute('role') || '').trim().toLowerCase();
+    if (role && INV_CTRL_EXCLUDED_ROLES.has(role)) return null;
+    const hint = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '');
+    if (hint.trim() && INV_CTRL_EXCLUDED_HINT_RE.test(hint)) return null;
+    if (el.closest && el.closest('pre,code,[role="tooltip"]')) return null;
+
+    if (!el.getBoundingClientRect) return null;
+    const rect = el.getBoundingClientRect();
+    const maxW = Math.max(680, vw * 0.88);
+    if (rect.height < 18 || rect.height > 84 || rect.width < 20 || rect.width > maxW) return null;
+
+    const hasText = !!(el.textContent && el.textContent.trim().length > 0);
+    const hasSvgIcon = !hasText && !!(el.querySelector && el.querySelector('svg'));
+    if (!hasText && !hasSvgIcon) return null;
+
+    if (el.querySelector) {
+      if (el.querySelector('h1,h2,h3,table,video,pre,code')) return null;
+      const imgs = el.querySelectorAll('img');
+      for (let i = 0; i < imgs.length; i++) {
+        const ir = imgs[i].getBoundingClientRect ? imgs[i].getBoundingClientRect() : null;
+        if (ir && (ir.width > 48 || ir.height > 48)) return null;
+      }
+      if (el.querySelectorAll('div,p,section,article,ul,li').length > 6) return null;
+    }
+    return { hasText, hasSvgIcon };
+  },
+
+  _invCtrlSig(el) {
+    const cls = typeof el.className === 'string' ? el.className : '';
+    return (
+      cls + '|' +
+      (el.getAttribute('aria-selected') || '') + '|' +
+      (el.getAttribute('aria-current') || '') + '|' +
+      (el.getAttribute('aria-pressed') || '') + '|' +
+      (el.getAttribute('aria-checked') || '') + '|' +
+      (el.getAttribute('data-state') || '') + '|' +
+      (el.getAttribute('data-active') || '') + '|' +
+      (el.getAttribute('data-selected') || '') + '|' +
+      (el.getAttribute('style') || '')
+    );
+  },
+
+  /**
+   * Detect compact monochrome black-bg + white-text selected pills, active tabs, and icon-only
+   * monochrome controls (e.g. ggsel.net option pills, Vercel/shadcn selected buttons, Changelog `↗`)
+   * and flip them cleanly to soft light pill (`#d6d7d7`) + crisp dark ink (`#121313`) via
+   * reversible `[data-dl-inv-ctrl="1"]`, automatically un-flipping when deselected.
+   */
+  scanInvertedControls(root) {
+    if (!this.transformer || typeof this.withoutOwnSheets !== 'function') return;
+    if (this.isVeilActive && this.isVeilActive()) return;
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    const scope = root && root.nodeType === 9 ? root.body : root;
+    if (!scope || scope.nodeType !== 1 || !scope.isConnected) return;
+
+    const candidates = [];
+    const seen = new Set();
+    const addCandidate = (el) => {
+      if (el && el.nodeType === 1 && !seen.has(el)) {
+        seen.add(el);
+        candidates.push(el);
+      }
+    };
+    if (scope.matches && scope.matches(INV_CTRL_SELECTOR)) addCandidate(scope);
+    if (typeof scope.querySelectorAll === 'function') {
+      const found = scope.querySelectorAll(INV_CTRL_SELECTOR);
+      for (let i = 0; i < found.length; i++) addCandidate(found[i]);
+    }
+    if (candidates.length === 0) return;
+
+    const vw = window.innerWidth || 1280;
+    const deadline = performance.now() + INV_CTRL_BUDGET_MS;
+    const verifyList = [];
+    const curGen = this.sheetGen;
+    let checks = 0;
+
+    // Fast pre-filter + signature cache BEFORE invoking withoutOwnSheets (0 overhead on stable pills!)
+    for (let i = 0; i < candidates.length; i++) {
+      if (checks >= MAX_INV_CTRL_CHECKS || (checks >= 24 && performance.now() >= deadline)) break;
+      const el = candidates[i];
+      if (!el.isConnected) continue;
+      const alreadyMarked = el.getAttribute('data-dl-inv-ctrl') === '1';
+      const sig = this._invCtrlSig(el);
+      const cached = this.invCtrlState.get(el);
+      if (cached && cached.sig === sig && cached.sheetGen === curGen) {
+        if (cached.inverted && !alreadyMarked) this._markInvertedCtrl(el);
+        else if (!cached.inverted && alreadyMarked) el.removeAttribute('data-dl-inv-ctrl');
+        continue;
+      }
+
+      const info = this._isEligibleInvControl(el, vw);
+      if (!info) {
+        if (alreadyMarked) el.removeAttribute('data-dl-inv-ctrl');
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        continue;
+      }
+      checks++;
+
+      if (alreadyMarked) {
+        verifyList.push({ el, sig, alreadyMarked: true, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon });
+        continue;
+      }
+
+      let cs;
+      try { cs = window.getComputedStyle(el); } catch { continue; }
+      if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.2) continue;
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') {
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        continue;
+      }
+
+      const bg = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      if (!bg || bg[3] < 0.85) {
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        continue;
+      }
+      const bgLum = relativeLuminance(bg[0], bg[1], bg[2]);
+      const bgSpread = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
+      if (bgLum >= 0.08 || bgSpread >= 26) {
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        continue;
+      }
+
+      if (!this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36)) {
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        continue;
+      }
+
+      verifyList.push({ el, sig, alreadyMarked: false, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon });
+    }
+
+    if (verifyList.length === 0) return;
+
+    // Single batched pre-DarkLite confirmation pass (with transition:none active inside withoutOwnSheets!)
+    const confirmed = new Array(verifyList.length).fill(false);
+    const savedInline = [];
+    const savedAttrs = [];
+
+    this.withoutOwnSheets(() => {
+      try {
+        for (let i = 0; i < verifyList.length; i++) {
+          const item = verifyList[i];
+          const el = item.el;
+          if (item.alreadyMarked) el.removeAttribute('data-dl-inv-ctrl');
+          const smap = this.origStyles.get(el);
+          if (smap && smap.size > 0) {
+            const snap = [];
+            for (const [prop, rec] of smap) {
+              if (prop === 'background-color' || prop === 'background' || prop === 'color') {
+                snap.push([prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+                if (rec.value) el.style.setProperty(prop, rec.value, rec.priority);
+                else el.style.removeProperty(prop);
+              }
+            }
+            if (snap.length > 0) savedInline.push([el, snap]);
+          }
+          if (item.hasSvgIcon && typeof el.querySelectorAll === 'function') {
+            const shapes = el.querySelectorAll('svg,svg path,svg rect,svg circle,svg ellipse,svg polygon,svg polyline,svg line');
+            for (let j = 0; j < Math.min(shapes.length, 16); j++) {
+              const sh = shapes[j];
+              const amap = this.origSvgAttrs.get(sh);
+              if (amap && amap.size > 0) {
+                const snap = [];
+                for (const [attr, rec] of amap) {
+                  if (attr === 'fill' || attr === 'stroke' || attr === 'color') {
+                    snap.push([attr, sh.getAttribute(attr)]);
+                    if (rec.orig === null) sh.removeAttribute(attr);
+                    else sh.setAttribute(attr, rec.orig);
+                  }
+                }
+                if (snap.length > 0) savedAttrs.push([sh, snap]);
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < verifyList.length; i++) {
+          const item = verifyList[i];
+          const el = item.el;
+          let ocs;
+          try { ocs = window.getComputedStyle(el); } catch { continue; }
+          if (!ocs || (ocs.backgroundImage && ocs.backgroundImage !== 'none')) continue;
+          const obg = ocs.backgroundColor ? parseColor(ocs.backgroundColor) : null;
+          if (!obg || obg[3] < 0.85) continue;
+          const obgLum = relativeLuminance(obg[0], obg[1], obg[2]);
+          const obgSpread = Math.max(obg[0], obg[1], obg[2]) - Math.min(obg[0], obg[1], obg[2]);
+          if (obgLum >= 0.095 || obgSpread >= 26) continue;
+
+          if (this._readControlFgIsLightNeutral(el, item.hasText, item.hasSvgIcon, 0.62, 28)) {
+            confirmed[i] = true;
+          }
+        }
+
+        // Apply final data-dl-inv-ctrl state BEFORE withoutOwnSheets restores sheets & removes noTransSheet!
+        const confirmedSet = new Set();
+        for (let i = 0; i < verifyList.length; i++) {
+          if (confirmed[i]) confirmedSet.add(verifyList[i].el);
+        }
+        for (let i = 0; i < verifyList.length; i++) {
+          const { el, sig } = verifyList[i];
+          if (!confirmed[i]) {
+            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+            continue;
+          }
+          let p = el.parentElement;
+          let ancestorInverted = false;
+          while (p && p.nodeType === 1) {
+            if (confirmedSet.has(p) || p.getAttribute('data-dl-inv-ctrl') === '1') {
+              ancestorInverted = true;
+              break;
+            }
+            p = p.parentElement;
+          }
+          if (!ancestorInverted) {
+            this._markInvertedCtrl(el);
+            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true });
+          } else {
+            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+          }
+        }
+      } finally {
+        this._restoreTempProps(savedInline, savedAttrs);
+      }
+    });
+  },
+};

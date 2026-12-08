@@ -1,0 +1,427 @@
+// Inline SVG sizing, icon/diagram/illustration classification, and reversible SVG
+// presentation attribute rewriting attached to InlineEngine.prototype.
+
+import { ROLE } from './constants.js';
+import { parseColor } from './color-parse.js';
+import { relativeLuminance } from './color-math.js';
+
+const DIAGRAM_HINT_RE = /(?:mermaid|recharts|highcharts|plotly|echarts|vega|apexcharts|chart|graph|diagram|flowchart|excalidraw|graphviz|visx|cytoscape|d3-|nvd3|c3-)/i;
+const NODE_BOX_CLASS_RE = /(?:node|box|card|panel|label|bg|backdrop|container|cluster)/i;
+const MARKER_DOT_CLASS_RE = /(?:dot|point|marker|symbol|node|arrow)/i;
+
+export const inlineSvgMethods = {
+  _getSvgRenderedSize(svgRoot) {
+    if (!svgRoot) return { w: 0, h: 0 };
+    // Check explicit numeric HTML width/height attributes first to avoid forcing a synchronous layout reflow!
+    const wAttr = (svgRoot.getAttribute('width') || '').trim();
+    const hAttr = (svgRoot.getAttribute('height') || '').trim();
+    const aw = wAttr && !wAttr.endsWith('%') ? parseFloat(wAttr) : 0;
+    const ah = hAttr && !hAttr.endsWith('%') ? parseFloat(hAttr) : 0;
+    if (aw > 0 && ah > 0) return { w: aw, h: ah };
+    const rect = svgRoot.getBoundingClientRect ? svgRoot.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return { w: rect.width, h: rect.height };
+    }
+    const vb = svgRoot.viewBox && svgRoot.viewBox.baseVal;
+    if (vb && vb.width > 0 && vb.height > 0) return { w: vb.width, h: vb.height };
+    return { w: 0, h: 0 };
+  },
+
+  _getSvgCoordSize(svgRoot) {
+    if (!svgRoot) return { w: 0, h: 0 };
+    const vb = svgRoot.viewBox && svgRoot.viewBox.baseVal;
+    if (vb && vb.width > 0 && vb.height > 0) return { w: vb.width, h: vb.height };
+    const wAttr = (svgRoot.getAttribute('width') || '').trim();
+    const hAttr = (svgRoot.getAttribute('height') || '').trim();
+    const aw = wAttr && !wAttr.endsWith('%') ? parseFloat(wAttr) : 0;
+    const ah = hAttr && !hAttr.endsWith('%') ? parseFloat(hAttr) : 0;
+    if (aw > 0 && ah > 0) return { w: aw, h: ah };
+    const rect = svgRoot.getBoundingClientRect ? svgRoot.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.height > 0) return { w: rect.width, h: rect.height };
+    return { w: 0, h: 0 };
+  },
+
+  _classifySvg(svgRoot) {
+    if (!svgRoot) return 'icon';
+    const childCount = svgRoot.childElementCount || 0;
+    const cached = this.svgKindCache.get(svgRoot);
+    if (cached && cached.count === childCount && childCount > 0) {
+      return cached.kind;
+    }
+
+    const { w, h } = this._getSvgRenderedSize(svgRoot);
+    const hasMarker = !!svgRoot.querySelector('marker');
+    const hasForeign = !!svgRoot.querySelector('foreignObject');
+    const isTinyIcon = w > 0 && h > 0 && w <= 64 && h <= 64 && !hasMarker && !hasForeign;
+
+    let kind = 'icon';
+    if (!isTinyIcon) {
+      const hintStr =
+        (svgRoot.getAttribute('class') || '') + ' ' +
+        (svgRoot.id || '') + ' ' +
+        (svgRoot.getAttribute('aria-roledescription') || '');
+      const isGraphicDoc = (svgRoot.getAttribute('role') || '').toLowerCase() === 'graphics-document';
+      const textCount = svgRoot.querySelectorAll('text').length;
+
+      if (
+        hasMarker ||
+        hasForeign ||
+        isGraphicDoc ||
+        textCount >= 3 ||
+        (textCount >= 2 && !!svgRoot.querySelector('rect,line,polyline,polygon')) ||
+        (DIAGRAM_HINT_RE.test(hintStr) && (textCount > 0 || w > 80 || h > 80))
+      ) {
+        kind = 'diagram';
+      } else if (w > 240 && h > 180) {
+        const shapes = svgRoot.querySelectorAll('[fill],[stroke]');
+        if (shapes.length > 25) {
+          const chromaColors = new Set();
+          for (let i = 0; i < Math.min(shapes.length, 60); i++) {
+            const f = shapes[i].getAttribute('fill');
+            if (!f || f === 'none' || f === 'currentColor' || f.startsWith('url(')) continue;
+            const p = parseColor(f);
+            if (p) {
+              const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+              if (spread > 28) chromaColors.add((p[0] >> 4) + ',' + (p[1] >> 4) + ',' + (p[2] >> 4));
+              if (chromaColors.size >= 5) {
+                kind = 'illustration';
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (childCount > 0) {
+      this.svgKindCache.set(svgRoot, { kind, count: childCount });
+    }
+    return kind;
+  },
+
+  _isBackdropShape(el, svgRoot) {
+    const tagLower = el.tagName.toLowerCase();
+    const { w: sw, h: sh } = this._getSvgCoordSize(svgRoot);
+
+    if (tagLower === 'rect') {
+      const wAttr = (el.getAttribute('width') || '').trim();
+      const hAttr = (el.getAttribute('height') || '').trim();
+      if (wAttr.endsWith('%') && hAttr.endsWith('%')) {
+        return parseFloat(wAttr) >= 85 && parseFloat(hAttr) >= 85;
+      }
+      const rw = parseFloat(wAttr);
+      const rh = parseFloat(hAttr);
+      if (rw > 0 && rh > 0) {
+        if (sw > 0 && sh > 0) return rw >= sw * 0.72 && rh >= sh * 0.72;
+        return rw >= 200 && rh >= 120;
+      }
+      return false;
+    }
+
+    if (tagLower === 'polygon') {
+      // Graphviz full-canvas backdrop (<polygon fill="white" stroke="none" points="..."/>)
+      const st = (el.getAttribute('stroke') || '').trim().toLowerCase();
+      if (st && st !== 'none' && st !== 'transparent') return false;
+      const pts = (el.getAttribute('points') || '').trim();
+      if (!pts) return false;
+      const nums = pts.match(/-?\d*\.?\d+(?:e[+-]?\d+)?/gi);
+      if (!nums || nums.length < 6) return false;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        const x = parseFloat(nums[i]);
+        const y = parseFloat(nums[i + 1]);
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const pw = maxX - minX;
+      const ph = maxY - minY;
+      if (sw > 0 && sh > 0) return pw >= sw * 0.72 && ph >= sh * 0.72;
+      return pw >= 200 && ph >= 120;
+    }
+
+    return false;
+  },
+
+  _classifySvgColorRole(el, attr, parsed, svgKind, svgRoot, hadLightStrokeHalo) {
+    const tagLower = el.tagName.toLowerCase();
+    const isText = tagLower === 'text' || tagLower === 'tspan';
+    const isTextGroup = tagLower === 'g' &&
+      !el.querySelector('path,circle,rect,polygon,ellipse,line,polyline') && !!el.querySelector('text');
+    const inMarker = tagLower === 'marker' || !!(el.closest && el.closest('marker'));
+    // Shapes inside SVG <symbol> sprite sheets are standalone UI icons regardless of sprite sheet size!
+    const effKind = (el.closest && el.closest('symbol')) ? 'icon' : svgKind;
+
+    const lum = relativeLuminance(parsed[0], parsed[1], parsed[2]);
+    const spread = Math.max(parsed[0], parsed[1], parsed[2]) - Math.min(parsed[0], parsed[1], parsed[2]);
+    const isDarkNeutral = (lum < 0.22 && spread < 45) || (lum < 0.065 && spread < 110);
+    const isLightNeutral = lum > 0.75 && spread < 30;
+    const isVeryLightPastel = lum > 0.78 && spread < 65;
+
+    // 1. SVG text & white text-knockout halos (safe across ALL SVG kinds including illustrations)
+    if (isText || isTextGroup) {
+      if (attr === 'stroke' && lum > 0.65 && spread < 36) return ROLE.BG;
+      if (isText && attr === 'fill' && hadLightStrokeHalo && lum > 0.72 && spread < 32) return ROLE.BG;
+      if (attr === 'fill') {
+        if (effKind === 'diagram' && lum < 0.28) return ROLE.TEXT;
+        if ((lum < 0.25 && spread < 45) || (lum < 0.08 && spread < 110)) return ROLE.TEXT;
+      }
+      return 0;
+    }
+
+    // 2. Preserve complex colorful artistic illustrations untouched
+    if (effKind === 'illustration') return 0;
+
+    // 3. Arrowheads & markers inside <defs><marker>
+    if (inMarker) {
+      return isDarkNeutral ? ROLE.TEXT : 0;
+    }
+
+    // 4. Charts, flowcharts & diagrams (Mermaid / D3 / Recharts / Plotly / Excalidraw / Graphviz)
+    if (effKind === 'diagram') {
+      if (attr === 'fill') {
+        if ((tagLower === 'rect' || tagLower === 'polygon') && isLightNeutral && this._isBackdropShape(el, svgRoot)) {
+          return ROLE.BG;
+        }
+        const isBoxCandidate =
+          tagLower === 'rect' ||
+          tagLower === 'polygon' ||
+          tagLower === 'ellipse' ||
+          (tagLower === 'circle' && parseFloat(el.getAttribute('r') || '0') > 14) ||
+          (tagLower === 'path' && (NODE_BOX_CLASS_RE.test(el.getAttribute('class') || '') || /[zZ]\s*$/.test(el.getAttribute('d') || '')));
+        if (isBoxCandidate) {
+          if (isLightNeutral) return lum > 0.94 ? 'ELEVATED' : ROLE.BG;
+          if (isVeryLightPastel) return ROLE.BG;
+        }
+        // Small dark neutral chart markers (scatter dots, OpenAI markers, small polygons, arrowhead paths)
+        const isSmallDot =
+          (tagLower === 'circle' && parseFloat(el.getAttribute('r') || '0') <= 14) ||
+          (tagLower === 'ellipse' && parseFloat(el.getAttribute('rx') || '0') <= 14 && parseFloat(el.getAttribute('ry') || '0') <= 14) ||
+          tagLower === 'polygon' ||
+          (tagLower === 'rect' && parseFloat(el.getAttribute('width') || '99') <= 20 && parseFloat(el.getAttribute('height') || '99') <= 20) ||
+          (tagLower === 'path' && ((el.getAttribute('d') || '').length <= 140 || MARKER_DOT_CLASS_RE.test(el.getAttribute('class') || '')));
+        if (isSmallDot && isDarkNeutral) return ROLE.TEXT;
+        // Inherited dark fill on <g> or <svg> wrapping chart labels/ticks
+        if ((tagLower === 'g' || tagLower === 'svg') && isDarkNeutral && (el.querySelector('text') || !el.querySelector('rect,circle,ellipse,polygon'))) {
+          return ROLE.TEXT;
+        }
+        return 0;
+      }
+
+      if (attr === 'stroke') {
+        if (tagLower === 'line' || tagLower === 'polyline' || tagLower === 'path' || tagLower === 'g' || tagLower === 'svg') {
+          if (isDarkNeutral) return ROLE.TEXT;
+          if (lum > 0.65 && spread < 30) return ROLE.BORDER;
+          return 0;
+        }
+        if (tagLower === 'rect' || tagLower === 'polygon' || tagLower === 'ellipse' || tagLower === 'circle') {
+          const f = (el.getAttribute('fill') || '').trim().toLowerCase();
+          const isHollowDot = (tagLower === 'circle' || tagLower === 'ellipse') &&
+            (!f || f === 'none') &&
+            parseFloat(el.getAttribute('r') || el.getAttribute('rx') || '99') <= 14;
+          if (isHollowDot && isDarkNeutral) return ROLE.TEXT;
+          if (isDarkNeutral || (lum > 0.65 && spread < 30)) return ROLE.BORDER;
+        }
+        return 0;
+      }
+      return 0;
+    }
+
+    // 5. Simple icons & monochrome/dark brand wordmark SVGs
+    if (tagLower === 'rect' && attr === 'fill' && isLightNeutral && this._isBackdropShape(el, svgRoot)) {
+      const { w, h } = this._getSvgRenderedSize(svgRoot);
+      if (w > 64 || h > 64) return ROLE.BG;
+      return 0;
+    }
+    if (isDarkNeutral) return ROLE.TEXT;
+    return 0;
+  },
+
+  _setSvgAttr(el, attr, out, origVal) {
+    let map = this.origSvgAttrs.get(el);
+    if (!map) {
+      map = new Map();
+      this.origSvgAttrs.set(el, map);
+      this.touchedRefs.add(new WeakRef(el));
+    }
+    const existing = map.get(attr);
+    if (!existing) {
+      map.set(attr, { orig: origVal, written: out });
+    } else if (existing.written === origVal) {
+      // Re-theming our own written value: preserve true original attribute!
+      existing.written = out;
+    } else {
+      existing.orig = origVal;
+      existing.written = out;
+    }
+    el.setAttribute(attr, out);
+  },
+
+  _hasAncestorSvgFill(el, svgRoot) {
+    let cur = el.parentElement;
+    while (cur && cur.namespaceURI === 'http://www.w3.org/2000/svg') {
+      if (cur.hasAttribute('fill') || (cur.style && cur.style.fill)) return true;
+      if (cur === svgRoot) break;
+      cur = cur.parentElement;
+    }
+    return false;
+  },
+
+  _svgHasExplicitPaint(svgEl) {
+    const painted = svgEl.querySelectorAll('[fill],[stroke]');
+    for (let i = 0; i < painted.length; i++) {
+      const n = painted[i];
+      if (n.closest && n.closest('clipPath,mask')) continue;
+      for (const a of ['fill', 'stroke']) {
+        const v = (n.getAttribute(a) || '').trim().toLowerCase();
+        if (v && v !== 'none' && v !== 'transparent' && v !== 'currentcolor') return true;
+      }
+    }
+    return false;
+  },
+
+  _processSvgElement(el) {
+    // Never alter geometry inside SVG <mask> or <clipPath>, and never re-lift SVGs already
+    // sitting inside light zones (`data-dl-on-light="1"` or `data-dl-inv-ctrl="1"`).
+    if (el.closest && el.closest('mask,clipPath,[data-dl-on-light="1"],[data-dl-inv-ctrl="1"]')) return;
+
+    const tagLower = el.tagName.toLowerCase();
+
+    // SVG `color` presentation attribute (`<svg color="#000"><path fill="currentColor"/></svg>`)
+    if (el.hasAttribute('color')) {
+      const curCol = el.getAttribute('color');
+      const map = this.origSvgAttrs.get(el);
+      if (curCol && (!map || map.get('color')?.written !== curCol)) {
+        const outCol = this.transformer.transformCss(curCol.trim(), ROLE.TEXT);
+        if (outCol && outCol !== curCol) this._setSvgAttr(el, 'color', outCol, curCol);
+      }
+    }
+
+    // Rescue small attribute-less monochrome black `<svg>` icons (including `<use>` sprites and Material/Figma
+    // exports with `fill="none"` bounding boxes or `<clipPath>` rects — default SVG fill is black!).
+    // SVG `fill` presentation attribute has lower specificity than ANY author CSS rule.
+    if (tagLower === 'svg' && this.smartIcons && !el.hasAttribute('fill') && !el.hasAttribute('stroke')) {
+      const prev = this.origSvgAttrs.get(el);
+      if (!prev || !prev.has('fill')) {
+        if (
+          el.childElementCount > 0 &&
+          el.childElementCount <= 24 &&
+          !el.querySelector('style,linearGradient,radialGradient,image,marker,foreignObject') &&
+          !this._svgHasExplicitPaint(el) &&
+          el.querySelector('path,circle,rect,polygon,polyline,ellipse,line,text,use')
+        ) {
+          this._setSvgAttr(el, 'fill', 'currentColor', null);
+        }
+      }
+      return;
+    }
+
+    // SVG filter halo (<feFlood flood-color="#ffffff"> / <feDropShadow flood-color="#ffffff">)
+    if ((tagLower === 'feflood' || tagLower === 'fedropshadow') && el.hasAttribute('flood-color')) {
+      const cur = el.getAttribute('flood-color');
+      const map = this.origSvgAttrs.get(el);
+      if (cur && (!map || map.get('flood-color')?.written !== cur)) {
+        const parsed = parseColor(cur.trim().toLowerCase());
+        if (parsed) {
+          const lum = relativeLuminance(parsed[0], parsed[1], parsed[2]);
+          const spread = Math.max(parsed[0], parsed[1], parsed[2]) - Math.min(parsed[0], parsed[1], parsed[2]);
+          if (lum > 0.72 && spread < 28) {
+            const out = this.transformer.transformCss(cur.trim(), ROLE.BG);
+            if (out && out !== cur) this._setSvgAttr(el, 'flood-color', out, cur);
+          }
+        }
+      }
+      return;
+    }
+
+    // Rescue default-black arrowhead shapes inside `<defs><marker>` that lack explicit `fill`/`stroke`!
+    if (tagLower === 'marker') {
+      const markerHasPaint = el.hasAttribute('fill') || el.hasAttribute('stroke') ||
+        !!(el.style && (el.style.fill || el.style.stroke));
+      if (!markerHasPaint) {
+        const shapes = el.querySelectorAll('path,polygon,circle,rect,polyline,line');
+        for (let i = 0; i < shapes.length; i++) {
+          const sh = shapes[i];
+          const prev = this.origSvgAttrs.get(sh);
+          if (prev && prev.has('fill')) continue;
+          if (!sh.hasAttribute('fill') && !sh.hasAttribute('stroke') &&
+              !(sh.style && (sh.style.fill || sh.style.stroke))) {
+            this._setSvgAttr(sh, 'fill', this.transformer.textCss, null);
+          }
+        }
+      }
+    }
+
+    const isText = tagLower === 'text' || tagLower === 'tspan';
+    const isTextGroup = tagLower === 'g' &&
+      !el.querySelector('path,circle,rect,polygon,ellipse,line,polyline') && !!el.querySelector('text');
+
+    const svgRoot = el.ownerSVGElement || (tagLower === 'svg' ? el : null);
+    const svgKind = this._classifySvg(svgRoot);
+
+    // Detect light neutral text-knockout halo (`stroke="#ffffff"` with `paint-order="stroke"` or cloned halo <text>/<tspan>)
+    let hadLightStrokeHalo = false;
+    if (isText || isTextGroup) {
+      const origStroke = this.origSvgAttrs.get(el)?.get('stroke')?.orig ??
+        this.origStyles.get(el)?.get('stroke')?.value ??
+        el.getAttribute('stroke') ??
+        (el.style && el.style.stroke);
+      if (origStroke) {
+        const sp = parseColor(origStroke.trim().toLowerCase());
+        if (sp && sp[3] > 0.05) {
+          const sLum = relativeLuminance(sp[0], sp[1], sp[2]);
+          const sSpread = Math.max(sp[0], sp[1], sp[2]) - Math.min(sp[0], sp[1], sp[2]);
+          if (sLum > 0.65 && sSpread < 36) hadLightStrokeHalo = true;
+        }
+      }
+    }
+
+    // Process `stroke` before `fill` so text knockout halos resolve cleanly
+    for (const attr of ['stroke', 'fill']) {
+      if (!el.hasAttribute(attr)) continue;
+      const cur = el.getAttribute(attr);
+      if (!cur) continue;
+      const lc = cur.trim().toLowerCase();
+      if (lc === 'none' || lc === 'transparent' || lc === 'currentcolor' || lc.startsWith('url(')) continue;
+
+      const map = this.origSvgAttrs.get(el);
+      if (map && map.get(attr)?.written === cur) continue;
+
+      const parsed = parseColor(lc);
+      if (!parsed) continue;
+
+      const targetRole = this._classifySvgColorRole(el, attr, parsed, svgKind, svgRoot, hadLightStrokeHalo);
+      if (!targetRole) continue;
+      const out = targetRole === 'ELEVATED'
+        ? this.transformer.elevatedCss
+        : this.transformer.transformCss(lc, targetRole);
+      if (!out || out === cur) continue;
+
+      this._setSvgAttr(el, attr, out, cur);
+    }
+
+    // Rescue `<text>` that relies on default SVG black fill (either with white halo OR inside any chart/diagram SVG)!
+    // Lower specificity than author CSS rules, and 100% reversible (`orig: null`).
+    if (
+      (isText && hadLightStrokeHalo || (tagLower === 'text' && svgKind === 'diagram')) &&
+      !el.hasAttribute('fill') &&
+      !(el.style && el.style.fill)
+    ) {
+      const prev = this.origSvgAttrs.get(el);
+      if (!prev || !prev.has('fill')) {
+        const nextEl = el.nextElementSibling;
+        const isDuplicateHalo = !!(
+          hadLightStrokeHalo &&
+          nextEl &&
+          nextEl.tagName.toLowerCase() === tagLower &&
+          nextEl.textContent === el.textContent &&
+          !(el.getAttribute('paint-order') || '').includes('stroke')
+        );
+        if (!isDuplicateHalo && (hadLightStrokeHalo || !this._hasAncestorSvgFill(el, svgRoot))) {
+          this._setSvgAttr(el, 'fill', this.transformer.textCss, null);
+        }
+      }
+    }
+  },
+};

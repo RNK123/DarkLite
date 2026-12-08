@@ -124,4 +124,76 @@ describe('Performance fast-path parity (zero compromise)', () => {
     ie.scanUiIcons(null);
     ie.restoreAll();
   });
+
+  it('walks past nested position:absolute media-only wrappers and re-checks 1x1 / unloaded lazy hero backdrops', () => {
+    const prevWin = globalThis.window;
+    try {
+      const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+      const ie = new InlineEngine(tr, new VarGraph(), { smartIcons: true });
+
+      const tileWrapper = {
+        nodeType: 1, tagName: 'DIV', textContent: 'iPhone', childElementCount: 2,
+        parentElement: { nodeType: 1, tagName: 'BODY' },
+        querySelector: () => null,
+        _cs: { position: 'relative' },
+      };
+      const imageWrapper = {
+        nodeType: 1, tagName: 'DIV', textContent: '', childElementCount: 1,
+        parentElement: tileWrapper, offsetParent: tileWrapper,
+        querySelector: () => null,
+        _cs: { position: 'absolute' },
+      };
+      const picture = {
+        nodeType: 1, tagName: 'PICTURE', textContent: '', childElementCount: 1,
+        parentElement: imageWrapper,
+        _cs: { position: 'static' },
+      };
+      const img = {
+        nodeType: 1, tagName: 'IMG', isConnected: true,
+        parentElement: picture, offsetParent: imageWrapper,
+        complete: false, naturalWidth: 0, naturalHeight: 0,
+        _cs: { position: 'absolute' },
+        _listeners: {},
+        getAttribute: () => null,
+        getBoundingClientRect: () => ({ width: 0, height: 692, left: 0, top: 0, right: 0, bottom: 692 }),
+        addEventListener(ev, fn) { this._listeners[ev] = fn; },
+        removeEventListener(ev) { delete this._listeners[ev]; },
+      };
+
+      globalThis.window = {
+        innerWidth: 1440, innerHeight: 900,
+        getComputedStyle: (el) => el._cs || {},
+      };
+
+      // Hydrate backdrop mixin
+      const scheduled = [];
+      ie.scheduleUiIconScan = (target) => scheduled.push(target);
+      const container = ie._findBackdropContainer(img, { width: 1440, height: 692 });
+      assert.equal(container, tileWrapper,
+        '_findBackdropContainer must walk past media-only position:absolute wrapper to tileWrapper');
+
+      // Scan while img is unloaded with width:0 -> must attach load listener without adding to checkedBackdrops
+      ie.scanBrightBackdrops(img);
+      assert.equal(ie.checkedBackdrops.has(img), false, 'Unloaded img must not be permanently marked checked');
+      assert.equal(typeof img._listeners.load, 'function', 'Unloaded width:auto img must attach load listener');
+
+      // 1x1 placeholder load event must keep listener armed and not schedule scan yet
+      img.complete = true;
+      img.naturalWidth = 1;
+      img.naturalHeight = 1;
+      img._listeners.load();
+      assert.equal(scheduled.length, 0, '1x1 lazy placeholder load must wait for real photo');
+      assert.equal(typeof img._listeners.load, 'function', 'Load listener must stay armed after 1x1 placeholder');
+
+      // Real photo load event must schedule backdrop rescan and clean up listener
+      img.naturalWidth = 1262;
+      img.naturalHeight = 580;
+      img._listeners.load();
+      assert.equal(scheduled.length, 1, 'Real photo load must trigger backdrop rescan');
+      assert.equal(img._listeners.load, undefined, 'Load listener must clean up after real photo loads');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  });
 });

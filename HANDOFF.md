@@ -10,7 +10,9 @@
 - **Visual Audit Accuracy (`src/core/visual-audit.js`)**:
   - Fixed `overMedia` detection when a shared opaque ancestor (`<a>`) contains the `<img>` (its background sits *behind* the media, not above it).
   - Skipped WCAG 1.4.3 inactive/dimmed subtrees (`aria-hidden="true"`, `inert`, `opacity < 0.55`) and fixed ancestor-opacity compositing for solid-backed controls.
-- **Regression Tests**: Added `tests/unit/keyframes-and-raster-logo.test.mjs` (+7 tests).
+- **Nested `position:absolute` & Lazy `1x1` Hero Backdrop Fix (`src/core/inline-backdrops.js`)**:
+  - Fixed `_findBackdropContainer` returning media-only `position:absolute` wrappers (e.g. Apple `.tile-wrapper > .tile-image-wrapper[abs] > picture > img[abs]`) before reaching the card holding overlaid text, and fixed unloaded `width:auto` + `1x1` lazy-placeholder `<img>`s being skipped/cached permanently before the real photo loads. Verified live across all 9 tiles on `apple.com/fr/` (iPhone, iPad, AirPods Pro 3, MacBook Neo, iPad Air, iPad mini, Trade In get crisp `#121313` dark ink + `brightness(0.84)`, while dark tiles like Apple Watch stay untouched).
+- **Regression Tests**: Added `tests/unit/keyframes-and-raster-logo.test.mjs` (+7 tests) and nested-absolute / lazy `1x1` backdrop test in `tests/unit/perf-fastpaths.test.mjs`.
 
 ## Current state
 - **Build & Lint**: `dist/chromium/` & `dist/firefox/` rebuilt cleanly (`content.js 306.7 KB`, `background.js 35.4 KB`, `audit-overlay.js 63.4 KB`); `node scripts/lint.mjs` 0 errors, 0 warnings across 58 JS/MJS + 6 JSON files.

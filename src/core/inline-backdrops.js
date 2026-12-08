@@ -176,22 +176,49 @@ export const inlineBackdropMethods = {
     if (parent && parent.tagName === 'PICTURE') parent = parent.parentElement;
     if (!parent || parent.nodeType !== 1) return null;
 
-    // For position: absolute/fixed backdrops, offsetParent jumps straight to the card containing block!
+    const hasOverlaidCandidates = (node) => {
+      if (node.textContent && node.textContent.trim().length > 0) return true;
+      if (typeof node.querySelector === 'function') {
+        const svg = node.querySelector('svg');
+        if (svg && svg !== backdropEl) return true;
+      }
+      return false;
+    };
+
+    // For position: absolute/fixed backdrops, follow offsetParent / parent chain past media-only
+    // positioned wrappers (e.g. Apple `.tile-wrapper > .tile-image-wrapper[abs] > picture > img[abs]`)!
     let cs;
     try { cs = window.getComputedStyle(backdropEl); } catch {}
     if (cs && (cs.position === 'absolute' || cs.position === 'fixed')) {
-      const op = backdropEl.offsetParent;
-      if (op && op.nodeType === 1 && op.tagName !== 'HTML' && op.tagName !== 'BODY') {
-        return op;
+      let op = backdropEl.offsetParent;
+      let cur = null;
+      let hops = 0;
+      while (op && op.nodeType === 1 && op.tagName !== 'HTML' && op.tagName !== 'BODY' && hops < 4) {
+        cur = op;
+        hops++;
+        if (hasOverlaidCandidates(op)) return op;
+        let opCs;
+        try { opCs = window.getComputedStyle(op); } catch { break; }
+        if (opCs && (opCs.position === 'absolute' || opCs.position === 'fixed') && op.offsetParent && op.offsetParent !== op) {
+          op = op.offsetParent;
+        } else {
+          op = op.parentElement;
+        }
+      }
+      if (cur && cur.tagName !== 'HTML' && cur.tagName !== 'BODY') {
+        if (!hasOverlaidCandidates(cur) && cur.parentElement && cur.parentElement.tagName !== 'BODY' && cur.parentElement.tagName !== 'HTML') {
+          return cur.parentElement;
+        }
+        return cur;
       }
     }
 
-    // Walk up past single-child decorative wrappers (`<div class="bg-wrap"><img/></div>`)
+    // Walk up past single-child or media-only decorative wrappers (`<div class="bg-wrap"><img/></div>`)
     let cur = parent;
-    for (let depth = 0; depth < 2 && cur.parentElement; depth++) {
+    for (let depth = 0; depth < 3 && cur.parentElement; depth++) {
       const pTag = cur.parentElement.tagName;
       if (pTag === 'BODY' || pTag === 'HTML') break;
-      if (cur.childElementCount === 1) {
+      if (cur.childElementCount === 1 || !hasOverlaidCandidates(cur)) {
         cur = cur.parentElement;
         continue;
       }
@@ -451,11 +478,19 @@ export const inlineBackdropMethods = {
   _attachBackdropImgLoadListener(img, container) {
     if (!img || this.backdropLoadImgs.has(img)) return;
     this.backdropLoadImgs.add(img);
-    img.addEventListener('load', () => {
-      if (img.isConnected && this.transformer) {
-        this.scheduleUiIconScan(container || img.parentElement || document.body);
+    const onLoad = () => {
+      if (!img.isConnected || !this.transformer) {
+        img.removeEventListener('load', onLoad);
+        this.backdropLoadImgs.delete(img);
+        return;
       }
-    }, { once: true });
+      // Keep listening if the browser just loaded a 1x1 lazy-load placeholder (e.g. Apple.com promo tiles)
+      if (img.naturalWidth <= 4 || img.naturalHeight <= 4) return;
+      img.removeEventListener('load', onLoad);
+      this.backdropLoadImgs.delete(img);
+      this.scheduleUiIconScan(container || img);
+    };
+    img.addEventListener('load', onLoad);
   },
 
   _evaluateOrigTextAndDim(candidates) {
@@ -635,6 +670,12 @@ export const inlineBackdropMethods = {
       const el = mediaNodes[i];
       if (!el || !el.isConnected) continue;
       if (this.checkedBackdrops.has(el) || el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
+      // Attach load listener BEFORE bRect size check: `width: auto; height: 100%` hero images (e.g. Apple.com)
+      // report `bRect.width === 0` until the image finishes downloading!
+      if (el.tagName === 'IMG' && !el.complete) {
+        this._attachBackdropImgLoadListener(el, null);
+        continue;
+      }
       if (!el.getBoundingClientRect) continue;
 
       const bRect = el.getBoundingClientRect();
@@ -655,7 +696,7 @@ export const inlineBackdropMethods = {
 
       const tag = el.tagName;
       if (tag === 'IMG' || tag === 'CANVAS') {
-        if (tag === 'IMG' && (!el.complete || el.naturalWidth === 0)) {
+        if (tag === 'IMG' && (!el.complete || el.naturalWidth <= 4 || el.naturalHeight <= 4)) {
           this._attachBackdropImgLoadListener(el, container);
           continue;
         }

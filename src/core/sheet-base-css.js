@@ -31,7 +31,7 @@ export function buildOverlayCss(transformer, smartIcons = true) {
 /**
  * Build zero-specificity `:where(...)` base stylesheet so unstyled HTML elements get crisp dark defaults.
  */
-export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = '', includeOverlay = true) {
+export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = '', includeOverlay = true, isSubframe = false) {
   const bg = transformer.bgCss;
   const text = transformer.textCss;
   const surface = transformer.surfaceCss;
@@ -45,9 +45,10 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   const selBg = transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78';
   const dim = Math.max(50, Math.min(100, Number(theme.imageDim ?? 100)));
 
+  const rootBgDecl = isSubframe ? '' : `background-color:${bg};`;
   let css =
-    `:root{color-scheme:dark!important;background-color:${bg};color:${text};}` +
-    `:where(html,body){color-scheme:dark;background-color:${bg};color:${text};}` +
+    `:root{color-scheme:dark!important;${rootBgDecl}color:${text};}` +
+    `:where(html,body){color-scheme:dark;${rootBgDecl}color:${text};}` +
     `:where(a:any-link){color:${link};}` +
     `:where(a:visited){color:${visited};}` +
     `:where(input,textarea,select,button){color-scheme:dark;background-color:${surface};color:${text};border-color:${border};caret-color:${text};}` +
@@ -61,7 +62,8 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
     `:where(code,pre,kbd,samp){background-color:${surface};color:${text};}` +
     `:where(pre>code){background-color:transparent;}` +
     `:where(mark){background-color:${markBg};color:${text};}` +
-    `:where(dialog,[popover],[role="menu"],[role="listbox"],[role="dialog"]){background-color:${elevated};color:${text};border-color:${border};}` +
+    `:where(dialog,[popover]){background-color:${elevated};color:${text};border-color:${border};}` +
+    `:where([role="menu"],[role="listbox"],[role="dialog"]){color:${text};border-color:${border};}` +
     `:where(dialog::backdrop,[popover]::backdrop){background-color:rgba(0,0,0,0.62);}` +
     `:where(::selection){background-color:${selBg};color:#f0f4f8;}` +
     `:where(svg:not([fill]),mjx-container svg,.MathJax_SVG svg){color:inherit;}` +

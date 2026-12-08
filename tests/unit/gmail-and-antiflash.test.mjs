@@ -8,6 +8,7 @@ import { ThemeTransformer } from '../../src/core/color-math.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
 import { curtainMethods } from '../../src/core/engine-curtain.js';
+import { buildBaseCss } from '../../src/core/sheet-base-css.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -130,5 +131,24 @@ describe('Anti-flash curtain timeout & separate early-curtain registration', () 
     assert.ok(bgSrc.includes("SCRIPT_ID_EARLY = 'dl-early-curtain'"), 'background.js must define SCRIPT_ID_EARLY');
     assert.ok(bgSrc.includes("js: ['early-curtain.js']"), 'early-curtain.js must be registered in its own entry');
     assert.ok(bgSrc.includes("js: ['content.js']"), 'content.js must be registered separately from early-curtain.js');
+  });
+});
+
+describe('Transparent subframe & ARIA dialog wrapper preservation', () => {
+  it('omits opaque :root/html/body background in subframes and never paints opaque bg on ARIA [role="dialog"] wrappers', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const topCss = buildBaseCss(tr, { imageDim: 100, smartIcons: true }, '', '', false, false);
+    const subCss = buildBaseCss(tr, { imageDim: 100, smartIcons: true }, '', '', false, true);
+
+    assert.ok(topCss.includes(`:root{color-scheme:dark!important;background-color:${tr.bgCss};`),
+      'Top-level document must still set dark :root background');
+    assert.ok(!subCss.includes(`:root{color-scheme:dark!important;background-color:`),
+      'Subframe :root must NOT paint an opaque background over transparent popover iframes');
+    assert.ok(!subCss.includes(`:where(html,body){color-scheme:dark;background-color:`),
+      'Subframe html,body must NOT paint an opaque background over transparent popover iframes');
+    assert.ok(subCss.includes(':where(dialog,[popover]){background-color:'),
+      'Native <dialog>/[popover] should still receive elevated dark background');
+    assert.ok(!subCss.includes('[role="dialog"]){background-color:'),
+      'ARIA [role="dialog"]/[role="menu"] wrappers must NOT receive an opaque background-color');
   });
 });

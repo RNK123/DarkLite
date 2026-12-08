@@ -282,7 +282,9 @@ export class DarkLiteEngine {
 
       const siteFix = getSiteFixCss(this.host);
       const customCss = getCustomCssForHost(this.config, this.host);
-      const baseCss = buildBaseCss(this.transformer, theme, siteFix, customCss, false);
+      let isSubframe = false;
+      try { isSubframe = !!(this.win && this.win.self !== this.win.top); } catch { isSubframe = true; }
+      const baseCss = buildBaseCss(this.transformer, theme, siteFix, customCss, false, isSubframe);
       if (!this.baseSheet) this.baseSheet = this._makeSheet(baseCss, 'base');
       else updateStyleSheet(this.baseSheet, baseCss);
       if (this.overlaySheet) {

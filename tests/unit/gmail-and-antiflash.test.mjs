@@ -161,20 +161,32 @@ describe('Transparent subframe & ARIA dialog wrapper preservation', () => {
 });
 
 describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
-  it('inverts Google Material _black_20dp.png icons while preserving colored icons like star_googyellow500_20dp.png', () => {
+  it('inverts Google Material _black_20dp, _nv700_20dp, _n900_20dp, and _gm_grey_20dp icons while preserving colored/white icons', () => {
     const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
     const css = `
       .T-KT::before { background-image: url(https://www.gstatic.com/images/icons/material/system_gm/1x/star_border_black_20dp.png); }
       .ajz { background-image: url(https://www.gstatic.com/images/icons/material/system_gm/1x/arrow_drop_down_black_20dp.png); }
+      .aHS-bnu .qj { background-image: image-set(url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/1x/send_baseline_nv700_20dp.png) 1x, url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/2x/send_baseline_nv700_20dp.png) 2x); }
+      .aHS-bnv .qj { background-image: url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/1x/report_baseline_nv700_20dp.png); }
+      .aHS-bnx .qj { background-image: url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/1x/delete_baseline_nv700_20dp.png); }
       .T-KT-Jp::before { background-image: url(https://www.gstatic.com/images/icons/material/system_gm/1x/star_googyellow500_20dp.png); }
+      .white-ic { background-image: url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/1x/send_baseline_white_20dp.png); }
     `;
     const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
-    assert.ok(res.css.includes('.T-KT::before{filter:invert(0.88) hue-rotate(180deg);'),
+    assert.ok(res.css.includes('.T-KT::before{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
       'Unstarred black Material star icon must be inverted');
-    assert.ok(res.css.includes('.ajz{filter:invert(0.88) hue-rotate(180deg);'),
+    assert.ok(res.css.includes('.ajz{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
       'Black Material dropdown triangle icon must be inverted');
+    assert.ok(res.css.includes('.aHS-bnu .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+      'Gmail GM3 send_baseline_nv700_20dp.png (image-set) must be inverted');
+    assert.ok(res.css.includes('.aHS-bnv .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+      'Gmail GM3 report_baseline_nv700_20dp.png must be inverted');
+    assert.ok(res.css.includes('.aHS-bnx .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+      'Gmail GM3 delete_baseline_nv700_20dp.png must be inverted');
     assert.ok(!res.css.includes('.T-KT-Jp'),
       'Colored yellow star icon must NOT be inverted');
+    assert.ok(!res.css.includes('.white-ic'),
+      'Already-white icon must NOT be inverted');
   });
 
   it('transforms same-color inline border with ROLE.BG so HTML email CTA buttons stay seamless single-color', () => {

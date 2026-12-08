@@ -183,7 +183,7 @@ export function hostMatchesPattern(host, pattern) {
 
 export function computeThemeHash(theme) {
   return [
-    'c9',
+    'c10',
     theme.mode || 'dynamic',
     theme.bgColor || '#181a1b',
     theme.textColor || '#e8e6e3',

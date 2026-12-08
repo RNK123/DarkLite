@@ -158,6 +158,7 @@ export class ThemeTransformer {
     this.valCache = new Map();
     this.declCache = new Map();
     this.svgUriCache = new Map();
+    this._rawBodyCache = new Map();
 
     // Zero-math fast path for the default preset (95%+ of page loads — bit-for-bit identical!)
     if (
@@ -319,9 +320,17 @@ export class ThemeTransformer {
     let outAlpha = a;
 
     if (baseRole === ROLE.BG || baseRole === ROLE.BG_IMG) {
-      if (baseRole === ROLE.BG && L < 0.26 && C < 0.03 && a <= 0.16) {
-        const lift = this.hoverLiftRgb;
-        return [lift[0], lift[1], lift[2], clamp(a * 1.15, 0.02, 0.20)];
+      if (baseRole === ROLE.BG && C < 0.03) {
+        if (L < 0.26 && a <= 0.16) {
+          const lift = this.hoverLiftRgb;
+          return [lift[0], lift[1], lift[2], clamp(a * 1.15, 0.02, 0.20)];
+        }
+        // Preserve low-alpha white/light hover & active tints meant for dark surfaces
+        // (e.g. dark navbars, dark toolbars, Gmail native dark `.amD::before` `rgba(255,255,255,0.1)`).
+        if (L > 0.85 && a <= 0.22) {
+          const lift = this.hoverLiftRgb;
+          return [lift[0], lift[1], lift[2], clamp(a, 0.02, 0.20)];
+        }
       }
       const chromaWeight = clamp((C - 0.055) / 0.11, 0, 1);
       let neutralL = 0;
@@ -495,9 +504,15 @@ export class ThemeTransformer {
         return [rgb[0], rgb[1], rgb[2], outAlpha];
       }
     } else if (baseRole === ROLE.BORDER) {
-      if (L < 0.28 && C < 0.03 && a < 0.52) {
-        const lift = this.hairlineLiftRgb;
-        return [lift[0], lift[1], lift[2], a <= 0.015 ? a : clamp(a * 1.25, a, 0.42)];
+      if (C < 0.03) {
+        if (L < 0.28 && a < 0.52) {
+          const lift = this.hairlineLiftRgb;
+          return [lift[0], lift[1], lift[2], a <= 0.015 ? a : clamp(a * 1.25, a, 0.42)];
+        }
+        if (L > 0.85 && a <= 0.24) {
+          const lift = this.hairlineLiftRgb;
+          return [lift[0], lift[1], lift[2], a <= 0.015 ? a : clamp(a, 0.02, 0.24)];
+        }
       }
       if (C > 0.055) {
         outL = clamp(L > 0.72 ? 0.56 - (L - 0.72) * 0.35 : Math.max(0.46, L * 1.05), 0.42, 0.66);

@@ -271,6 +271,8 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
       `Gmail Material .T-ays override must emit border-color:transparent so 10px spacer borders stay invisible, got: ${res.css}`);
     assert.ok(res.css.includes('.T-ays-iP{background-color:#2a2f32;}'),
       `Gmail .T-ays-iP inner tooltip pill must compile cleanly, got: ${res.css}`);
+    assert.ok(res.css.includes('background-color:rgba(240,244,248,0.149);'),
+      `Gmail dark-surface hover tint rgba(255,255,255,0.149) must stay a visible light lift, got: ${res.css}`);
     assert.ok(res.css.includes('box-shadow:inset 0 0 0 1px rgba(24,26,27,0.7);'),
       `Gmail .Di>.amH.J-JN-I-Kq:before inset ring must be darkened, got: ${res.css}`);
     assert.ok(res.css.includes('.after-ext{background-color:#181a1b;color:#e8e6e3;}'),

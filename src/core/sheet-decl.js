@@ -49,7 +49,7 @@ export const ICON_VAR_NON_INK_RE = /var\(\s*--[a-z0-9_-]*(?:border|grid|divider|
 const ELEV_SHADOW_RE = /(?:^|[,\s])-?\d*\.?\d+(?:px|rem|em)?\s+(-?\d*\.?\d+)(px|rem|em)?\s+(\d*\.?\d+)(px|rem|em)\b/gi;
 const PREFERS_DARK_RE = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i;
 const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/;
-const BLACK_MATERIAL_ICON_URL_RE = /url\(\s*["']?[^"')]*?(?:_(?:black|gm_grey|grey[6-9]00|n[v]?[6-9]00)_\d+dp|\/(?:ic_)?[a-z0-9_-]+_(?:black|gm_grey|n[v]?[6-9]00)(?:_\d+dp)?)\.(?:png|svg)(?:[?#][^"')]*)?["']?\s*\)/i;
+const BLACK_MATERIAL_ICON_URL_RE = /url\(\s*["']?[^"')]*?(?:_(?:black|gm_grey|grey[6-9]00|n[v]?[6-9]00)_\d+dp|\/(?:ic_)?[a-z0-9_-]+_(?:black|gm_grey|n[v]?[6-9]00)(?:_\d+dp)?)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?\s*\)/i;
 
 // Geometry bitmask matching css-text-parser.js
 export const G_ZERO = 1;

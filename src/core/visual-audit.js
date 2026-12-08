@@ -793,7 +793,10 @@ export function runVisualAudit(doc = document, options = {}) {
       } else if (hasVisibleBorder && bCol[3] >= 0.8 && rect.width * rect.height >= 1600 && el.getAttribute('data-dl-inv-ctrl') !== '1') {
         const bLum = relativeLuminance(bCol[0], bCol[1], bCol[2]);
         const bHsl = rgb255ToHsl(bCol[0], bCol[1], bCol[2]);
-        if (bLum >= 0.78 && bHsl[1] <= 20 && pageBgLum < 0.15) {
+        const fgCol = cs.color ? parseColor(cs.color) : null;
+        const isCurrentColorOutline = !!(fgCol && (tag === 'BUTTON' || tag === 'A' || cs.cursor === 'pointer') &&
+          Math.abs(fgCol[0] - bCol[0]) <= 2 && Math.abs(fgCol[1] - bCol[1]) <= 2 && Math.abs(fgCol[2] - bCol[2]) <= 2);
+        if (!isCurrentColorOutline && bLum >= 0.78 && bHsl[1] <= 20 && pageBgLum < 0.15) {
           const ctx = getVisualContext(el);
           if (ctx.visible && !ctx.overMedia && ctx.renderedBgLum < 0.20) {
             pushIssue({

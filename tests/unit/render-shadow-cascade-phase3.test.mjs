@@ -76,12 +76,26 @@ describe('Phase 3 — Shadow DOM, adoptedStyleSheets, insertRule & modern CSS ca
       `Explicit @scope must still compile cleanly: ${res.css}`);
   });
 
-  it('does not double-transform light-dark() nested inside color-mix()', () => {
+  it('does not double-transform light-dark() nested inside color-mix(), and rewrites var()-bearing light-dark() dark branches (MDN regression)', () => {
     const rw = rewriteCssValue('color-mix(in srgb, light-dark(#ffffff, #1b1d1e) 80%, transparent)', ROLE.BG, tr);
     assert.equal(rw.changed, true);
     assert.ok(rw.value.includes('#1b1d1e'), `Expected dark branch #1b1d1e preserved untouched inside color-mix, got: ${rw.value}`);
     const rwText = rewriteCssValue('color-mix(in srgb, light-dark(#111111, #e8e6e3) 90%, transparent)', ROLE.TEXT, tr);
     assert.ok(rwText.value.includes('#e8e6e3'), `Expected light dark-mode text #e8e6e3 preserved inside color-mix, got: ${rwText.value}`);
+
+    // MDN `light-dark(var(--side-color-light), var(--side-color-dark))` must rewrite dark-branch var() to its shadow var!
+    const uses = [];
+    const rwVar = rewriteCssValue('light-dark(var(--side-color-light), var(--side-color-dark))', ROLE.TEXT, tr, (n, r) => uses.push([n, r]));
+    assert.equal(rwVar.value, 'var(--_dl-t-side-color-dark, var(--side-color-dark))');
+    assert.deepEqual(uses, [['--side-color-dark', ROLE.TEXT]]);
+
+    // Identical light/dark literal branches (e.g. light-dark(#000, #000)) must still transform
+    const rwSame = rewriteCssValue('light-dark(#000000, #000000)', ROLE.TEXT, tr);
+    assert.equal(rwSame.value, '#e8e6e3');
+
+    // Tailwind/Stripe ring-slot multi-layer shadow must NOT inject a duplicate 1px outer rim
+    const rwTw = rewriteCssValue('0 0 #0000, 0 0 #0000, 0 4px 12px rgba(0, 0, 0, 0.08)', ROLE.SHADOW, tr);
+    assert.ok(!rwTw.value.includes('0 0 0 1px'), `Utility ring-slot shadow must skip synthetic rim: ${rwTw.value}`);
   });
 
   it('unifies a single VarGraph across multi-sheet ShadowRoots so Sheet 1 tokens resolve in Sheet 2 (MDN regression)', () => {

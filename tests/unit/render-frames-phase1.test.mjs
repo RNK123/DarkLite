@@ -44,6 +44,16 @@ describe('Phase 1 — Eliminate phantom borders, extra frames & clobbered resets
     assert.ok(!res.css.match(/img\.hero\{[^}]*0 0 0 1px/), `Image should skip synthetic rim: ${res.css}`);
     assert.ok(!res.css.match(/\.bordered-card\{[^}]*0 0 0 1px/), `Bordered card should skip duplicate rim: ${res.css}`);
     assert.match(res.css, /\.pure-card\{background-color:#22262a;box-shadow:0 0 0 1px rgba\(255,255,255,0\.07\),/);
+
+    // Reusable --shadow-* custom property tokens must NOT bake a 1px synthetic rim into the token
+    const vg = new VarGraph();
+    const tokCss = `
+      :root { --card-shadow: 0 15px 35px rgba(50, 50, 93, 0.1); }
+      .bordered-card { border: 1px solid #cbd5e1; box-shadow: var(--card-shadow); }
+    `;
+    compileCssText(tokCss, 1, tr, vg, { smartIcons: true });
+    const varCss = vg.emitCss(tr);
+    assert.ok(!varCss.includes('0 0 0 1px'), `Reusable --card-shadow token must not bake 1px rim: ${varCss}`);
   });
 
   it('narrows var()/calc() border, outline, text-decoration, and color-fn background shorthands to *-color longhands', () => {

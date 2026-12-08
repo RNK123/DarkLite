@@ -379,7 +379,18 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
         if (lident === 'light-dark') {
           const parts = splitTopLevel(body, ',');
           if (parts.length === 2) {
-            out += trimmed.slice(last, i) + parts[1].trim();
+            const lightBranch = parts[0].trim();
+            const darkBranch = parts[1].trim();
+            let resolved = darkBranch;
+            // If dark branch references var(...) (which may point to light-mode/inline vars like MDN's
+            // `light-dark(var(--side-color-light), var(--side-color-dark))`) OR is identical to light branch,
+            // rewrite it with `tokenRole` so its shadow var chain resolves in dark mode!
+            if (darkBranch.indexOf('var(') !== -1 || darkBranch.indexOf('VAR(') !== -1 ||
+                lightBranch.toLowerCase() === darkBranch.toLowerCase()) {
+              const rwDark = rewriteCssValue(darkBranch, tokenRole, transformer, onVarUse, opts);
+              if (rwDark.changed) resolved = rwDark.value;
+            }
+            out += trimmed.slice(last, i) + resolved;
             last = close + 1;
             changed = true;
           }
@@ -568,7 +579,9 @@ function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null)
   // skip tiny 1-2px button/input shadows and negative-spread directional edge shadows (e.g. sticky headers).
   const isElevatedDropGeo = hasGeo && !isInset && spread >= 0 && (blur >= 4 || (blur >= 3 && (Math.abs(y) >= 1 || spread > 0)));
 
-  if (state && (isOuterRing || isInsetRing)) {
+  const isRingSlot = /ring/i.test(layer) ||
+    (hasGeo && !isInset && blur === 0 && x === 0 && y === 0 && (spread >= 0 || /(?:transparent|#0000|rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\))/i.test(layer)));
+  if (state && (isOuterRing || isInsetRing || isRingSlot)) {
     state.hasRing = true;
   }
 
@@ -772,26 +785,19 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER || role === ROLE.RGB_SHADOW) {
-    const parsed = parseBareRgbTriplet(trimmed);
+  const isRgb = role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER || role === ROLE.RGB_SHADOW;
+  const isHsl = !isRgb && (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER || role === ROLE.HSL_SHADOW);
+  const isOklch = !isRgb && !isHsl && (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER || role === ROLE.OKLCH_SHADOW);
+  if (isRgb || isHsl || isOklch) {
+    const parsed = isRgb ? parseBareRgbTriplet(trimmed) : isHsl ? parseBareHslTriplet(trimmed) : parseBareOklchTriplet(trimmed);
     if (parsed) {
       const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
-      const sep = parsed.comma ? ', ' : ' ';
-      return `${Math.round(r)}${sep}${Math.round(g)}${sep}${Math.round(b)}`;
-    }
-    if (trimmed.toLowerCase().startsWith('var(')) {
-      const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
-      return rw.changed ? rw.value : null;
-    }
-    return null;
-  }
-
-  if (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER || role === ROLE.HSL_SHADOW) {
-    const parsed = parseBareHslTriplet(trimmed);
-    if (parsed) {
-      const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
+      if (isRgb) {
+        const sep = parsed.comma ? ', ' : ' ';
+        return `${Math.round(r)}${sep}${Math.round(g)}${sep}${Math.round(b)}`;
+      }
       const out = formatTriplet(r, g, b, role);
-      return parsed.comma ? out.replace(/ /g, ', ') : out;
+      return isHsl && parsed.comma ? out.replace(/ /g, ', ') : out;
     }
     if (trimmed.toLowerCase().startsWith('var(')) {
       const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
@@ -800,20 +806,12 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
     return null;
   }
 
-  if (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER || role === ROLE.OKLCH_SHADOW) {
-    const parsed = parseBareOklchTriplet(trimmed);
-    if (parsed) {
-      const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
-      return formatTriplet(r, g, b, role);
-    }
-    if (trimmed.toLowerCase().startsWith('var(')) {
-      const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
-      return rw.changed ? rw.value : null;
-    }
-    return null;
-  }
-
-  const res = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
+  // Reusable `--shadow-*` custom properties are often composed with rings or applied to bordered
+  // cards/buttons/headers — rewrite their shadow colors cleanly without baking a 1px synthetic rim into the token!
+  const propOpts = role === ROLE.SHADOW
+    ? (opts ? { ...opts, _hasSolidBorder: true } : { _hasSolidBorder: true })
+    : opts;
+  const res = rewriteCssValue(trimmed, role, transformer, onVarUse, propOpts);
   return res.changed ? res.value : null;
 }
 

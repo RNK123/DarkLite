@@ -225,6 +225,9 @@ export const LONGHAND_TO_SHORTHAND = new Map([
   ['-webkit-text-stroke-color', '-webkit-text-stroke'],
 ]);
 
+const BG_IMAGE_FN_RE = /(?:url|image-set|image|element|cross-fade|paint|-webkit-canvas|-webkit-image-set|gradient)\(/i;
+const BG_PRESERVE_COLOR_KW_RE = /\b(?:currentcolor|canvas|canvastext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|linktext|visitedtext|activetext|mark|marktext|graytext|accentcolor|accentcolortext|window|windowtext|threedface)\b/i;
+
 const NON_COLOR_NONE_PROPS = new Set([
   'text-decoration', 'text-emphasis', 'outline', 'column-rule',
   'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
@@ -537,18 +540,33 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           const hc0 = hit.charCodeAt(0);
           if (hc0 === 1) {
             const lv = hit.slice(1);
+            const isResetKw = lv === 'transparent' || lv === 'none' || lv === 'initial';
             if (seen) {
-              if (prop === 'background-color' && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
-              if (prop === 'background' && (lv === 'transparent' || lv === 'none') && !seen.bg && !seen.bgImg) return '';
-              if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
-              if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && lv === 'none' && !seen.shadow) return '';
-              if (prop === 'text-shadow' && lv === 'none' && !seen.textShadow) return '';
-              if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor') && !seen.border) return '';
-              if ((prop === 'outline' || prop === 'outline-color') && (lv === 'transparent' || lv === 'currentcolor') && !seen.border) return '';
-              if (prop === 'fill' && lv === 'none' && !seen.fill) return '';
-              if (prop === 'stroke' && lv === 'none' && !seen.stroke) return '';
+              if (prop === 'background-color' && isResetKw && !seen.bg) return '';
+              if (prop === 'background' && isResetKw && !seen.bg && !seen.bgImg) return '';
+              if (prop === 'background-image' && (lv === 'none' || lv === 'initial') && !seen.bgImg) return '';
+              if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && (lv === 'none' || lv === 'initial') && !seen.shadow) return '';
+              if (prop === 'text-shadow' && (lv === 'none' || lv === 'initial') && !seen.textShadow) return '';
+              if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border) return '';
+              if ((prop === 'outline' || prop === 'outline-color') && (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border) return '';
+              if (prop === 'fill' && (lv === 'none' || lv === 'initial') && !seen.fill) return '';
+              if (prop === 'stroke' && (lv === 'none' || lv === 'initial') && !seen.stroke) return '';
             }
             return `${prop}:${lv}${important ? '!important' : ''};`;
+          }
+          if (hc0 === 5) {
+            const imp = important ? '!important' : '';
+            let out = '';
+            if (!seen || seen.bg) out += `background-color:transparent${imp};`;
+            if (!seen || seen.bgImg) out += `background-image:none${imp};`;
+            return out;
+          }
+          if (hc0 === 6) {
+            const imp = important ? '!important' : '';
+            const flt = hit.slice(1);
+            let out = (!seen || seen.bg) ? `background-color:transparent${imp};` : '';
+            if (flt) out += `filter:${flt}${imp};`;
+            return out;
           }
           if (hc0 === 2) {
             if (seen && !seen.border) return '';
@@ -762,29 +780,61 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     return important ? impOut : out;
   }
   if (iconFilterDecl) {
+    if (prop === 'background' && val.indexOf('var(') === -1 && val.indexOf('VAR(') === -1 && !BG_PRESERVE_COLOR_KW_RE.test(val)) {
+      if (propMap && propMap.size < 512) propMap.set(val, '\x06' + iconFilter);
+      const imp = important ? '!important' : '';
+      return ((!seen || seen.bg) ? `background-color:transparent${imp};` : '') + `filter:${iconFilter}${imp};`;
+    }
     if (propMap && propMap.size < 512) propMap.set(val, iconFilterDecl);
     return important ? `filter:${iconFilter}!important;` : iconFilterDecl;
   }
   if (res.isReset) {
     const lv = val.trim().toLowerCase();
-    if (lv === 'none' && NON_COLOR_NONE_PROPS.has(prop)) {
+    if ((lv === 'none' || lv === 'initial') && NON_COLOR_NONE_PROPS.has(prop)) {
       if (propMap && propMap.size < 512) propMap.set(val, '');
       return '';
     }
-    if (lv === 'transparent' || lv === 'none' || lv === 'inherit' || lv === 'unset' || lv === 'currentcolor' || lv === 'revert') {
+    if (lv === 'transparent' || lv === 'none' || lv === 'initial' || lv === 'inherit' || lv === 'unset' || lv === 'currentcolor' || lv === 'revert' || lv === 'revert-layer') {
+      if (prop === 'background' && lv === 'initial') {
+        if (propMap && propMap.size < 512) propMap.set(val, '\x05');
+        const imp = important ? '!important' : '';
+        let out = '';
+        if (!seen || seen.bg) out += `background-color:transparent${imp};`;
+        if (!seen || seen.bgImg) out += `background-image:none${imp};`;
+        return out;
+      }
       if (propMap && propMap.size < 512) propMap.set(val, '\x01' + res.value);
+      const isResetKw = lv === 'transparent' || lv === 'none' || lv === 'initial';
       if (seen) {
-        if (prop === 'background-color' && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
-        if (prop === 'background' && (lv === 'transparent' || lv === 'none') && !seen.bg && !seen.bgImg) return '';
-        if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
-        if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && lv === 'none' && !seen.shadow) return '';
-        if (prop === 'text-shadow' && lv === 'none' && !seen.textShadow) return '';
-        if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor') && !seen.border) return '';
-        if ((prop === 'outline' || prop === 'outline-color') && (lv === 'transparent' || lv === 'currentcolor') && !seen.border) return '';
-        if (prop === 'fill' && lv === 'none' && !seen.fill) return '';
-        if (prop === 'stroke' && lv === 'none' && !seen.stroke) return '';
+        if (prop === 'background-color' && isResetKw && !seen.bg) return '';
+        if (prop === 'background' && isResetKw && !seen.bg && !seen.bgImg) return '';
+        if (prop === 'background-image' && (lv === 'none' || lv === 'initial') && !seen.bgImg) return '';
+        if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && (lv === 'none' || lv === 'initial') && !seen.shadow) return '';
+        if (prop === 'text-shadow' && (lv === 'none' || lv === 'initial') && !seen.textShadow) return '';
+        if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border) return '';
+        if ((prop === 'outline' || prop === 'outline-color') && (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border) return '';
+        if (prop === 'fill' && (lv === 'none' || lv === 'initial') && !seen.fill) return '';
+        if (prop === 'stroke' && (lv === 'none' || lv === 'initial') && !seen.stroke) return '';
       }
       return `${prop}:${res.value}${important ? '!important' : ''};`;
+    }
+  }
+  // Composite `background:` shorthand resets without color (e.g. Google Closure GSS `background: 0 0`,
+  // `background: 0`, `background: none 0 0`, `background: transparent none`, `background: no-repeat`,
+  // or image-only `background: url(...) no-repeat` which resets `background-color: transparent` per CSS Backgrounds L3!)
+  if (prop === 'background' && roleOverride === 0 && val.indexOf('var(') === -1 && val.indexOf('VAR(') === -1) {
+    const lv = val.trim().toLowerCase();
+    if (lv && !BG_PRESERVE_COLOR_KW_RE.test(lv)) {
+      const imp = important ? '!important' : '';
+      if (!BG_IMAGE_FN_RE.test(lv)) {
+        if (propMap && propMap.size < 512) propMap.set(val, '\x05');
+        let out = '';
+        if (!seen || seen.bg) out += `background-color:transparent${imp};`;
+        if (!seen || seen.bgImg) out += `background-image:none${imp};`;
+        return out;
+      }
+      if (propMap && propMap.size < 512) propMap.set(val, '\x06');
+      return (!seen || seen.bg) ? `background-color:transparent${imp};` : '';
     }
   }
   // Multi-token all-reset `border-color` (e.g. `border-color: transparent transparent`)

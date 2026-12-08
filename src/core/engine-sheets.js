@@ -292,6 +292,15 @@ export const sheetMethods = {
       }
       if (entry.crossOrigin && !entry.cached && !entry.css && !(entry.cssBytes > 0)) {
         hasUnloadedCrossOrigin = true;
+        // An earlier pending cross-origin sheet may declare bg/border/shadow rules once fetched;
+        // preserve transparent/none resets in subsequent sheets so late remote rules never clobber them!
+        docSeen.bg = true;
+        docSeen.bgImg = true;
+        docSeen.shadow = true;
+        docSeen.textShadow = true;
+        docSeen.border = true;
+        docSeen.fill = true;
+        docSeen.stroke = true;
       }
       this.dirtyCssomSheets.delete(src);
       nextOrdered.push(entry);

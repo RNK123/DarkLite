@@ -500,7 +500,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
               const nextSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
                 (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0) | (seen.bgUrl ? 128 : 0);
               const addedMask = nextSeenMask & ~prevSeenMask;
-              if (body.indexOf('transparent') === -1 && body.indexOf(':none') === -1 && body.indexOf('currentcolor') === -1 && body.indexOf('filter:') === -1) {
+              if (body.indexOf('transparent') === -1 && body.indexOf(':none') === -1 && body.indexOf(':initial') === -1 && body.indexOf('currentcolor') === -1 && body.indexOf('filter:') === -1) {
                 storedIdx = uniqueBodies.length;
                 uniqueBodies.push({ decls: flatRes.decls, dFlags: flatRes.dFlags });
                 bodyCache.set(rawBody, { b: body, u: capUses, m: addedMask, idx: storedIdx });

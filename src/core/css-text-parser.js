@@ -502,7 +502,7 @@ export function scanCssText(css) {
   }
 
   function sliceClean(a, b) {
-    return nextCm >= b ? css.slice(a, b).trim() : stripInlineComments(css.slice(a, b)).trim();
+    return stripInlineComments(css.slice(a, b)).trim();
   }
 
   function findSelEndFast(start, end) {
@@ -542,7 +542,7 @@ export function scanCssText(css) {
       i = skipCommentAndWs(css, i, end);
       if (i >= end) break;
       const c = css.charCodeAt(i);
-      if (c === 125) { i++; break; }
+      if (c === 125) { i++; continue; }
       if (c === 59) { i++; continue; }
       const k = findSelEndFast(i, end);
       if (k >= end || css.charCodeAt(k) !== 123) { i = k + 1; continue; }
@@ -641,7 +641,7 @@ export function scanCssText(css) {
       i = skipCommentAndWs(css, i, end);
       if (i >= end) break;
       const c = css.charCodeAt(i);
-      if (c === 125) { i++; break; }
+      if (c === 125) { i++; continue; }
       if (c === 59) { i++; continue; }
 
       if (c === 64) {

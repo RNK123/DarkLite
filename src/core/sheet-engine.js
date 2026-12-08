@@ -281,7 +281,9 @@ function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer
   let pendingShorthands = null;
   let sawBgColorInitial = false;
   let sawBgImageInitial = false;
-  let bgImp = false;
+  let emittedBgImageNone = false;
+  let bgColorImp = false;
+  let bgImgImp = false;
   let btc = null, brc = null, bbc = null, blc = null;
 
   for (let i = 0; i < nMatched; i++) {
@@ -325,20 +327,48 @@ function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer
     }
 
     if (val === 'initial') {
+      const initImp = style.getPropertyPriority(prop) === 'important';
       if (prop === 'background-color') {
         sawBgColorInitial = true;
-        bgImp = style.getPropertyPriority(prop) === 'important';
-      } else if (prop === 'background-image') {
-        sawBgImageInitial = true;
-        if (!bgImp) bgImp = style.getPropertyPriority(prop) === 'important';
+        bgColorImp = initImp;
+        continue;
       }
-      continue;
+      if (prop === 'background-image') {
+        sawBgImageInitial = true;
+        bgImgImp = initImp;
+        continue;
+      }
+      if (prop === 'box-shadow' || prop === '-webkit-box-shadow') {
+        if (!seen || seen.shadow) body += `${prop}:none${initImp ? '!important' : ''};`;
+        continue;
+      }
+      if (prop === 'text-shadow') {
+        if (!seen || seen.textShadow) body += `text-shadow:none${initImp ? '!important' : ''};`;
+        continue;
+      }
+      if (prop.startsWith('border-') && prop.endsWith('-color')) {
+        const side = prop.slice(0, -6);
+        const st = style.getPropertyValue(side + '-style');
+        if (st === 'none' || st === 'hidden' || style.getPropertyValue(side + '-width') === '0px') continue;
+      } else if (prop === 'outline-color') {
+        if (style.getPropertyValue('outline-style') === 'none' || style.getPropertyValue('outline-width') === '0px') continue;
+      } else if (prop === 'column-rule-color') {
+        const st = style.getPropertyValue('column-rule-style');
+        if (st === 'none' || st === 'hidden' || style.getPropertyValue('column-rule-width') === '0px') continue;
+      } else if (prop === 'text-decoration-color') {
+        if (style.getPropertyValue('text-decoration-line') === 'none') continue;
+      } else {
+        continue;
+      }
     }
     if (prop === 'background-image' && val === 'none') {
       sawBgImageInitial = true;
       const imp = style.getPropertyPriority(prop) === 'important';
-      bgImp = bgImp || imp;
-      if (seen && seen.bgImg) body += `background-image:none${imp ? '!important' : ''};`;
+      bgImgImp = bgImgImp || imp;
+      if (seen && seen.bgImg) {
+        emittedBgImageNone = true;
+        body += `background-image:none${imp ? '!important' : ''};`;
+      }
       continue;
     }
 
@@ -413,17 +443,11 @@ function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer
     if (blc !== null) body += 'border-left-color:' + blc;
   }
 
-  if (sawBgColorInitial && sawBgImageInitial) {
-    const rawBg = style.getPropertyValue('background');
-    if (rawBg === 'none' || rawBg === '0px 0px' || rawBg === '0% 0%' || rawBg === 'transparent') {
-      if (!seen || seen.bg) body += `background-color:transparent${bgImp ? '!important' : ''};`;
-      if (!seen || seen.bgImg) body += `background-image:none${bgImp ? '!important' : ''};`;
-    }
-  } else if (sawBgColorInitial && (!seen || seen.bg)) {
-    const bgImgVal = style.getPropertyValue('background-image');
-    if (bgImgVal && bgImgVal !== 'initial' && bgImgVal !== 'none') {
-      body += `background-color:transparent${bgImp ? '!important' : ''};`;
-    }
+  if (sawBgColorInitial && (!seen || seen.bg)) {
+    body += `background-color:transparent${bgColorImp ? '!important' : ''};`;
+  }
+  if (sawBgImageInitial && !emittedBgImageNone && (!seen || seen.bgImg)) {
+    body += `background-image:none${bgImgImp ? '!important' : ''};`;
   }
 
   if (pendingShorthands) {

@@ -9,7 +9,7 @@ import { VarGraph } from '../../src/core/var-graph.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
 import { curtainMethods } from '../../src/core/engine-curtain.js';
 import { buildBaseCss } from '../../src/core/sheet-base-css.js';
-import { compileCssText } from '../../src/core/sheet-engine.js';
+import { compileCssText, compileCssomSheet } from '../../src/core/sheet-engine.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -275,5 +275,65 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
       `Gmail .Di>.amH.J-JN-I-Kq:before inset ring must be darkened, got: ${res.css}`);
     assert.ok(res.css.includes('.after-ext{background-color:#181a1b;color:#e8e6e3;}'),
       `Rules after Closure @external directive must still compile, got: ${res.css}`);
+  });
+
+  it('preserves Closure GSS background:0 0, initial, multi-token, and url() shorthand resets on Gmail .T-I-ax7 toolbar buttons (CSS text + CSSOM)', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const css = `
+      .T-I-ax7.T-I-JW{background-color:#f8f8f8;background-image:linear-gradient(to bottom,#f8f8f8,#f1f1f1);border:1px solid #c6c6c6;box-shadow:0 1px 1px rgba(0,0,0,0.1)}
+      .T-I-ax7.T-I-JW.mat-00{background:0 0;box-shadow:initial;border-color:initial}
+      .T-I-ax7.T-I-JW.mat-none00{background:none 0 0}
+      .T-I-ax7.T-I-JW.mat-init{background:initial}
+      .T-I-ax7.T-I-JW.mat-url{background:url(https://www.gstatic.com/images/icons/material/system_gm/1x/chevron_right_black_20dp.png) no-repeat center}
+      }
+      .after-stray-brace{background-color:#ffffff;color:#000000}
+    `;
+    const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
+    assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-00{background-color:transparent;background-image:none;box-shadow:initial;border-color:initial;}'),
+      `Closure background:0 0 + initial resets must clear legacy gradient/bg/shadow/border, got: ${res.css}`);
+    assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-none00{background-color:transparent;background-image:none;}'),
+      `background:none 0 0 must emit transparent/none resets, got: ${res.css}`);
+    assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-init{background-color:transparent;background-image:none;}'),
+      `background:initial must emit transparent/none resets, got: ${res.css}`);
+    assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-url{background-color:transparent;filter:invert(0.9) hue-rotate(180deg) brightness(1.08);}'),
+      `background:url(...) without color must reset background-color:transparent alongside icon filter, got: ${res.css}`);
+    assert.ok(res.css.includes('.after-stray-brace{background-color:#181a1b;color:#e8e6e3;}'),
+      `Stray closing brace at top level must be ignored instead of aborting the rest of the stylesheet, got: ${res.css}`);
+
+    // CSSOM parity for `background: 0 0 no-repeat`, `background: initial`, `background: #fafafa` after gradient, `box-shadow: initial`
+    const makeRule = (sel, props, shorthands = {}) => {
+      const keys = Object.keys(props);
+      const style = {
+        length: keys.length,
+        getPropertyValue: (p) => props[p] || shorthands[p] || '',
+        getPropertyPriority: () => '',
+      };
+      keys.forEach((k, i) => { style[i] = k; });
+      return { type: 1, selectorText: sel, style };
+    };
+    const mockSheet = {
+      media: { mediaText: '' },
+      cssRules: [
+        makeRule('.T-I-ax7.T-I-JW', {
+          'background-color': 'rgb(248, 248, 248)',
+          'background-image': 'linear-gradient(rgb(248, 248, 248), rgb(241, 241, 241))',
+          'box-shadow': 'rgba(0, 0, 0, 0.1) 0px 1px 1px 0px',
+        }),
+        makeRule('.T-I-ax7.T-I-JW.cssom-reset', {
+          'background-color': 'initial',
+          'background-image': 'initial',
+          'box-shadow': 'initial',
+        }, { background: '0px 0px no-repeat' }),
+        makeRule('.T-I-ax7.T-I-JW.cssom-flat', {
+          'background-color': 'rgb(250, 250, 250)',
+          'background-image': 'initial',
+        }),
+      ],
+    };
+    const cssomRes = compileCssomSheet(mockSheet, 2, tr, new VarGraph(), { smartIcons: true });
+    assert.ok(cssomRes.css.includes('.T-I-ax7.T-I-JW.cssom-reset{box-shadow:none;background-color:transparent;background-image:none;}'),
+      `CSSOM background-color/image/box-shadow initial resets must be emitted, got: ${cssomRes.css}`);
+    assert.match(cssomRes.css, /\.T-I-ax7\.T-I-JW\.cssom-flat\{background-color:#[0-9a-f]{6};background-image:none;\}/,
+      `CSSOM background:#fafafa shorthand after gradient must emit background-image:none, got: ${cssomRes.css}`);
   });
 });

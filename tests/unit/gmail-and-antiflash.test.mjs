@@ -253,4 +253,27 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
     assert.equal(props['background-color'], props['border-top-color'],
       'Border with the same color as background-color must transform identically (ROLE.BG)');
   });
+
+  it('preserves Gmail .T-ays transparent 10px spacer border and rewrites .Di>.amH.J-JN-I-Kq:before & rules after @external', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const css = `
+      .T-ays{border-radius:0;box-shadow:none;background-color:rgb(60,64,67);border:1px solid #666;color:#fff;padding:7px 9px}
+      @supports (opacity:0){@starting-style{:is(.UTNHae:where([data-gm3-ripple-activated])):after{opacity:0}}}
+      .T-ays{background:transparent;border:solid transparent;border-width:10px 0;opacity:.9;padding:0}
+      @media (forced-colors:active){.T-ays{border:none;margin-top:10px;margin-bottom:10px}}
+      .T-ays-iP{background:rgb(60,64,67);border-radius:4px;padding:4px 8px}
+      .Di>.amH.J-JN-I-Je:before,.Di>.amH.J-JN-I-Kq:before{background-color:rgba(255,255,255,0.149);border:none;box-shadow:inset 0 0 0 1px rgba(255,255,255,0.7);opacity:1;outline:1px solid transparent;transform:scale(1)}
+      @external hljs, hljs-comment, hljs-quote;
+      .after-ext{background-color:#ffffff;color:#000000}
+    `;
+    const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
+    assert.ok(res.css.includes('.T-ays{background:transparent;border-color:transparent;}'),
+      `Gmail Material .T-ays override must emit border-color:transparent so 10px spacer borders stay invisible, got: ${res.css}`);
+    assert.ok(res.css.includes('.T-ays-iP{background:#2a2f32;}'),
+      `Gmail .T-ays-iP inner tooltip pill must compile cleanly, got: ${res.css}`);
+    assert.ok(res.css.includes('box-shadow:inset 0 0 0 1px rgba(44,46,47,0.7);'),
+      `Gmail .Di>.amH.J-JN-I-Kq:before inset ring must be darkened, got: ${res.css}`);
+    assert.ok(res.css.includes('.after-ext{background-color:#181a1b;color:#e8e6e3;}'),
+      `Rules after Closure @external directive must still compile, got: ${res.css}`);
+  });
 });

@@ -32,7 +32,7 @@ const SESSION_XCSS_KEY = '__dl_xc_v2__';
 const SESSION_XCSS_MAX_ITEM = 300000;
 const SESSION_XCSS_MAX_TOTAL = 1200000;
 const SESSION_XCSS_MAX_ENTRIES = 16;
-const VEIL_TIMEOUT_MS = 1000;
+const VEIL_TIMEOUT_MS = 2000;
 
 export const remoteMethods = {
   _isCrossOriginHref(href) {

@@ -555,7 +555,7 @@ if(boot){
         setAd(next);
       }catch{}
     }else if(b.parentNode){try{b.parentNode.removeChild(b);}catch{}}
-  },1100);
+  },2200);
 }
 })();`;
 }

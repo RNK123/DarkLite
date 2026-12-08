@@ -244,9 +244,9 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   if (cached) {
     engine.applyEarlyCurtain(cached);
   } else {
-    // Apply default curtain on fresh HTTP(S) top-level and embedded frame navigations during loading
+    // Apply default curtain on fresh HTTP(S) top-level and embedded frame navigations before load completes
     const isWebProto = location.protocol === 'http:' || location.protocol === 'https:';
-    if ((IS_TOP || isWebProto) && document.readyState === 'loading') {
+    if ((IS_TOP || isWebProto) && document.readyState !== 'complete') {
       engine.applyEarlyCurtain(DEFAULT_CONFIG);
     }
   }

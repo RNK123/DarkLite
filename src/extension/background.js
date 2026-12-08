@@ -23,6 +23,7 @@ const PERSIST_CACHE_NAME = 'darklite-cache-v1';
 const PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PERSIST_MAX_ENTRIES = 260;
 
+const SCRIPT_ID_EARLY = 'dl-early-curtain';
 const SCRIPT_ID_HOOK = 'dl-page-hook';
 const SCRIPT_ID_CONTENT = 'dl-content';
 const MENU_TOGGLE_SITE = 'darklite-toggle-site';
@@ -464,14 +465,14 @@ function syncContentScripts(cfg, force = false) {
 
     let existing = [];
     try {
-      existing = await api.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID_HOOK, SCRIPT_ID_CONTENT] });
+      existing = await api.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID_EARLY, SCRIPT_ID_HOOK, SCRIPT_ID_CONTENT] });
     } catch {
       existing = [];
     }
 
     if (!force && specJson === lastScriptSpecJson) {
       if (!spec.register && existing.length === 0) return;
-      if (spec.register && existing.length === 2) return;
+      if (spec.register && existing.length === 3) return;
     }
 
     if (!spec.register) {
@@ -493,18 +494,21 @@ function syncContentScripts(cfg, force = false) {
     };
     if (spec.excludeMatches.length > 0) {
       baseOpts.excludeMatches = spec.excludeMatches;
-    } else if (existing.length === 2) {
+    } else if (existing.length === 3) {
       // Explicitly clear any previous excludeMatches when updating atomically
       baseOpts.excludeMatches = [];
     }
 
+    // Register the tiny ~4 KB early-curtain.js separately from the 314 KB content.js bundle
+    // so Chromium & Firefox inject the anti-flash curtain at document_start with minimal latency.
     const scripts = [
+      { id: SCRIPT_ID_EARLY, js: ['early-curtain.js'], world: 'ISOLATED', ...baseOpts },
       { id: SCRIPT_ID_HOOK, js: ['page-hook.js'], world: 'MAIN', ...baseOpts },
-      { id: SCRIPT_ID_CONTENT, js: ['early-curtain.js', 'content.js'], world: 'ISOLATED', ...baseOpts },
+      { id: SCRIPT_ID_CONTENT, js: ['content.js'], world: 'ISOLATED', ...baseOpts },
     ];
 
     const applyScripts = async (list) => {
-      if (existing.length === 2 && typeof api.scripting.updateContentScripts === 'function') {
+      if (existing.length === 3 && typeof api.scripting.updateContentScripts === 'function') {
         await api.scripting.updateContentScripts(list);
       } else {
         if (existing.length > 0) {

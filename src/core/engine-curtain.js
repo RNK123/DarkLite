@@ -18,7 +18,7 @@ import {
 } from './engine-sheet-utils.js';
 
 const SESSION_DARK_KEY = '__dl_nd_v2__';
-const CURTAIN_TIMEOUT_MS = 1100;
+const CURTAIN_TIMEOUT_MS = 2200;
 
 export const curtainMethods = {
   _prefersDark() {
@@ -223,6 +223,10 @@ export const curtainMethods = {
     clearTimeout(this.curtainTimer);
     this.curtainTimer = setTimeout(() => {
       if (!this.curtainRemoved && this.metrics) this.metrics.curtainTimedOut = true;
+      // Never drop the curtain while still probing without activating DarkLite first (prevents white flash on slow sites!)
+      if (this.status === 'probing') {
+        this._tryResolveProbe(true);
+      }
       this.removeEarlyCurtain();
     }, CURTAIN_TIMEOUT_MS);
   },

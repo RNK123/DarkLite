@@ -1,17 +1,19 @@
 # HANDOFF — DarkLite
 
 ## Done
-- **Zero-overhead automatic local telemetry & diagnostics**:
-  - `src/core/telemetry.js`: pure aggregator, auto-anomaly detector (`slow-init`, `slow-inline`, `heavy-inline`, `large-delta`, `cors-fail`, `curtain-timeout`, `runtime-error`), bounded ring buffers (120 recent visits, 50 errors, 150 LRU hosts), and diagnostic report builder.
-  - `src/core/engine.js`, `engine-curtain.js`, `engine-remote.js`: added passive scalar phase timings (`sheetsMs`, `inlineMs`, `remoteMs`), `sheetsFailed`, `curtainTimedOut`, and capped error capture.
-  - `src/extension/content.js`: automatic off-critical-path reporter (`requestIdleCallback` post-load + `visibilitychange`/`pagehide`, max once per top-level visit).
-  - `src/extension/bg-telemetry.js` + `background.js`: lazy hydration + 8s debounced `storage.local` persistence (`darklite_telemetry_v1`), `TELEMETRY_EVENT` / `GET_TELEMETRY` / `CLEAR_TELEMETRY` handlers.
-  - `src/extension/options.{html,css,js}` + `i18n.js`: automatic **Diagnostics & Telemetry** card (KPI strip, slowest/anomaly sites, recent errors, one-click Copy JSON & Export JSON).
-  - `tests/unit/telemetry.test.mjs`: 4 new unit tests covering hydration, anomalies, aggregation, and buffer bounds.
+- **Gmail / dark-surface inverted controls fix (`src/core/inline-controls.js`)**:
+  - Added `_getOriginalAncestorSurfaceLum(el)` inside `withoutOwnSheets()` so `scanInvertedControls` only flips monochrome dark controls (`data-dl-inv-ctrl="1"`) when their original pre-DarkLite ancestor surface is genuinely light (`lum >= 0.30`).
+  - Fixes bright `#d6d8da` pills and dark-on-dark icons inside Gmail's Google Account Switcher (`ogs.google.com`) and other dark popovers/cards/iframes, while keeping black-on-white selected pills working cleanly.
+  - Fixed `maxW` calculation (`Math.min(680, vw * 0.88)` instead of `Math.max`).
+- **Pre-load white screen / anti-flash fixes**:
+  - `src/extension/background.js`: split `dl-early-curtain` (`early-curtain.js`, 6.2 KB) into its own dedicated `document_start` script registration separate from `dl-content` (`content.js`, 315 KB) so Chromium & Firefox execute the curtain immediately without waiting to parse `content.js`.
+  - `src/core/engine-curtain.js`: resolve `'probing'` state (`_tryResolveProbe(true)`) synchronously before removing the early curtain on timeout; raised `CURTAIN_TIMEOUT_MS` to `2200ms` (matching `scripts/build.mjs` boot timer) and `VEIL_TIMEOUT_MS` in `src/core/engine-remote.js` to `2000ms`.
+  - `src/extension/content.js`: engage default early curtain whenever `document.readyState !== 'complete'` on fresh HTTP(S) navigations.
+- **Regression tests**: added `tests/unit/gmail-and-antiflash.test.mjs` (3 new tests).
 
 ## Current state
-- **Build**: `dist/chromium/` & `dist/firefox/` clean (`content.js` 314.0 KB / 79.1 KB gz, `background.js` 42.5 KB, `options.js` 23.8 KB, 0 runtime deps).
-- **Tests**: **124/124 passing** (78 unit, 27 Chromium MV3 E2E, 9 Firefox 160 E2E, 10 Pillow visual pixel checks with `0.000/255` diff on photos & already-dark).
+- **Build**: `dist/chromium/` & `dist/firefox/` clean (`early-curtain.js` 6.2 KB, `content.js` 315.6 KB, `background.js` 42.6 KB).
+- **Tests**: **135/135 passing** (81 unit, 27 Chromium MV3 E2E, 17 Firefox 160 E2E incl. selected-pills, 10 Pillow visual pixel checks with `0.000/255` diff on photos & already-dark).
 
 ## Next
-- Clean baseline ready for real-world telemetry collection and future optimizations; no open issues.
+- Reload unpacked extension in Chromium/Firefox to pick up the updated `dist/` bundles and verify on live Gmail (`mail.google.com`).

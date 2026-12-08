@@ -99,6 +99,63 @@ export const inlineControlMethods = {
     return false;
   },
 
+  _getOriginalAncestorSurfaceLum(el) {
+    // Called inside `withoutOwnSheets()` so DarkLite CSS sheets are detached.
+    // Walk up ancestors to composite their original (pre-DarkLite) background colors.
+    const layers = [];
+    let p = el.parentElement;
+    let depth = 0;
+    let baseCanvas = null;
+    while (p && p.nodeType === 1 && depth < 16) {
+      let bg = null;
+      const smap = this.origStyles && this.origStyles.get(p);
+      if (smap && smap.size > 0) {
+        const origBgColor = smap.get('background-color');
+        const origBg = smap.get('background');
+        const raw = (origBgColor && origBgColor.value) || (origBg && origBg.value) || '';
+        if (raw) bg = parseColor(raw.trim());
+      }
+      if (!bg) {
+        try {
+          const pcs = window.getComputedStyle(p);
+          if (pcs && pcs.backgroundColor) bg = parseColor(pcs.backgroundColor);
+        } catch {}
+      }
+      if (bg && bg[3] > 0.05) {
+        if (bg[3] >= 0.92) {
+          baseCanvas = [bg[0], bg[1], bg[2]];
+          break;
+        }
+        layers.push(bg);
+      }
+      p = p.parentElement;
+      depth++;
+    }
+    if (!baseCanvas) {
+      let isNativeDarkCanvas = false;
+      try {
+        const doc = el.ownerDocument || document;
+        const win = doc.defaultView || window;
+        const pDark = !!(win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches);
+        const rootCs = doc.documentElement ? win.getComputedStyle(doc.documentElement) : null;
+        const bodyCs = doc.body ? win.getComputedStyle(doc.body) : null;
+        const cs = ((rootCs && rootCs.colorScheme) || '') + ' ' + ((bodyCs && bodyCs.colorScheme) || '');
+        if (/\bonly\s+dark\b|^\s*dark\s*$/i.test(cs) || (pDark && /\bdark\b/i.test(cs))) {
+          isNativeDarkCanvas = true;
+        }
+      } catch {}
+      baseCanvas = isNativeDarkCanvas ? [18, 18, 18] : [255, 255, 255];
+    }
+    let r = baseCanvas[0], g = baseCanvas[1], b = baseCanvas[2];
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const a = layers[i][3];
+      r = layers[i][0] * a + r * (1 - a);
+      g = layers[i][1] * a + g * (1 - a);
+      b = layers[i][2] * a + b * (1 - a);
+    }
+    return relativeLuminance(r, g, b);
+  },
+
   _isEligibleInvControl(el, vw) {
     if (!el || !el.isConnected || el.nodeType !== 1) return null;
     if (INV_CTRL_EXCLUDED_TAGS.has(el.tagName)) return null;
@@ -110,7 +167,7 @@ export const inlineControlMethods = {
 
     if (!el.getBoundingClientRect) return null;
     const rect = el.getBoundingClientRect();
-    const maxW = Math.max(680, vw * 0.88);
+    const maxW = Math.min(680, vw * 0.88);
     if (rect.height < 18 || rect.height > 84 || rect.width < 20 || rect.width > maxW) return null;
 
     const hasText = !!(el.textContent && el.textContent.trim().length > 0);
@@ -291,7 +348,12 @@ export const inlineControlMethods = {
           if (obgLum >= 0.095 || obgSpread >= 26) continue;
 
           if (this._readControlFgIsLightNeutral(el, item.hasText, item.hasSvgIcon, 0.62, 28)) {
-            confirmed[i] = true;
+            // Only invert monochrome dark controls that originally sat on a LIGHT surrounding surface.
+            // Dark buttons inside dark popovers/cards/iframes (e.g. Google Account Switcher in Gmail)
+            // are already dark-mode surfaces and must NEVER be flipped to bright `#d6d8da` pills!
+            if (this._getOriginalAncestorSurfaceLum(el) >= 0.30) {
+              confirmed[i] = true;
+            }
           }
         }
 

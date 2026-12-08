@@ -196,4 +196,121 @@ describe('Performance fast-path parity (zero compromise)', () => {
       else globalThis.window = prevWin;
     }
   });
+
+  it('preserves author-original white hero text over bright-mean same-origin/CORS backdrops (Apple TV+ 12 12 12 regression)', () => {
+    const prevWin = globalThis.window;
+    let sheetsDetached = false;
+    try {
+      const tr = new ThemeTransformer({ mode: 'dark', brightness: 100, contrast: 100, sepia: 0, grayscale: 0 });
+      const ie = new InlineEngine(tr, null, {
+        smartIcons: true,
+        withoutOwnSheets: (fn) => {
+          sheetsDetached = true;
+          try { return fn(); } finally { sheetsDetached = false; }
+        },
+      });
+      ie._ensurePostPaintMixins();
+
+      const attrs = new Map();
+      const note = {
+        nodeType: 1, tagName: 'P', isConnected: true,
+        childNodes: [{ nodeType: 3, nodeValue: 'Crime • 12 mois pour se préparer...' }],
+        style: { getPropertyValue: () => '', getPropertyPriority: () => '', setProperty() {}, removeProperty() {} },
+        getAttribute: (k) => attrs.get(k) ?? null,
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        removeAttribute: (k) => attrs.delete(k),
+        getBoundingClientRect: () => ({ left: 160, top: 440, right: 880, bottom: 490, width: 720, height: 50 }),
+        closest: () => null,
+      };
+      const imgAttrs = new Map();
+      const img = {
+        nodeType: 1, tagName: 'IMG', isConnected: true,
+        complete: true, naturalWidth: 980, naturalHeight: 522,
+        style: { getPropertyValue: () => '', getPropertyPriority: () => '', setProperty() {}, removeProperty() {} },
+        getAttribute: (k) => imgAttrs.get(k) ?? null,
+        setAttribute: (k, v) => imgAttrs.set(k, String(v)),
+        removeAttribute: (k) => imgAttrs.delete(k),
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 930, bottom: 523, width: 930, height: 523 }),
+        compareDocumentPosition: () => 4,
+      };
+      const card = {
+        nodeType: 1, tagName: 'LI', isConnected: true,
+        textContent: 'Crime • 12 mois pour se préparer...',
+        childElementCount: 2,
+        parentElement: { nodeType: 1, tagName: 'BODY' },
+        querySelector: () => null,
+        querySelectorAll: (sel) => (sel === '*' ? [img, note] : sel.includes('img') ? [img] : []),
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 930, bottom: 523, width: 930, height: 523 }),
+      };
+      img.parentElement = card;
+      note.parentElement = card;
+
+      // Simulate CORS/same-origin photo whose sky region yields meanLum = 0.44 >= 0.32
+      ie._sampleMediaLuminance = () => 0.44;
+      globalThis.window = {
+        innerWidth: 1440, innerHeight: 900,
+        getComputedStyle: (el) => {
+          if (el === note) {
+            return {
+              position: 'relative', zIndex: '2', visibility: 'visible', opacity: '1',
+              backgroundColor: 'rgba(0, 0, 0, 0)',
+              // Original author CSS is bright white (#f5f5f7); DarkLite keeps it off-white (#e2e0df)
+              color: sheetsDetached ? 'rgb(245, 245, 247)' : 'rgb(226, 224, 223)',
+            };
+          }
+          if (el === img) return { position: 'absolute', zIndex: '0', filter: 'none' };
+          return { position: 'relative', zIndex: 'auto', backgroundColor: 'rgba(0, 0, 0, 0)' };
+        },
+      };
+
+      ie.scanBrightBackdrops(card);
+      assert.equal(note.getAttribute('data-dl-on-light'), null,
+        'Author-original white text over mixed hero photo must NOT be forced to dark ink');
+      assert.equal(img.getAttribute('data-dl-dim'), null,
+        'Hero photo with author-original white text must NOT be dimmed');
+
+      // Now verify a genuinely dark-ink-on-light tile (e.g. Apple iPhone promo card) STILL gets dark ink!
+      const lightNoteAttrs = new Map();
+      const lightNote = {
+        ...note,
+        getAttribute: (k) => lightNoteAttrs.get(k) ?? null,
+        setAttribute: (k, v) => lightNoteAttrs.set(k, String(v)),
+        removeAttribute: (k) => lightNoteAttrs.delete(k),
+      };
+      const lightImgAttrs = new Map();
+      const lightImg = {
+        ...img,
+        getAttribute: (k) => lightImgAttrs.get(k) ?? null,
+        setAttribute: (k, v) => lightImgAttrs.set(k, String(v)),
+        removeAttribute: (k) => lightImgAttrs.delete(k),
+      };
+      const lightCard = {
+        ...card,
+        querySelectorAll: (sel) => (sel === '*' ? [lightImg, lightNote] : sel.includes('img') ? [lightImg] : []),
+      };
+      lightImg.parentElement = lightCard;
+      lightNote.parentElement = lightCard;
+      globalThis.window.getComputedStyle = (el) => {
+        if (el === lightNote) {
+          return {
+            position: 'relative', zIndex: '2', visibility: 'visible', opacity: '1',
+            backgroundColor: 'rgba(0, 0, 0, 0)',
+            // Author originally wrote dark ink (#1d1d1f); DarkLite inverted it to light (#e8e6e3)
+            color: sheetsDetached ? 'rgb(29, 29, 31)' : 'rgb(232, 230, 227)',
+          };
+        }
+        if (el === lightImg) return { position: 'absolute', zIndex: '0', filter: 'none' };
+        return { position: 'relative', zIndex: 'auto', backgroundColor: 'rgba(0, 0, 0, 0)' };
+      };
+
+      ie.scanBrightBackdrops(lightCard);
+      assert.equal(lightNote.getAttribute('data-dl-on-light'), '1',
+        'Author-original dark text on light studio backdrop must still receive data-dl-on-light="1"');
+      assert.equal(lightImg.getAttribute('data-dl-dim'), '1',
+        'Bright studio backdrop behind author-original dark text must still be gently dimmed');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  });
 });

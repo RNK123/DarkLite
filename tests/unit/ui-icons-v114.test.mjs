@@ -194,4 +194,75 @@ describe('v1.1.4 UI Icons & Hamburger Bars — CSS Renderer', () => {
     const wideEmptyBar = eng._isEligibleInvControl(makeBox(80, 12, false), 1440);
     assert.equal(wideEmptyBar, null, 'Wide 80x12 empty bar must NOT be eligible as isSolidBadge');
   });
+
+  it('rescues dark pseudo-element carousel pagination dots & active pills on dark surfaces (Apple dotnav regression)', () => {
+    const prevWin = globalThis.window;
+    try {
+      const makeDot = (role, w, h, beforeCs, afterCs) => {
+        const attrs = new Map([['role', role]]);
+        return {
+          nodeType: 1,
+          tagName: 'A',
+          isConnected: true,
+          childElementCount: 1,
+          textContent: 'Slide',
+          parentElement: null,
+          getAttribute: (k) => attrs.get(k) ?? null,
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          removeAttribute: (k) => attrs.delete(k),
+          closest: () => null,
+          matches: () => true,
+          querySelectorAll: () => [],
+          getBoundingClientRect: () => ({ width: w, height: h }),
+          _cs: { backgroundColor: 'rgba(0, 0, 0, 0)', visibility: 'visible', opacity: '1' },
+          _before: beforeCs,
+          _after: afterCs,
+        };
+      };
+
+      const activeDot = makeDot(
+        'tab', 48, 24,
+        { content: '""', width: '32px', height: '8px', borderRadius: '999px', backgroundColor: 'rgba(4, 5, 5, 0.48)', maskImage: 'none' },
+        { content: '""', width: '16px', height: '8px', borderRadius: '999px', backgroundColor: 'rgb(4, 5, 5)', maskImage: 'none' },
+      );
+      const inactiveDot = makeDot(
+        'tab', 24, 24,
+        { content: '""', width: '8px', height: '8px', borderRadius: '999px', backgroundColor: 'rgba(4, 5, 5, 0.48)', maskImage: 'none' },
+        { content: '""', width: '8px', height: '8px', borderRadius: '999px', backgroundColor: 'rgba(0, 0, 0, 0)', maskImage: 'none' },
+      );
+      const root = {
+        nodeType: 1,
+        tagName: 'DIV',
+        isConnected: true,
+        matches: () => false,
+        closest: () => null,
+        querySelectorAll: () => [activeDot, inactiveDot],
+        _cs: { backgroundColor: 'rgb(20, 21, 22)' },
+      };
+      activeDot.parentElement = root;
+      inactiveDot.parentElement = root;
+
+      globalThis.window = {
+        getComputedStyle: (el, pseudo) => {
+          if (pseudo === '::before') return el._before || { content: 'none' };
+          if (pseudo === '::after') return el._after || { content: 'none' };
+          return el._cs || {};
+        },
+      };
+
+      const eng = new InlineEngine(tr, null, { smartIcons: true });
+      eng.scanUiIcons(root);
+
+      const activeToks = new Set((activeDot.getAttribute('data-dl-pseudo-bar') || '').split(/\s+/).filter(Boolean));
+      assert.ok(activeToks.has('before-muted'), 'Active pill translucent dark track ::before should receive before-muted');
+      assert.ok(activeToks.has('after'), 'Active pill opaque dark progress ::after should receive solid after');
+
+      const inactiveToks = new Set((inactiveDot.getAttribute('data-dl-pseudo-bar') || '').split(/\s+/).filter(Boolean));
+      assert.ok(inactiveToks.has('before-muted'), 'Inactive translucent dark 8x8 dot ::before should receive before-muted');
+      assert.ok(!inactiveToks.has('after') && !inactiveToks.has('after-muted'), 'Transparent inactive ::after should not be marked');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  });
 });

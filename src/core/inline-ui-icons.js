@@ -6,16 +6,16 @@ import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 import { rewriteCssValue } from './css-value.js';
 
-const UI_ICON_BUDGET_MS = 4.0;
-const MAX_UI_ICON_CHECKS = 400;
-export const UI_CHROME_SELECTOR = 'button,a,[role="button"],summary,label,header,nav';
+const UI_ICON_BUDGET_MS = 8.0;
+const MAX_UI_ICON_CHECKS = 650;
+export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],summary,label,header,nav';
 const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
 
 export const inlineUiIconMethods = {
-  _isDarkNeutralColor(cssColor, maxLum = 0.18, maxSpread = 38) {
+  _isDarkNeutralColor(cssColor, maxLum = 0.18, maxSpread = 38, minAlpha = 0.4) {
     if (!cssColor || cssColor === 'none' || cssColor === 'transparent') return false;
     const p = parseColor(cssColor.trim());
-    if (!p || p[3] < 0.4) return false;
+    if (!p || p[3] < minAlpha) return false;
     const lum = relativeLuminance(p[0], p[1], p[2]);
     const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
     return (lum < maxLum && spread < maxSpread) || (lum < 0.06 && spread < 95);
@@ -56,8 +56,15 @@ export const inlineUiIconMethods = {
     const set = new Set(prev);
     let changed = false;
     for (let i = 0; i < tokens.length; i++) {
-      if (!set.has(tokens[i])) {
-        set.add(tokens[i]);
+      const tok = tokens[i];
+      const opp = tok === 'before' ? 'before-muted'
+        : tok === 'before-muted' ? 'before'
+        : tok === 'after' ? 'after-muted'
+        : tok === 'after-muted' ? 'after'
+        : null;
+      if (opp && set.delete(opp)) changed = true;
+      if (!set.has(tok)) {
+        set.add(tok);
         changed = true;
       }
     }
@@ -121,6 +128,8 @@ export const inlineUiIconMethods = {
         const el = leaves[i];
         if (visited.has(el)) continue;
         visited.add(el);
+        // Skip text-bearing leaves before consuming check budget (e.g. header/nav link labels)
+        if (el.textContent && el.textContent.trim().length > 0) continue;
         checks++;
         this._inspectUiChromeElement(el, false, surfaceCache, writes);
       }
@@ -167,10 +176,15 @@ export const inlineUiIconMethods = {
         (pw >= 0.5 && pw <= 5 && ph >= 6 && ph <= 44);
       const pMask = (pcs.maskImage || pcs.webkitMaskImage || '').toLowerCase();
       const isMaskPseudo = !!pMask && pMask !== 'none' && pMask.includes('url(') && pw <= 48 && ph <= 48;
+      const isEmptyPseudo = pcs.content === '""' || pcs.content === "''";
+      const brStr = pcs.borderRadius || '';
+      const isRoundedPseudo = (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
+      const isDotOrPillPseudo = isEmptyPseudo && isRoundedPseudo && pw >= 4 && pw <= 48 && ph >= 4 && ph <= 14;
 
-      if ((isThinPseudo || isMaskPseudo) && this._isDarkNeutralColor(pcs.backgroundColor)) {
+      if ((isThinPseudo || isMaskPseudo || isDotOrPillPseudo) && this._isDarkNeutralColor(pcs.backgroundColor, 0.18, 38, isDotOrPillPseudo ? 0.22 : 0.4)) {
         if (this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
-          tokens.push(bgTok);
+          const p = isDotOrPillPseudo ? parseColor(pcs.backgroundColor.trim()) : null;
+          tokens.push(p && p[3] < 0.72 ? `${bgTok}-muted` : bgTok);
         }
         continue;
       }
@@ -244,6 +258,22 @@ export const inlineUiIconMethods = {
         }
       }
       return;
+    }
+
+    // (a1) Rounded dark pagination dot / progress pill element (`8x8` dot, `32x8` pill)
+    const brStr = cs.borderRadius || '';
+    const isRoundedDot = (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
+    if (isRoundedDot && w >= 4 && w <= 48 && h >= 4 && h <= 14 && (!cs.backgroundImage || cs.backgroundImage === 'none')) {
+      if (this._isDarkNeutralColor(cs.backgroundColor, 0.18, 38, 0.22) && this._isOnDarkSurface(el, false, surfaceCache)) {
+        const p = parseColor(cs.backgroundColor.trim());
+        const trgb = this.transformer.textRgb;
+        const targetBg = p && p[3] < 0.72
+          ? (trgb ? `rgba(${trgb[0]},${trgb[1]},${trgb[2]},0.44)` : 'rgba(232,230,227,0.44)')
+          : this.transformer.textCss;
+        if (writes) writes.push([0, el, 'background-color', targetBg, 'important']);
+        else this._writeInlineProp(el, 'background-color', targetBg, 'important');
+        return;
+      }
     }
 
     // (a2) Border-drawn empty hamburger (`border-top` / `border-bottom` or `double` border)

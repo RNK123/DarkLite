@@ -12,9 +12,15 @@ export function buildOverlayCss(transformer, smartIcons = true) {
   const invBg = transformer.invertedBgCss || '#d6d8da';
   const invFg = transformer.invertedTextCss || '#111315';
   const text = transformer.textCss;
+  const trgb = transformer.textRgb;
+  const mutedText = trgb
+    ? `rgba(${trgb[0]},${trgb[1]},${trgb[2]},0.44)`
+    : 'rgba(232,230,227,0.44)';
   let css =
     `[data-dl-pseudo-bar~="before"]::before{background-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="after"]::after{background-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-muted"]::before{background-color:${mutedText}!important;}` +
+    `[data-dl-pseudo-bar~="after-muted"]::after{background-color:${mutedText}!important;}` +
     `[data-dl-pseudo-bar~="before-bd"]::before{border-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="after-bd"]::after{border-color:${text}!important;}` +
     `[data-dl-inv-ctrl="1"]{background-color:${invBg}!important;color:${invFg}!important;border-color:${invBg}!important;}` +

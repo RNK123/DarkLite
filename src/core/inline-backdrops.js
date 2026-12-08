@@ -578,25 +578,39 @@ export const inlineBackdropMethods = {
       let darkCount = 0;
       let validCount = 0;
       let minOrigLum = 1;
+      const eligibleEls = [];
       for (let j = 0; j < c.textEls.length; j++) {
-        const lum = origLums.get(c.textEls[j]);
-        if (lum === undefined || lum < 0) continue;
+        const el = c.textEls[j];
+        const lum = origLums.get(el);
+        if (lum === undefined || lum < 0) {
+          eligibleEls.push(el);
+          continue;
+        }
         validCount++;
         if (lum < minOrigLum) minOrigLum = lum;
         if (lum < 0.38) darkCount++;
+        // Never force dark ink onto text that the author explicitly wrote in bright white (lum >= 0.55)
+        if (lum < 0.55) eligibleEls.push(el);
       }
-      // Author originally wrote dark text -> backdrop is bright -> gently soften backdrop & restore crisp dark ink!
-      if (validCount > 0 && darkCount / validCount >= 0.5) {
+      if (c.knownBright) {
+        // Same-origin/CORS media already measured as bright (meanLum >= 0.32):
+        // protect hero posters where the author originally wrote bright white text (e.g. Apple TV+ banners)!
+        if (validCount > 0 && minOrigLum >= 0.55) continue;
+        if (eligibleEls.length === 0) continue;
+        this._applyBackdropDimFilter(c.el);
+        this._markOnLight(eligibleEls, c.el);
+      } else if (validCount > 0 && darkCount / validCount >= 0.5) {
+        // Author originally wrote dark text -> backdrop is bright -> gently soften backdrop & restore crisp dark ink!
         if (c.kind === 'bg') {
           this._applyBgImageScrim(c.el, c.bgImg, 0.12);
         } else {
           this._applyBackdropDimFilter(c.el);
         }
-        this._markOnLight(c.textEls, c.el);
+        if (eligibleEls.length > 0) this._markOnLight(eligibleEls, c.el);
       } else if (c.kind === 'img' && this.probeImage && !this.probedRemoteBackdrops.has(c.el) && (validCount === 0 || minOrigLum < 0.55)) {
         // Cross-origin raster backdrop where original text was NOT explicitly bright white (protects white-text game covers/banners!):
         // probe exact pixel luminance in background via OffscreenCanvas
-        this._probeRemoteBackdrop(c.el, c.textEls, c.region);
+        if (eligibleEls.length > 0) this._probeRemoteBackdrop(c.el, eligibleEls, c.region);
       }
     }
   },
@@ -718,7 +732,11 @@ export const inlineBackdropMethods = {
           }
           needsOrigTextCheck.push({ kind: 'img', el, textEls: overlaid.textEls, region });
         } else if (meanLum >= 0.32) {
-          pendingDims.push([el, overlaid.textEls]);
+          if (typeof this.withoutOwnSheets === 'function') {
+            needsOrigTextCheck.push({ kind: 'img', el, textEls: overlaid.textEls, knownBright: true });
+          } else {
+            pendingDims.push([el, overlaid.textEls]);
+          }
         }
       } else if (el.namespaceURI === 'http://www.w3.org/2000/svg' && tag.toLowerCase() === 'svg') {
         this.checkedBackdrops.add(el);
@@ -726,7 +744,11 @@ export const inlineBackdropMethods = {
         if (svgLum === null) {
           needsOrigTextCheck.push({ kind: 'svg', el, textEls: overlaid.textEls });
         } else if (svgLum >= 0.32) {
-          pendingDims.push([el, overlaid.textEls]);
+          if (typeof this.withoutOwnSheets === 'function') {
+            needsOrigTextCheck.push({ kind: 'svg', el, textEls: overlaid.textEls, knownBright: true });
+          } else {
+            pendingDims.push([el, overlaid.textEls]);
+          }
         }
       }
     }

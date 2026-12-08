@@ -255,16 +255,17 @@ async function resolveCssRequest(url, themeHash) {
   const key = url + '\0' + (themeHash || '');
   const compiledL1 = lruGet(compiledCache, key);
   if (compiledL1 !== undefined) {
-    return { compiledCss: compiledL1, hasVars: false };
+    return { compiledCss: compiledL1, hasVars: compiledL1.charCodeAt(0) === 2 };
   }
-  const rawL1 = lruGet(rawCache, url);
+  const rawL1Entry = lruGet(rawCache, url);
+  const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
   const [compiledL2, rawL2] = await Promise.all([
     persistGet('compiled', key),
     rawL1 === undefined ? persistGet('raw', url) : Promise.resolve(rawL1),
   ]);
   if (compiledL2 !== null) {
     putCompiledCache(key, compiledL2, false);
-    return { compiledCss: compiledL2, hasVars: false };
+    return { compiledCss: compiledL2, hasVars: compiledL2.charCodeAt(0) === 2 };
   }
   if (rawL2 !== null) {
     if (rawL1 === undefined) putRawCache(url, rawL2, false);

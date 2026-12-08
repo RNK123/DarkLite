@@ -53,7 +53,7 @@ export class VarGraph {
 
     let wrappedDeps = null;
     const firstParen = raw.indexOf('(');
-    if (firstParen !== -1 && (raw.indexOf('var(') !== -1 || raw.indexOf('VAR(') !== -1 || /var\(/i.test(raw))) {
+    if (firstParen !== -1 && (raw.indexOf('v') !== -1 || raw.indexOf('V') !== -1) && (raw.indexOf('var(') !== -1 || raw.indexOf('VAR(') !== -1 || /var\(/i.test(raw))) {
       let depSet = this.deps.get(name);
       VAR_DEP_RE.lastIndex = 0;
       let m;
@@ -84,8 +84,20 @@ export class VarGraph {
       }
     }
 
-    const wKey = wrappers.length ? wrappers.join('\x01') : '';
-    const gKey = `${sheetId}\x02${wKey}\x02${selector}`;
+    let wKey = '';
+    let gKey = '';
+    if (this._lastGKeySheet === sheetId && this._lastGKeySel === selector && this._lastGKeyWrappers === wrappers) {
+      wKey = this._lastWKey;
+      gKey = this._lastGKey;
+    } else {
+      wKey = wrappers.length ? wrappers.join('\x01') : '';
+      gKey = `${sheetId}\x02${wKey}\x02${selector}`;
+      this._lastGKeySheet = sheetId;
+      this._lastGKeySel = selector;
+      this._lastGKeyWrappers = wrappers;
+      this._lastWKey = wKey;
+      this._lastGKey = gKey;
+    }
     list.push({ sheetId, seq: this._seq++, name, selector, wrappers, wKey, gKey, raw, important, wrappedDeps });
 
     let sNames = this.sheetDefNames.get(sheetId);

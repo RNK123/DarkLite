@@ -79,11 +79,23 @@ export const shadowMethods = {
     return this.sharedShadowObserver;
   },
 
-  _walkShadowElementsFast(container, forceRecompile) {
+  _walkShadowElementsFast(container, forceRecompile, sr, rec) {
     let el = container.firstElementChild;
     while (el) {
       const tag = el.tagName;
-      if (tag !== 'STYLE' && tag !== 'style' && tag !== 'SCRIPT' && tag !== 'LINK') {
+      if (tag === 'LINK') {
+        if (sr && rec && !el.sheet && /\bstylesheet\b/i.test(el.getAttribute('rel') || '')) {
+          if (!this._shadowWatchedLinks) this._shadowWatchedLinks = new WeakSet();
+          if (!this._shadowWatchedLinks.has(el)) {
+            this._shadowWatchedLinks.add(el);
+            el.addEventListener('load', () => {
+              if (!this.active || this.mode !== 'dynamic') return;
+              rec.settled = false;
+              this.notifyShadowRoot(sr);
+            }, { once: true });
+          }
+        }
+      } else if (tag !== 'STYLE' && tag !== 'style' && tag !== 'SCRIPT') {
         if (tag === 'IMG') {
           if (this.inlineEngine.smartIcons) this.inlineEngine.checkImage(el);
           if (el.hasAttribute('style')) this.inlineEngine.processElement(el, 'IMG');
@@ -102,7 +114,8 @@ export const shadowMethods = {
           }
         }
         if (!NON_SHADOW_TAGS.has(tag) && el.shadowRoot) this._processShadowRoot(el.shadowRoot, forceRecompile);
-        if (el.firstElementChild) this._walkShadowElementsFast(el, forceRecompile);
+        const firstKid = el.firstElementChild;
+        if (firstKid) this._walkShadowElementsFast(el, forceRecompile, sr, rec);
       }
       el = el.nextElementSibling;
     }
@@ -172,25 +185,6 @@ export const shadowMethods = {
       });
     } else if (forceRecompile) {
       rec.countedReuse = false;
-    }
-
-    // Watch pending <link rel="stylesheet"> inside the ShadowRoot so we recompile once loaded
-    if (typeof sr.querySelectorAll === 'function') {
-      const srLinks = sr.querySelectorAll('link[rel~="stylesheet" i]');
-      if (srLinks.length > 0) {
-        if (!this._shadowWatchedLinks) this._shadowWatchedLinks = new WeakSet();
-        for (let i = 0; i < srLinks.length; i++) {
-          const lk = srLinks[i];
-          if (!lk.sheet && !this._shadowWatchedLinks.has(lk)) {
-            this._shadowWatchedLinks.add(lk);
-            lk.addEventListener('load', () => {
-              if (!this.active || this.mode !== 'dynamic') return;
-              rec.settled = false;
-              this.notifyShadowRoot(sr);
-            }, { once: true });
-          }
-        }
-      }
     }
 
     const opts = { smartIcons: this.transformer.theme.smartIcons };
@@ -312,7 +306,7 @@ export const shadowMethods = {
     rec.settled = true;
 
     if (!skipElementWalk) {
-      this._walkShadowElementsFast(sr, forceRecompile);
+      this._walkShadowElementsFast(sr, forceRecompile, sr, rec);
       this._scheduleUiIconScan(sr);
     }
   },

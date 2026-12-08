@@ -271,6 +271,10 @@ export function getMaterialIconFilter(val) {
       val.indexOf('image-set(') === -1 && val.indexOf('IMAGE-SET(') === -1) {
     return '';
   }
+  if (val.indexOf('.png') === -1 && val.indexOf('.svg') === -1 &&
+      val.indexOf('.PNG') === -1 && val.indexOf('.SVG') === -1) {
+    return '';
+  }
   if (BLACK_MATERIAL_ICON_URL_RE.test(val)) return MATERIAL_ICON_INVERT_FILTER;
   if (RESET_MATERIAL_ICON_URL_RE.test(val)) return 'none';
   return '';
@@ -285,8 +289,12 @@ export const G_SMALL_H = 16;
 export const G_WIDE_W = 32;
 export const G_TALL_H = 64;
 
+const _geomZeroScratch = { w: false, h: false };
+
 export function getCssomGeometryFlags(style) {
-  const zero = { w: false, h: false };
+  const zero = _geomZeroScratch;
+  zero.w = false;
+  zero.h = false;
   let flags = parseDimFlag(style.getPropertyValue('width'), true, zero) |
     parseDimFlag(style.getPropertyValue('height'), false, zero);
   if (zero.w && zero.h) flags |= G_ZERO;
@@ -537,7 +545,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
   const len = val.length;
   // Fast path 1: 2-level ready-to-emit declaration cache (caches BOTH static AND var()-bearing declarations!)
   const dCache = transformer.declCache;
-  const isBgUrl = (prop === 'background-image' || prop === 'background') && (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1);
+  const isBgUrl = (prop === 'background-image' || prop === 'background') && val.indexOf('(') !== -1 && (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1);
   if (seen && isBgUrl) seen.bgUrl = true;
   const smartIconsDisabledUrl = !!(opts && opts.smartIcons === false && isBgUrl);
   const canDeclCache =
@@ -592,7 +600,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           }
           if (hc0 === 3) {
             const hadBgImg = !!(seen && seen.bgImg);
-            markSeenProp(seen, 'background');
+            markSeenProp(seen, 'background-color');
             const v = hit.slice(1);
             const imp = important ? '!important' : '';
             return hadBgImg ? `background-color:${v}${imp};background-image:none${imp};` : `background-color:${v}${imp};`;

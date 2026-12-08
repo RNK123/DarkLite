@@ -62,7 +62,7 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
     quote = trimmed[0];
     raw = trimmed.slice(1, -1);
   }
-  if (raw.length > 6144 || !raw.toLowerCase().startsWith('data:image/svg+xml')) return null;
+  if (raw.length > 6144 || raw.slice(0, 18).toLowerCase() !== 'data:image/svg+xml') return null;
 
   const comma = raw.indexOf(',');
   if (comma === -1) return null;
@@ -154,8 +154,8 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
     }
   }
   if (svgCache) {
-    if (svgCache.size >= 64) {
-      let drop = 16;
+    if (svgCache.size >= 512) {
+      let drop = 64;
       for (const k of svgCache.keys()) { svgCache.delete(k); if (--drop <= 0) break; }
     }
     svgCache.set(trimmed, result || '');

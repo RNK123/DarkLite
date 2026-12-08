@@ -14,7 +14,7 @@ export function buildOverlayCss(transformer, smartIcons = true) {
   const text = transformer.textCss;
   const trgb = transformer.textRgb;
   const mutedText = trgb
-    ? `rgba(${trgb[0]},${trgb[1]},${trgb[2]},0.44)`
+    ? `rgba(${Math.round(trgb[0])},${Math.round(trgb[1])},${Math.round(trgb[2])},0.44)`
     : 'rgba(232,230,227,0.44)';
   const activeSel = ':is([aria-selected="true"],[aria-current="page"],[aria-current="true"],[data-state="active"])';
   let css =
@@ -162,4 +162,17 @@ export function hashString(str) {
     }
   }
   return (h >>> 0).toString(36) + ':' + n;
+}
+
+/**
+ * Zero-copy FNV-1a hash of a `<style>` element's text across chunked `#text` childNodes,
+ * matching `hashString(owner.textContent)` byte-for-byte without allocating a 3.5 MB string.
+ */
+export function hashStyleNode(owner) {
+  const kids = owner && owner.childNodes;
+  if (!kids || kids.length === 0) return hashString('');
+  if (kids.length === 1 && kids[0].nodeType === 3) {
+    return hashString(kids[0].data || '');
+  }
+  return hashString(owner.textContent || '');
 }

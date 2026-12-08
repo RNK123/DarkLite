@@ -94,6 +94,8 @@ function buildCachedInlineWrites(elMap) {
   return writes;
 }
 
+const COLOR_STYLE_ATTR_RE = /(?:color|background|border|outline|shadow|fill|stroke|--|decoration|column-rule|caret|accent|flood|stop|mask)/i;
+
 export const inlineStyleMethods = {
   _processLegacyAttrs(el) {
     const tag = el.tagName;
@@ -123,7 +125,7 @@ export const inlineStyleMethods = {
     let cacheKey = '';
     if (!origMap && !isSvg && this.onLightEls.size === 0 && this.invCtrlEls.size === 0) {
       const rawAttr = preRawStyle !== undefined ? preRawStyle : (el.getAttribute('style') || '');
-      if (!rawAttr) return;
+      if (!rawAttr || !COLOR_STYLE_ATTR_RE.test(rawAttr)) return;
       if (
         rawAttr.length <= 256 &&
         rawAttr.indexOf('--') === -1 &&

@@ -365,7 +365,6 @@ export class DarkLiteEngine {
     this.metrics.sheetsMs = Math.round((performance.now() - tSheets) * 100) / 100;
     this._reusableSheets = null;
     const hasPendingLinks = this._prefetchPendingLinks();
-    this._ensureDomObserver();
 
     if (this.doc.body) {
       if (!isRetheme) {
@@ -378,6 +377,7 @@ export class DarkLiteEngine {
         this._scheduleUiIconScan(this.doc.body);
       }
     }
+    this._ensureDomObserver();
 
     // Re-theme ONLY previously-known shadow roots (skip redundant element walks since inlineEngine.retheme() already updated them!)
     if (prevShadowRefs) {

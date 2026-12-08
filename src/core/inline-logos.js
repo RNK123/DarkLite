@@ -227,6 +227,7 @@ export const inlineLogoMethods = {
       if (gen !== this._gen || !this.transformer || !el.isConnected) return;
       if (el.getAttribute('data-dl-inv') === '1') return;
       if (!svgText) return;
+      if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
       if (this._isDarkMonochromeSvgText(svgText, symbolId) && this._isOnDarkSurface(el)) {
         this._markInverted(el);
       }
@@ -251,6 +252,7 @@ export const inlineLogoMethods = {
       if (!shouldInvert && res.kind === 'svg-text' && typeof res.text === 'string') {
         shouldInvert = this._isDarkMonochromeSvgText(res.text, '');
       }
+      if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
       if (shouldInvert && this._isOnDarkSurface(img)) {
         this._markInverted(img);
       }
@@ -314,6 +316,7 @@ export const inlineLogoMethods = {
       const data = ctx.getImageData(0, 0, PROBE_SIZE, PROBE_SIZE).data;
 
       if (isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg)) {
+        if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
         if (this._isOnDarkSurface(img, false, surfaceCache)) {
           if (pendingInverts) pendingInverts.push(img);
           else this._markInverted(img);
@@ -323,6 +326,7 @@ export const inlineLogoMethods = {
       }
     } catch {
       if (resolvedSrc) {
+        if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
         if (this._isOnDarkSurface(img, false, surfaceCache)) {
           if (isSvgImg || (isSmallIcon && inUiChrome && !RASTER_EXT_RE.test(resolvedSrc))) {
             if (!this.probedBgSvgs.has(img)) {

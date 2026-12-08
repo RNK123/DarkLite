@@ -219,7 +219,7 @@ function pushMetaDecl(decls, prop, val, imp) {
 }
 
 // Fast C++ Irregexp jump scanner for clean flat CSS segments (skips 100% of layout-only rules in native C++!).
-export const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color|background|border-(?:top|right|bottom|left|block|inline|color|image-source)|border\s*:|box-shadow|text-shadow|outline|fill|stroke|column-rule|text-decoration|text-emphasis|scrollbar-color|caret-color|accent-color|stop-color|flood-color|lighting-color|-webkit-(?:text-fill|text-stroke|box-shadow|tap-highlight)|--)/gi;
+export const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
 const NESTED_BRACE_RE = /\{[^{}]*\{/g;
 
 function trimImpEnd(css, vs, ve) {
@@ -252,25 +252,27 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
   let pos = start;
 
   while (pos < end) {
-    let semi = css.indexOf(';', pos);
-    if (semi === -1 || semi > end) semi = end;
-    const colon = css.indexOf(':', pos);
-    if (colon !== -1 && colon < semi) {
-      // Handle unquoted data: URIs containing `;` inside `url(...)` (e.g. `url(data:image/svg+xml;charset=utf-8,...)`)
-      if (semi < end) {
-        const lp = css.indexOf('(', colon + 1);
-        if (lp !== -1 && lp < semi) {
-          let depth = 0;
-          let scan = lp;
-          while (scan < end) {
-            const sc = css.charCodeAt(scan);
-            if (sc === 40) depth++;
-            else if (sc === 41 && depth > 0) { depth--; if (depth === 0 && scan >= semi) { semi = css.indexOf(';', scan + 1); if (semi === -1 || semi > end) semi = end; break; } }
-            else if (sc === 59 && depth === 0) break;
-            scan++;
-          }
-        }
+    let colon = -1;
+    let semi = end;
+    let depth = 0;
+    let quote = 0;
+    for (let scan = pos; scan < end; scan++) {
+      const sc = css.charCodeAt(scan);
+      if (quote !== 0) {
+        if (sc === 92) { scan++; continue; }
+        if (sc === quote) quote = 0;
+      } else if (sc === 34 || sc === 39) {
+        quote = sc;
+      } else if (sc === 40) {
+        depth++;
+      } else if (sc === 41) {
+        if (depth > 0) depth--;
+      } else if (depth === 0) {
+        if (sc === 58 && colon === -1) colon = scan;
+        else if (sc === 59) { semi = scan; break; }
       }
+    }
+    if (colon !== -1 && colon < semi) {
       let ps = pos;
       let pe = colon;
       while (ps < pe && css.charCodeAt(ps) <= 32) ps++;
@@ -737,9 +739,30 @@ export function scanCssText(css, streamHooks = null) {
           }
         } else {
           const firstInnerOpen = css.indexOf('{', bodyStart);
-          if ((firstInnerOpen === -1 || firstInnerOpen >= bodyEnd) && !hasCommentBefore(k, bodyEnd) && peekColorHit(k) >= bodyEnd) {
-            i = blockEnd;
-            continue;
+          if ((firstInnerOpen === -1 || firstInnerOpen >= bodyEnd) && !hasCommentBefore(k, bodyEnd)) {
+            if (peekColorHit(k) >= bodyEnd) {
+              i = blockEnd;
+              continue;
+            }
+            if (!hasAtBefore(bodyStart, bodyEnd)) {
+              if (streamHooks) {
+                const rCss = streamHooks.emitFlatRule(css, i, k, nextCm >= k, bodyStart, bodyEnd, wrappers);
+                if (rCss) { flushAt(); out.push(rCss); }
+              } else {
+                const flatRes = scanFlatBodyDirect(bodyStart, bodyEnd);
+                if (flatRes) {
+                  const selector = flatSel(sliceClean(i, k));
+                  if (selector) {
+                    const node = { t: 'r', s: selector, d: flatRes.decls };
+                    if (flatRes.dFlags) node.f = flatRes.dFlags;
+                    if (flatRes.gFlags) node.g = flatRes.gFlags;
+                    nodes.push(node);
+                  }
+                }
+              }
+              i = blockEnd;
+              continue;
+            }
           }
         }
         const parsed = parseStyleBody(bodyStart, bodyEnd);

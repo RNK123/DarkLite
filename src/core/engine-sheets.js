@@ -44,6 +44,18 @@ export const sheetMethods = {
     this._settingAdopted = true;
     this.win.__dlSettingAdopted = true;
     try {
+      if (this._usePageArray) {
+        const uw = (this.doc && this.doc.defaultView) || this.win.wrappedJSObject;
+        if (uw && typeof uw.Array === 'function') {
+          const arr = new uw.Array();
+          for (let i = 0; i < sheets.length; i++) arr.push(sheets[i]);
+          target.adoptedStyleSheets = arr;
+          if (!skipVerify && sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
+            return false;
+          }
+          return true;
+        }
+      }
       target.adoptedStyleSheets = sheets;
       if (!skipVerify && sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
         return false;
@@ -54,6 +66,7 @@ export const sheetMethods = {
       try {
         const uw = (this.doc && this.doc.defaultView) || this.win.wrappedJSObject;
         if (uw && typeof uw.Array === 'function') {
+          this._usePageArray = true;
           const arr = new uw.Array();
           for (let i = 0; i < sheets.length; i++) arr.push(sheets[i]);
           target.adoptedStyleSheets = arr;
@@ -347,7 +360,9 @@ export const sheetMethods = {
       else if (this.inlineEngine.hasCssBgUrl === undefined) this.inlineEngine.hasCssBgUrl = false;
     }
     if (anyChanged) {
-      this._probeDirty = true;
+      if (this.doc.readyState === 'loading' || !this.nativeDarkChecked) {
+        this._probeDirty = true;
+      }
       if (this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {
         this.inlineEngine.bumpSheetGen();
       }

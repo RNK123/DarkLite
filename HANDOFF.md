@@ -1,20 +1,18 @@
 # HANDOFF — DarkLite
 
 ## Done
-- **Large-Site Engine Latency Overhaul (`css-text-parser.js`, `sheet-text.js`, `sheet-engine.js`, `sheet-decl.js`, `css-value.js`, `color-math.js`, `var-graph.js`, `engine-sheets.js`, `engine-remote.js`, `engine.js`, `content.js`, `background.js`, `bg-host-cache.js`)**:
-  - Single-pass zero-AST streaming CSS text compiler with O(1) `COLOR_JUMP_RE` rule/block skipping, multi-rule clean-segment fast-forward (~41% of Gmail-scale CSS skipped in O(1)), SIMD `indexOf` brace-jumping `skipBalancedFast`, paren-aware unquoted `data:` handling, and cross-sheet `ThemeTransformer._rawBodyCache` (incl. `seen._all` resets & non-card `box-shadow`).
-  - Split `compileCssomStyleDecl` cold JIT hot-path + unified `CSSOM_PROP_CODE` table, eliminated per-rule `getFullSel` closures, skipped dead `forced-colors` / `-ms-high-contrast` `@media` blocks, and added lazy idle/resize flushing for non-matching `@media` blocks on large sheets.
-  - Added universal synchronous per-key raw-string `sessionStorage` delta caching (zero JSON CSS escaping, 1.5 MB/item, 3.5 MB total) for same-origin `<link>` (Apple/DeepL) and large `<style>` (Gmail), with exact `seen`-bitmask validation, `VarGraph.exportSheetDefs`/`importSheetDefs`, and pre-extracted shadow var uses (`u`).
-  - Added cross-tab host delta pre-hydration (`bg-host-cache.js`: `GET_HOST_DELTAS`/`PUT_HOST_DELTA` in parallel with `loadConfig()`, L1 RAM LRU + L2 Cache API) and fixed cross-origin `compiledCss` `allSeen` (`\x01`) reuse on Sheet #2+ (raised `putCompiledCache` cap to 2 MB).
-  - Added 6 regression tests in `tests/unit/perf-fastpaths.test.mjs`.
+- **CSS Compiler & Color Pipeline Overhaul (`css-text-parser.js`, `sheet-text.js`, `sheet-template.js`, `sheet-decl.js`, `sheet-engine.js`, `sheet-base-css.js`, `var-graph.js`, `color-math.js`, `css-value.js`)**:
+  - Eliminated O(N²) `indexOf('(')` in `scanFlatBodySlice` (bounded single-pass charCode loop with depth/quote tracking) and O(N²) `lastIndexOf(';')` in `sheet-text.js` flat scanner; tightened `COLOR_JUMP_RE` and routed quote-only blocks through the flat fast path.
+  - Expanded `canCacheBody` (flat + streaming, 4096 FIFO cap) to cache `DF_BG + DF_BORDER_*`, `DF_BORDER_COLOR`, `DF_BORDER_SIDE_MULTI`, `DF_BG_CLIP`, and `DF_SHADOW` (with `nc` guard); extracted `src/core/sheet-template.js` (`compileFromTemplate`, `groupEmittedRules`).
+  - Fixed `seen.bgImg` poisoning on solid `background: #hex` (`cacheTag === 3`), guarded `getMaterialIconFilter` on `.png`/`.svg`, reused `_geomZeroScratch`, merged adjacent CSSOM `@media`/`@supports`/`@layer` blocks, rounded `trgb` in `buildOverlayCss`, hoisted `compRatio` in `color-math.js`, raised `svgUriCache` to 512, and cached `VarGraph` `wKey`/`gKey`.
+- **Inline, Shadow DOM, Startup & Caching (`inline-engine.js`, `inline-style.js`, `inline-logos.js`, `engine.js`, `engine-dom.js`, `engine-shadow.js`, `engine-sheets.js`, `engine-curtain.js`, `content.js`, `page-hook.js`, `background.js`, `build.mjs`)**:
+  - Fixed `background.js` `resolveCssRequest` `rawL1Entry.css` L1 RAM cache bug; folded all 17 `ROLE.*` bits in `scripts/build.mjs`.
+  - Decoupled `_ensureLogoMixin()` from `_ensurePostPaintMixins()`, deferred `_ensureDomObserver()` until after `_scanInitialDom()`, added `COLOR_STYLE_ATTR_RE` pre-filter, O(1) `getElementsByTagName` QSA gates, `page-hook.js` append-length cache + `__dlVer` stamping, `_usePageArray` caching in `_setAdopted`, `hashStyleNode` zero-copy `<style>` hashing, `performance.getEntriesByName` pre-failed `<link>` curtain release, and skipped `GET_HOST_DELTAS` stall when `startedFromCache`.
 
 ## Current state
-- **Build & Lint**: `dist/chromium/` & `dist/firefox/` rebuilt cleanly; `node scripts/lint.mjs` 0 errors, 0 warnings across 63 JS/MJS + 6 JSON files.
-- **Tests**: **135/135 unit tests**, **28/28 Chromium MV3 E2E**, **9/9 Firefox 160 E2E**, and **10/10 Pillow visual checks** (`0.000/255` diff on photos & already-dark) passing.
-- **Benchmarks**:
-  - `tests/e2e/benchmark.mjs` Stress 10k rules: **`17.70 ms -> 6.70 ms`** (2.64x faster, 1.58x faster than naive regex clone); `insertRule` storm: `1.30 ms -> 0.70 ms`.
-  - Apple.com real 651 KB (8 `<link>`): Chromium COLD `34.4 -> 29.7 ms`, WARM **`27.2 -> 9.5 ms`** (`sheetsMs` **`22.9 -> 2.9 ms`**, 8/8 cached), NEW TAB **`10.6 ms`** (`3.1 ms` sheets); Firefox WARM **`9 ms`** (`6 ms` sheets, 8/8 cached).
-  - Gmail-scale 3.5 MB (4 Google Boq `<style>`): Chromium COLD **`80.2 -> 58.4 ms`**, WARM **`85.5 -> 15.6 ms`** (`sheetsMs` **`81.3 -> 9.7 ms`**, 4/4 cached), NEW TAB **`15.5 ms`** (`9.0 ms` sheets); Firefox COLD **`95 -> 82 ms`**, WARM **`24 ms`** (`21 ms` sheets, 4/4 cached).
+- **Build & Lint**: `dist/chromium/` & `dist/firefox/` (`352.8 KB` `content.js`, `196.6 KB` zip/xpi); `node scripts/lint.mjs` 0 errors, 1 warning (`css-text-parser.js` 916 lines).
+- **Tests**: **135/135 unit tests**, **15/15 Chromium CDP E2E**, **Chromium reload-cache & 9/9 v1.30 MV3**, **9/9 Firefox 160 E2E**, and **10/10 Pillow visual checks** (`0.000/255` diff on photos & already-dark) passing.
+- **Benchmarks (`tests/e2e/benchmark.mjs`)**: `news-portal` `2.40 ms` engine (`3.80 ms` total), `tailwind-shadcn` `1.70 ms` (`2.80 ms`), `spa-shadow-dom` `2.60 ms` (`5.40 ms`), `stress-10k` `6.90 ms` engine (`21.40 ms` total, `1.74x` vs naive clone), `rethemeMs` **`32.70 ms -> 24.90 ms`**.
 
 ## Next
-- Reload the updated extension build in Firefox/Brave (`dist/firefox/` or `dist/chromium/`) and verify real-world `mail.google.com` & `www.apple.com` telemetry via `node scripts/read-telemetry.mjs`.
+- Reload `dist/firefox/` or `dist/chromium/` in browser and verify live telemetry via `node scripts/read-telemetry.mjs`.

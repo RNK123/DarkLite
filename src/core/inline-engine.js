@@ -142,7 +142,7 @@ export class InlineEngine {
   _ensureLogoMixin() {
     if (!_logoMixed) {
       _logoMixed = true;
-      this._ensurePostPaintMixins();
+      this._ensureStyleMixin();
       Object.assign(InlineEngine.prototype, inlineLogoMethods);
     }
   }

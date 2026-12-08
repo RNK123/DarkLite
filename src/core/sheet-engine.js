@@ -638,7 +638,13 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
     const prevLen = out.length;
     walkList(ruleList, [...wrappers, hdr], parentSel, 0);
     if (out.length > prevLen) {
-      out.push(`${hdr}{${out.splice(prevLen).join('')}}`);
+      const inner = out.splice(prevLen).join('');
+      const prefix = `${hdr}{`;
+      if (out.length > 0 && out[out.length - 1].startsWith(prefix) && out[out.length - 1].endsWith('}')) {
+        out[out.length - 1] = out[out.length - 1].slice(0, -1) + inner + '}';
+      } else {
+        out.push(`${prefix}${inner}}`);
+      }
     }
   }
 

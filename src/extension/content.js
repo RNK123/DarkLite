@@ -313,10 +313,10 @@ if (isHtmlDoc && !window.__darkliteStarted) {
 
   // 2. Load authoritative config from extension storage (and pre-hydrate cross-tab host delta cache in parallel!)
   const isHttpHost = !!(engine.host && (location.protocol === 'http:' || location.protocol === 'https:'));
-  const hostDeltaPromise = isHttpHost
+  const hostDeltaPromise = (!startedFromCache && isHttpHost)
     ? Promise.race([
         sendRuntimeMessage({ type: 'GET_HOST_DELTAS', host: engine.host }).then((r) => (r && Array.isArray(r.entries) ? r.entries : null)),
-        new Promise((r) => setTimeout(() => r(null), 25)),
+        new Promise((r) => setTimeout(() => r(null), document.readyState === 'loading' ? 2 : 4)),
       ])
     : Promise.resolve(null);
 

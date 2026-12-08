@@ -17,6 +17,16 @@ for (let i = 0; i < 256; i++) {
   HEX_BYTE[i] = i < 16 ? '0' + i.toString(16) : i.toString(16);
 }
 
+function compRatio(fg, alpha, bgc, blum) {
+  const inv = 1 - alpha;
+  const clum = relativeLuminance(
+    fg[0] * alpha + bgc[0] * inv,
+    fg[1] * alpha + bgc[1] * inv,
+    fg[2] * alpha + bgc[2] * inv
+  );
+  return clum > blum ? (clum + 0.05) / (blum + 0.05) : (blum + 0.05) / (clum + 0.05);
+}
+
 const YELLOW_ROT_COS = Math.cos((-9 * Math.PI) / 180);
 const YELLOW_ROT_SIN = Math.sin((-9 * Math.PI) / 180);
 const RAD_TO_DEG = 180 / Math.PI;
@@ -478,15 +488,6 @@ export class ThemeTransformer {
         const targetBg = a >= 0.55 ? this.minTextContrast : 4.55;
         const targetElev = a >= 0.55 ? (this.minElevatedContrast ?? 4.5) : 4.1;
         let rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
-        const compRatio = (fg, alpha, bgc, blum) => {
-          const inv = 1 - alpha;
-          const clum = relativeLuminance(
-            fg[0] * alpha + bgc[0] * inv,
-            fg[1] * alpha + bgc[1] * inv,
-            fg[2] * alpha + bgc[2] * inv
-          );
-          return clum > blum ? (clum + 0.05) / (blum + 0.05) : (blum + 0.05) / (clum + 0.05);
-        };
         let ratioBg = compRatio(rgb, outAlpha, this.bgRgb, this.bgLum);
         let ratioElev = compRatio(rgb, outAlpha, elevRgb, elevLum);
         for (let iter = 0; iter < 12 && (ratioBg < targetBg || ratioElev < targetElev); iter++) {
@@ -494,7 +495,7 @@ export class ThemeTransformer {
             outL = Math.min(0.97, outL + 0.045);
             rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
           } else if (outAlpha < 0.88) {
-            outAlpha = Math.min(0.88, +(outAlpha + 0.06).toFixed(3));
+            outAlpha = Math.min(0.88, Math.round((outAlpha + 0.06) * 1000) / 1000);
           } else {
             break;
           }

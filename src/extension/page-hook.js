@@ -60,13 +60,31 @@
   if (proto) {
     const origInsert = proto.insertRule;
     if (typeof origInsert === 'function') {
+      let lastAppendSheet = null;
+      let lastAppendLen = -1;
       proto.insertRule = function (rule, index) {
         if (this.__dlOwned) return origInsert.call(this, rule, index);
         const needCheck = !(queued && forceDirty);
-        const len = needCheck && this.cssRules ? this.cssRules.length : 0;
+        let len = 0;
+        if (needCheck) {
+          if (this === lastAppendSheet && index === lastAppendLen) {
+            len = lastAppendLen;
+          } else {
+            len = this.cssRules ? this.cssRules.length : 0;
+          }
+        }
         const res = origInsert.call(this, rule, index);
         // Per CSSOM spec, omitting index inserts at 0 (only an append when sheet was empty!)
         const isAppend = needCheck && (index === undefined ? len === 0 : index >= len);
+        if (isAppend) {
+          lastAppendSheet = this;
+          lastAppendLen = len + 1;
+          queueMicrotask(() => { if (lastAppendSheet === this) { lastAppendSheet = null; lastAppendLen = -1; } });
+        } else {
+          lastAppendSheet = null;
+          lastAppendLen = -1;
+          this.__dlVer = (this.__dlVer || 0) + 1;
+        }
         notifyCssom(!isAppend);
         return res;
       };
@@ -76,7 +94,10 @@
     if (typeof origDelete === 'function') {
       proto.deleteRule = function (index) {
         const res = origDelete.call(this, index);
-        if (!this.__dlOwned) notifyCssom(true);
+        if (!this.__dlOwned) {
+          this.__dlVer = (this.__dlVer || 0) + 1;
+          notifyCssom(true);
+        }
         return res;
       };
     }
@@ -85,7 +106,10 @@
     if (typeof origReplaceSync === 'function') {
       proto.replaceSync = function (text) {
         const res = origReplaceSync.call(this, text);
-        if (!this.__dlOwned) notifyCssom(true);
+        if (!this.__dlOwned) {
+          this.__dlVer = (this.__dlVer || 0) + 1;
+          notifyCssom(true);
+        }
         return res;
       };
     }

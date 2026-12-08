@@ -3,6 +3,7 @@
 // or lossy CSSOM pending-substitution shorthands (small pages skip parsing/compiling this module!).
 
 import { ROLE, isShadowVar, PROP_ROLE } from './constants.js';
+import { compileFromTemplate } from './sheet-template.js';
 import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
 import {
   scanCssText,
@@ -399,7 +400,22 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     return parts.join('');
   }
 
-  // Ultra-fast flat-template re-theme path: recompiles ONLY deduplicated unique bodies (~60-340 instead of 2,500+!)
+  // Ultra-fast template re-theme path: recompiles ONLY deduplicated unique bodies (~60-340 instead of 2,500+!)
+  if (preScanned && preScanned.template) {
+    const emptyWrappers = [];
+    const css = compileFromTemplate(
+      preScanned,
+      (decls, sel, gFlags, dFlags) => emitDecls(decls, sel, emptyWrappers, gFlags, dFlags),
+      stats,
+    );
+    return {
+      css,
+      scanned: preScanned,
+      layerStatements: preScanned.layerStatements || [],
+      crossOriginImports: preScanned.crossOriginImports || [],
+      stats,
+    };
+  }
   if (preScanned && preScanned.flat) {
     const { uniqueBodies, ruleRefs, complexRules } = preScanned;
     const emptyWrappers = [];
@@ -457,8 +473,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
 
       let selStart = cssText.lastIndexOf('}', open - 1);
       selStart = selStart < prevClose ? prevClose : selStart + 1;
-      const semiBefore = cssText.lastIndexOf(';', open - 1);
-      if (semiBefore >= selStart) selStart = semiBefore + 1;
+      for (let p = open - 1; p >= selStart; p--) {
+        if (cssText.charCodeAt(p) === 59) { selStart = p + 1; break; }
+      }
 
       const bodyLen = close - open - 1;
       let rawBody = null;
@@ -501,17 +518,19 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         stats.totalRules++;
         const sel = cssText.slice(selStart, open).trim();
         if (sel) {
+          const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
           const canCacheBody = rawBody !== null &&
             !flatRes.hasVarDef &&
             flatRes.gFlags === 0 &&
-            (flatRes.dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_SHADOW | DF_BORDER_COLOR | DF_BORDER_SIDE_MULTI)) === 0 &&
-            !((flatRes.dFlags & DF_BG) !== 0 && (flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) !== 0) &&
-            !((flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) === (DF_BORDER_SIDE | DF_BORDER_FULL)) &&
-            bodyCache.size < 512;
+            (flatRes.dFlags & (DF_STROKE | DF_FILL)) === 0 &&
+            (!hasShadowOnly || !isNonCardShadowSelector(sel)) &&
+            rawBody.indexOf('color-scheme') === -1 && rawBody.indexOf('COLOR-SCHEME') === -1 &&
+            rawBody.indexOf('url(') === -1 && rawBody.indexOf('URL(') === -1;
 
           let body;
           let storedIdx = -1;
           if (canCacheBody) {
+            if (bodyCache.size >= 4096) bodyCache.delete(bodyCache.keys().next().value);
             const prevSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
               (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0) | (seen.bgUrl ? 128 : 0);
             let capUses = null;
@@ -687,17 +706,13 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         const canCacheBody = rawBody !== null &&
           !flatRes.hasVarDef &&
           flatRes.gFlags === 0 &&
-          (flatRes.dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_SIDE_MULTI)) === 0 &&
-          !((flatRes.dFlags & DF_BG) !== 0 && (flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR | DF_SHADOW)) !== 0) &&
-          !((flatRes.dFlags & DF_SHADOW) !== 0 && (flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR)) !== 0) &&
-          !((flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) === (DF_BORDER_SIDE | DF_BORDER_FULL)) &&
-          ((flatRes.dFlags & DF_BORDER_COLOR) === 0 || (rawBody.indexOf('transparent') === -1 && rawBody.indexOf('TRANSPARENT') === -1)) &&
+          (flatRes.dFlags & (DF_STROKE | DF_FILL)) === 0 &&
           (!hasShadowOnly || !isNonCardShadowSelector(sel)) &&
           rawBody.indexOf('color-scheme') === -1 && rawBody.indexOf('COLOR-SCHEME') === -1 &&
-          rawBody.indexOf('url(') === -1 && rawBody.indexOf('URL(') === -1 &&
-          sharedBodyCache.size < 2048;
+          rawBody.indexOf('url(') === -1 && rawBody.indexOf('URL(') === -1;
         let body;
         if (canCacheBody) {
+          if (sharedBodyCache.size >= 4096) sharedBodyCache.delete(sharedBodyCache.keys().next().value);
           let capUses = null;
           const cb = (vn, vr) => {
             if (!capUses) capUses = [];

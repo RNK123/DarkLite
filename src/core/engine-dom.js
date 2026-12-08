@@ -70,7 +70,26 @@ export const domMethods = {
     if (body.shadowRoot) this._processShadowRoot(body.shadowRoot);
 
     const smartIcons = this.inlineEngine.smartIcons;
-    const els = body.querySelectorAll('[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,text,marker,image,img,iframe');
+    const isRealDom = typeof body.children === 'object' && typeof body.getElementsByTagName === 'function';
+    let qsaSel = '[style]';
+    if (!isRealDom) {
+      qsaSel = '[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,text,marker,image,img,iframe';
+    } else {
+      if (body.getElementsByTagName('svg').length > 0) {
+        qsaSel += ',svg,text,marker,image,[fill],[stroke],[flood-color]';
+      }
+      if (smartIcons && body.getElementsByTagName('img').length > 0) {
+        qsaSel += ',img';
+      }
+      if (body.getElementsByTagName('iframe').length > 0) {
+        qsaSel += ',iframe';
+      }
+      if (body.getElementsByTagName('table').length > 0 || body.getElementsByTagName('font').length > 0 ||
+          body.getElementsByTagName('hr').length > 0 || body.getElementsByTagName('marquee').length > 0) {
+        qsaSel += ',[bgcolor],[text],[color]';
+      }
+    }
+    const els = body.querySelectorAll(qsaSel);
     const n = els.length;
     if (n > 0) {
       const useBudget = n > 180;

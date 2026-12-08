@@ -76,6 +76,13 @@ export const curtainMethods = {
       // Never block first-paint darkening waiting on webfont / icon-font stylesheets (they have no theme canvas!)
       if (href && SKIP_PROBE_WAIT_RE.test(href)) continue;
       if (!link.sheet) {
+        if (href && typeof performance !== 'undefined' && typeof performance.getEntriesByName === 'function') {
+          const entries = performance.getEntriesByName(href, 'resource');
+          if (entries && entries.length > 0 && entries[entries.length - 1].responseEnd > 0) {
+            this.failedLinks.add(link);
+            continue;
+          }
+        }
         this._watchStylesheetLink(link);
         return true;
       }

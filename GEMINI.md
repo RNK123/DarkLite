@@ -2,13 +2,13 @@
 
 Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual color transforms + CSSOM delta `adoptedStyleSheets`).
 
-## Commands (wrap heavy runs with `bg-build`)
-- Build: `bg-build npm run build` (`node scripts/build.mjs`)
-- Unit tests: `bg-build npm run test:unit` (`node --test tests/unit/*.test.mjs`)
+## Commands (`npm` is not installed; invoke `node`/`python3` directly, wrap heavy runs with `bg-build`)
+- Build: `bg-build node scripts/build.mjs`
+- Unit tests: `bg-build node --test tests/unit/*.test.mjs`
 - Targeted test: `node --test tests/unit/<name>.test.mjs`
-- Benchmarks: `bg-build npm run bench` (`node tests/e2e/benchmark.mjs`)
-- E2E / visual: `bg-build npm run test:cdp`, `bg-build npm run test:firefox`, `npm run verify:visual`
-- Full suite: `bg-build npm test`
+- Benchmarks: `bg-build node tests/e2e/benchmark.mjs`
+- E2E / visual: `bg-build node tests/e2e/cdp-test.mjs`, `bg-build node tests/e2e/firefox-test.mjs`, `python3 tests/e2e/verify-screenshots.py`
+- Full suite: `bg-build bash -c 'node scripts/build.mjs && node --test tests/unit/*.test.mjs && node tests/e2e/cdp-test.mjs && node tests/e2e/chromium-reload-cache.mjs && node tests/e2e/chromium-v130-mv3.mjs && node tests/e2e/firefox-test.mjs && python3 tests/e2e/verify-screenshots.py'`
 
 ## Architecture & Hot Paths
 - `src/core/`:

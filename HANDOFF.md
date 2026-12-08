@@ -13,11 +13,13 @@
   - Hooked `Document.prototype.adoptedStyleSheets` & `ShadowRoot.prototype.adoptedStyleSheets`, fixed 1-arg `insertRule(rule)` index-0 bug, extracted `src/core/engine-shadow.js` with unified multi-sheet `VarGraph` + cross-origin `<link>` fetching + shadow post-paint scanning.
   - Fixed `light-dark(var(...), var(...))` dark-branch var rewriting (fixes MDN Shadow DOM `77 -> 100`), `color-mix()` nested `light-dark()` double-transform, `@import` cascade order + `layer()`/`supports()`, `@property` `initial-value`, prelude-less `@scope`, `dark-detect.js` white-wrapper check, raised remote CSS cap to 4 MB, and bumped `computeThemeHash` `c6` -> `c7`.
 - **Phase 4 — Frame Checks in Visual Audit (`visual-audit.js`)**:
-  - Added `double-frame`, `harsh-synthetic-rim`, and `phantom-white-border` detectors (`extra-frame` category) and unit tests (+23 new tests across Phases 1–4).
+  - Added `double-frame`, `harsh-synthetic-rim`, and `phantom-white-border` detectors (`extra-frame` category) and unit tests (+24 new tests across Phases 1–4).
+- **Initial DOM / Shadow SVG `<image>` Scan & `ai-2027.com` Tooltip Fix (`engine-dom.js`, `engine-shadow.js`, `inline-engine.js`, `site-rules.js`)**:
+  - Added missing `text,marker,image` to `_scanInitialDom`, `_walkShadowElementsFast`, and `href` mutation handler on SVG `<image>` so SSR/pre-existing SVG `<image href="*.svg">` icons (e.g. `/openai.svg`, `/world.svg`, `/china.svg` on `ai-2027.com`) are inverted reliably; added targeted opaque surface fix for `ai-2027.com`'s bg-less Floating UI tooltip.
 
 ## Current state
 - **Build & Lint**: `dist/chromium/` & `dist/firefox/` rebuilt cleanly; `node scripts/lint.mjs` 0 errors, 0 warnings across 62 JS/MJS + 6 JSON files.
-- **Tests**: **125/125 unit tests**, **28/28 Chromium MV3 E2E**, **9/9 Firefox 160 E2E**, and **10/10 Pillow visual checks** (`0.000/255` diff on photos & already-dark) passing.
+- **Tests**: **126/126 unit tests**, **28/28 Chromium MV3 E2E**, **9/9 Firefox 160 E2E**, and **10/10 Pillow visual checks** (`0.000/255` diff on photos & already-dark) passing.
 - **Multi-site live visual audit (`tests/e2e/audit-report/REPORT.md`)**: **98.7/100 avg** across 19 live sites (**0 high, 0 medium** DOM issues — **100/100** DOM score on every active site including MDN `77 -> 100`, W3C CSS `86 -> 100`, Stripe Docs `86 -> 100`).
 
 ## Next

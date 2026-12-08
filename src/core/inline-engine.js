@@ -15,7 +15,7 @@ import /*@lazy*/ { inlineBackdropMethods } from './inline-backdrops.js';
 export const LEGACY_COLOR_TAGS = new Set([
   'BODY', 'TABLE', 'TR', 'TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'FONT', 'HR', 'BASEFONT', 'MARQUEE',
 ]);
-export const UI_CHROME_SELECTOR = 'button,a,[role="button"],summary,label,header,nav';
+export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],summary,label,header,nav,aside';
 const INLINE_SELECTOR = '[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,text,marker,image';
 const FRAME_BUDGET_MS = 3.5;
 

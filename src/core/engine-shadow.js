@@ -92,7 +92,8 @@ export const shadowMethods = {
         } else if (el.hasAttribute('style')) {
           this.inlineEngine.processElement(el, tag);
         } else if (tag.charCodeAt(0) >= 97 && el.namespaceURI === 'http://www.w3.org/2000/svg') {
-          if (el.hasAttribute('fill') || el.hasAttribute('stroke') || el.hasAttribute('stop-color') || el.hasAttribute('flood-color')) {
+          if (tag === 'image' || tag === 'text' || tag === 'marker' ||
+              el.hasAttribute('fill') || el.hasAttribute('stroke') || el.hasAttribute('stop-color') || el.hasAttribute('flood-color')) {
             this.inlineEngine.processElement(el, tag);
           }
         } else if (LEGACY_COLOR_TAGS.has(tag)) {

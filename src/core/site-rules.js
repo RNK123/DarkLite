@@ -56,6 +56,12 @@ const SITE_FIXES = [
     // DeepL navy (#0F2B46) logo served as cross-origin SVG/PNG <img> (tainted canvas cannot be pixel-probed)
     css: 'img[src*="deepl" i][src*="logo" i]:not([data-dl-inv="1"]),img[alt*="DeepL" i][src$=".svg" i]:not([data-dl-inv="1"]),header a img[src*="logo" i][src$=".svg" i]:not([data-dl-inv="1"]){filter:invert(0.88) hue-rotate(180deg) brightness(1.08)!important}',
   },
+  {
+    hosts: ['ai-2027.com'],
+    // ai-2027.com omits a background class on its Floating UI dashboard tooltip (`border-[1.5px] border-black max-w-[300px]`),
+    // causing underlying article prose to bleed through when it flips left over the text column.
+    css: 'div.rounded-lg.font-mono.border-\\[1\\.5px\\].border-black.max-w-\\[300px\\]{background-color:var(--_dl-b-vivid-background,#1c1f22)!important;z-index:50}',
+  },
 ];
 
 const CANVAS_APP_SET = new Set(CANVAS_APP_HOSTS);

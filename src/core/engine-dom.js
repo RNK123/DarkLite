@@ -70,7 +70,7 @@ export const domMethods = {
     if (body.shadowRoot) this._processShadowRoot(body.shadowRoot);
 
     const smartIcons = this.inlineEngine.smartIcons;
-    const els = body.querySelectorAll('[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,img,iframe');
+    const els = body.querySelectorAll('[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,text,marker,image,img,iframe');
     const n = els.length;
     if (n > 0) {
       const useBudget = n > 180;
@@ -303,6 +303,9 @@ export const domMethods = {
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(el)) continue;
           if (m.attributeName === 'style') this.inlineEngine.markExternalStyleMutation(el);
           if (m.attributeName === 'style' || m.attributeName === 'bgcolor' || m.attributeName === 'color' || m.attributeName === 'fill' || m.attributeName === 'stroke') {
+            this.pendingInlineNodes.push(el);
+          } else if (m.attributeName === 'href' && el.tagName === 'image' && el.namespaceURI === 'http://www.w3.org/2000/svg') {
+            if (this.inlineEngine.probedImgs) this.inlineEngine.probedImgs.delete(el);
             this.pendingInlineNodes.push(el);
           } else if (el.tagName === 'LINK' && (m.attributeName === 'href' || m.attributeName === 'disabled' || m.attributeName === 'rel' || m.attributeName === 'media')) {
             if (/\bstylesheet\b/i.test(el.getAttribute('rel') || '') && !el.disabled) {

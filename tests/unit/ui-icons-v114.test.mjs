@@ -7,6 +7,8 @@ import { rewriteCssValue } from '../../src/core/css-value.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { compileCssText, buildBaseCss } from '../../src/core/sheet-engine.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
+import { domMethods } from '../../src/core/engine-dom.js';
+import { getSiteFixCss } from '../../src/core/site-rules.js';
 
 function lumOf(css) {
   const c = parseColor(css);
@@ -264,5 +266,40 @@ describe('v1.1.4 UI Icons & Hamburger Bars — CSS Renderer', () => {
       if (prevWin === undefined) delete globalThis.window;
       else globalThis.window = prevWin;
     }
+  });
+
+  it('scans SSR/initial SVG <image>, <text>, and <marker> in _scanInitialDom and backs ai-2027.com transparent tooltip', () => {
+    let queriedSel = '';
+    const processed = [];
+    const svgImage = { tagName: 'image', hasAttribute: () => false };
+    const body = {
+      tagName: 'BODY',
+      hasAttribute: () => false,
+      querySelectorAll: (sel) => { queriedSel = sel; return [svgImage]; },
+      getElementsByTagName: () => [],
+    };
+    const fakeEngine = {
+      ...domMethods,
+      active: true,
+      mode: 'dynamic',
+      doc: { documentElement: { hasAttribute: () => false } },
+      inlineEngine: {
+        smartIcons: true,
+        processElement: (el, tag) => processed.push(tag || el.tagName),
+        enqueue: () => {},
+        checkImage: () => {},
+      },
+      _checkIframe: () => {},
+      _processShadowRoot: () => {},
+    };
+    fakeEngine._scanInitialDom(body);
+    assert.ok(queriedSel.includes(',image,'), `_scanInitialDom selector must include SVG image: ${queriedSel}`);
+    assert.ok(queriedSel.includes(',text,'), `_scanInitialDom selector must include SVG text: ${queriedSel}`);
+    assert.ok(queriedSel.includes(',marker,'), `_scanInitialDom selector must include SVG marker: ${queriedSel}`);
+    assert.ok(processed.includes('image'), '_scanInitialDom must process pre-existing SVG <image> elements');
+
+    const fixCss = getSiteFixCss('ai-2027.com');
+    assert.ok(fixCss.includes('max-w-\\[300px\\]') && fixCss.includes('background-color:'),
+      `ai-2027.com site fix must give its borderless-bg Floating UI tooltip an opaque surface: ${fixCss}`);
   });
 });

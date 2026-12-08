@@ -6,6 +6,7 @@ import { ThemeTransformer, relativeLuminance } from '../../src/core/color-math.j
 import { rewriteCssValue } from '../../src/core/css-value.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { compileCssText, buildBaseCss } from '../../src/core/sheet-engine.js';
+import { InlineEngine } from '../../src/core/inline-engine.js';
 
 function lumOf(css) {
   const c = parseColor(css);
@@ -101,5 +102,96 @@ describe('v1.1.4 UI Icons & Hamburger Bars — CSS Renderer', () => {
     const s = res.css.match(/\.stroke-black\{stroke:\s*(#[0-9a-f]{6}|rgba?\([^)]+\))/i);
     assert.ok(f && lumOf(f[1]) > 0.45, `.fill-black should lift to light: ${res.css}`);
     assert.ok(s && lumOf(s[1]) > 0.45, `.stroke-black should lift to light: ${res.css}`);
+  });
+
+  it('darkens strokeless white chart knockout circles and inverts monochrome SVG <image> icons', async () => {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const makeSvgNode = (tag, attrs = {}, children = [], rect = null) => {
+      const attrMap = new Map(Object.entries(attrs));
+      const el = {
+        nodeType: 1,
+        tagName: tag,
+        namespaceURI: SVG_NS,
+        isConnected: true,
+        style: {},
+        children,
+        get childElementCount() { return children.length; },
+        ownerSVGElement: null,
+        parentElement: null,
+        getAttribute(k) { return attrMap.has(k) ? attrMap.get(k) : null; },
+        setAttribute(k, v) { attrMap.set(k, String(v)); },
+        removeAttribute(k) { attrMap.delete(k); },
+        hasAttribute(k) { return attrMap.has(k); },
+        closest() { return null; },
+        getBoundingClientRect() { return rect || { width: 430, height: 130 }; },
+        querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+          const tags = sel.split(',').map((s) => s.trim().toLowerCase());
+          const out = [];
+          const walk = (n) => {
+            for (const c of n.children) {
+              if (tags.includes(c.tagName.toLowerCase())) out.push(c);
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        },
+      };
+      for (const c of children) c.parentElement = el;
+      return el;
+    };
+
+    const line = makeSvgNode('path', { d: 'M0,100 L400,20', stroke: '#333', fill: 'none' });
+    const knockout = makeSvgNode('circle', { r: '10', fill: 'white' });
+    const strokedDot = makeSvgNode('circle', { r: '4', fill: 'white', stroke: '#2563eb' });
+    const monoDataUri = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><path d="M1 1 L9 9" fill="#000"/></svg>');
+    const svgImg = makeSvgNode('image', { href: monoDataUri, width: '14', height: '14' });
+    const photoImg = makeSvgNode('image', { href: '/photo.jpg', width: '100', height: '100' });
+    const svgRoot = makeSvgNode('svg', {}, [line, knockout, strokedDot, svgImg, photoImg], { width: 430, height: 130 });
+    for (const c of [line, knockout, strokedDot, svgImg, photoImg]) c.ownerSVGElement = svgRoot;
+
+    const eng = new InlineEngine(tr, null, { smartIcons: true });
+    eng.processElement(knockout);
+    eng.processElement(strokedDot);
+    eng.processElement(svgImg);
+    eng.processElement(photoImg);
+
+    assert.equal(knockout.getAttribute('fill'), tr.bgCss, 'Strokeless white knockout circle should darken to bgCss');
+    assert.equal(strokedDot.getAttribute('fill'), 'white', 'Stroked circle should not be treated as a strokeless knockout');
+    assert.equal(svgImg.getAttribute('data-dl-inv'), '1', 'Monochrome dark SVG <image> should be inverted');
+    assert.equal(photoImg.getAttribute('data-dl-inv'), null, 'Raster photo <image> should not be inverted');
+  });
+
+  it('allows compact solid monochrome badges (12x12 bg-black) in _isEligibleInvControl while rejecting thin rules', () => {
+    const makeBox = (w, h, hasSvg = false) => ({
+      nodeType: 1,
+      tagName: 'DIV',
+      isConnected: true,
+      className: 'w-[12px] h-[12px] rounded-sm bg-black',
+      id: '',
+      textContent: '',
+      childElementCount: hasSvg ? 1 : 0,
+      getAttribute() { return null; },
+      closest() { return null; },
+      getBoundingClientRect() { return { width: w, height: h }; },
+      querySelector(sel) { return sel === 'svg' && hasSvg ? {} : null; },
+      querySelectorAll() { return []; },
+    });
+
+    const eng = new InlineEngine(tr, null, { smartIcons: true });
+    eng._ensurePostPaintMixins();
+
+    const emptySquare = eng._isEligibleInvControl(makeBox(12, 12, false), 1440);
+    assert.ok(emptySquare && emptySquare.isSolidBadge, '12x12 empty bg-black badge should be eligible as isSolidBadge');
+
+    const iconSquare = eng._isEligibleInvControl(makeBox(12, 12, true), 1440);
+    assert.ok(iconSquare && iconSquare.hasSvgIcon && !iconSquare.isSolidBadge, '12x12 bg-black icon badge should be eligible as hasSvgIcon');
+
+    const thinRule = eng._isEligibleInvControl(makeBox(120, 2, false), 1440);
+    assert.equal(thinRule, null, '120x2 thin divider rule must NOT be eligible');
+
+    const wideEmptyBar = eng._isEligibleInvControl(makeBox(80, 12, false), 1440);
+    assert.equal(wideEmptyBar, null, 'Wide 80x12 empty bar must NOT be eligible as isSolidBadge');
   });
 });

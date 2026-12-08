@@ -168,11 +168,20 @@ export const inlineControlMethods = {
     if (!el.getBoundingClientRect) return null;
     const rect = el.getBoundingClientRect();
     const maxW = Math.min(680, vw * 0.88);
-    if (rect.height < 18 || rect.height > 84 || rect.width < 20 || rect.width > maxW) return null;
+    if (rect.height < 8 || rect.height > 84 || rect.width < 8 || rect.width > maxW) return null;
 
     const hasText = !!(el.textContent && el.textContent.trim().length > 0);
     const hasSvgIcon = !hasText && !!(el.querySelector && el.querySelector('svg'));
-    if (!hasText && !hasSvgIcon) return null;
+    const isSolidBadge =
+      !hasText &&
+      !hasSvgIcon &&
+      el.childElementCount === 0 &&
+      rect.width <= 32 &&
+      rect.height <= 32 &&
+      Math.max(rect.width, rect.height) <= Math.min(rect.width, rect.height) * 2.5;
+    if (!hasText && !hasSvgIcon && !isSolidBadge) return null;
+    if (hasText && (rect.height < 18 || rect.width < 20)) return null;
+    if (hasSvgIcon && (rect.height < 10 || rect.width < 10)) return null;
 
     if (el.querySelector) {
       if (el.querySelector('h1,h2,h3,table,video,pre,code')) return null;
@@ -183,7 +192,7 @@ export const inlineControlMethods = {
       }
       if (el.querySelectorAll('div,p,section,article,ul,li').length > 6) return null;
     }
-    return { hasText, hasSvgIcon };
+    return { hasText, hasSvgIcon, isSolidBadge };
   },
 
   _invCtrlSig(el) {
@@ -257,7 +266,7 @@ export const inlineControlMethods = {
           continue;
         }
         checks++;
-        verifyList.push({ el, sig, alreadyMarked: true, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon });
+        verifyList.push({ el, sig, alreadyMarked: true, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon, isSolidBadge: info.isSolidBadge });
         continue;
       }
 
@@ -290,12 +299,12 @@ export const inlineControlMethods = {
       }
       checks++;
 
-      if (!this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36)) {
+      if (!info.isSolidBadge && !this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36)) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
         continue;
       }
 
-      verifyList.push({ el, sig, alreadyMarked: false, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon });
+      verifyList.push({ el, sig, alreadyMarked: false, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon, isSolidBadge: info.isSolidBadge });
     }
 
     if (verifyList.length === 0) return;
@@ -355,7 +364,7 @@ export const inlineControlMethods = {
           const obgSpread = Math.max(obg[0], obg[1], obg[2]) - Math.min(obg[0], obg[1], obg[2]);
           if (obgLum >= 0.095 || obgSpread >= 26) continue;
 
-          if (this._readControlFgIsLightNeutral(el, item.hasText, item.hasSvgIcon, 0.62, 28)) {
+          if (item.isSolidBadge || this._readControlFgIsLightNeutral(el, item.hasText, item.hasSvgIcon, 0.62, 28)) {
             // Only invert monochrome dark controls that originally sat on a LIGHT surrounding surface.
             // Dark buttons inside dark popovers/cards/iframes (e.g. Google Account Switcher in Gmail)
             // are already dark-mode surfaces and must NEVER be flipped to bright `#d6d8da` pills!

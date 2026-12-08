@@ -78,10 +78,11 @@ export const inlineSvgMethods = {
       const isGraphicDoc = (svgRoot.getAttribute('role') || '').toLowerCase() === 'graphics-document';
       const textCount = svgRoot.querySelectorAll('text').length;
       const hasDiagramHint = DIAGRAM_HINT_RE.test(hintStr);
+      const hasChartMedia = !!svgRoot.querySelector('image') && !!svgRoot.querySelector('path,line,polyline');
 
       if (hasMarker || hasForeign || isGraphicDoc || textCount >= 3 ||
           (textCount >= 2 && !!svgRoot.querySelector('rect,line,polyline,polygon')) ||
-          hasDiagramHint) {
+          hasDiagramHint || hasChartMedia) {
         ensureSize();
         const isTinyIcon = w > 0 && h > 0 && w <= 64 && h <= 64 && !hasMarker && !hasForeign;
         if (!isTinyIcon && (
@@ -90,7 +91,7 @@ export const inlineSvgMethods = {
           isGraphicDoc ||
           textCount >= 3 ||
           (textCount >= 2 && !!svgRoot.querySelector('rect,line,polyline,polygon')) ||
-          (hasDiagramHint && (textCount > 0 || w > 80 || h > 80))
+          ((hasDiagramHint || hasChartMedia) && (textCount > 0 || w > 80 || h > 80))
         )) {
           kind = 'diagram';
         }
@@ -223,6 +224,13 @@ export const inlineSvgMethods = {
           if (isLightNeutral) return lum > 0.94 ? 'ELEVATED' : ROLE.BG;
           if (isVeryLightPastel) return ROLE.BG;
         }
+        // Strokeless light-neutral circles in charts/diagrams (e.g. white knockout halos behind chart
+        // icons or hollow-ring inner cutouts like `<circle r="10" fill="white">`) blend into a light
+        // canvas; darken them to `ROLE.BG` so they don't render as bright white blobs on dark charts.
+        if (tagLower === 'circle' && isLightNeutral) {
+          const st = (el.getAttribute('stroke') || '').trim().toLowerCase();
+          if (!st || st === 'none' || st === 'transparent') return ROLE.BG;
+        }
         // Small dark neutral chart markers (scatter dots, OpenAI markers, small polygons, arrowhead paths)
         const isSmallDot =
           (tagLower === 'circle' && parseFloat(el.getAttribute('r') || '0') <= 14) ||
@@ -316,6 +324,27 @@ export const inlineSvgMethods = {
     if (el.closest && el.closest('mask,clipPath,[data-dl-on-light="1"],[data-dl-inv-ctrl="1"]')) return;
 
     const tagLower = el.tagName.toLowerCase();
+
+    // SVG `<image href="*.svg">` or `data:image/svg+xml` icons (e.g. chart series markers):
+    // inspect external/data-URI SVG text and invert dark monochrome icons on dark surfaces.
+    if (tagLower === 'image') {
+      if (this.smartIcons && !this.probedImgs.has(el)) {
+        const href = (el.getAttribute('href') || el.getAttribute('xlink:href') || '').trim();
+        if (href) {
+          if (/^data:image\/svg\+xml/i.test(href) && href.length < 8192) {
+            this.probedImgs.add(el);
+            this._ensureLogoMixin();
+            if (this._isDarkMonochromeSvgDataUri(href)) this._markInverted(el);
+          } else if (/\.svg(?:[?#]|$)/i.test(href)) {
+            this.probedImgs.add(el);
+            this._ensureLogoMixin();
+            this._ensurePostPaintMixins();
+            this._inspectExternalSvgAndInvert(el, href, '');
+          }
+        }
+      }
+      return;
+    }
 
     // SVG `color` presentation attribute (`<svg color="#000"><path fill="currentColor"/></svg>`)
     if (el.hasAttribute('color')) {

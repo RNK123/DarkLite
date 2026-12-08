@@ -4,6 +4,7 @@ const STRINGS = {
   fr: {
     subtitle: 'Mode sombre dynamique',
     options: 'Options avancées',
+    auditPage: 'Auditer le rendu visuel de cette page',
     globalOff: 'Désactivé',
     internalPage: 'Page interne du navigateur',
     statusActive: 'Actif',
@@ -107,6 +108,7 @@ const STRINGS = {
   en: {
     subtitle: 'Dynamic dark mode',
     options: 'Advanced options',
+    auditPage: 'Audit visual rendering on this page',
     globalOff: 'Disabled',
     internalPage: 'Internal browser page',
     statusActive: 'Active',

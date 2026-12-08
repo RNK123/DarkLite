@@ -5,19 +5,7 @@
 import { ROLE, isShadowVar } from './constants.js';
 import { splitWhitespaceTopLevel } from './color-parse.js';
 import { mightBeColorVarValue } from './css-value.js';
-import {
-  scanCssText,
-  DF_BG_CLIP,
-  DF_MASK,
-  DF_SHADOW,
-  DF_PAINT_ORDER,
-  DF_STROKE,
-  DF_FILL,
-  DF_BORDER_SIDE,
-  DF_BORDER_FULL,
-  DF_BORDER_COLOR,
-  DF_BG,
-} from './css-text-parser.js';
+import /*@lazy*/ { compileCssText as _compileCssText } from './sheet-text.js';
 import {
   LONGHAND_TO_SHORTHAND,
   BORDER_SIDE_COLOR_PROPS,
@@ -46,17 +34,105 @@ import {
   hasElevatedDropShadow,
   resolveRoleOverride,
   rewriteDeclaration,
+  shouldSkipMaterialIconFilter,
 } from './sheet-decl.js';
 import { buildOverlayCss, buildBaseCss, buildFilterModeCss, hashString } from './sheet-base-css.js';
 
 export { buildOverlayCss, buildBaseCss, buildFilterModeCss, hashString };
 
-function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen) {
+export function compileCssText(cssText, sheetId, transformer, varGraph, opts = null, baseHref = '', preScanned = null) {
+  return _compileCssText(cssText, sheetId, transformer, varGraph, opts, baseHref, preScanned);
+}
+
+// Reusable scratch arrays to avoid per-rule allocations during CSSOM traversal
+const _cssomMatchedProps = [];
+const _collapseBorderKeys = ['border-top', 'border-right', 'border-bottom', 'border-left'];
+const _collapseBlockKeys = ['border-block-start', 'border-block-end'];
+const _collapseInlineKeys = ['border-inline-start', 'border-inline-end'];
+const _borderWidthProps = ['border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width'];
+const _bgOverrideLonghands = [
+  'background-repeat', 'background-position', 'background-size',
+  'background-attachment', 'background-origin', 'background-clip',
+];
+
+/**
+ * Extract the last top-level declaration value for `propName` from `style.cssText`.
+ * Used ONLY when Blink/Gecko CSSOM returns `""` for a pending-substitution shorthand
+ * (e.g. `background: linear-gradient(..., var(--x)); background-repeat: no-repeat;`).
+ */
+function extractDeclFromCssText(cssText, propName) {
+  if (!cssText) return null;
+  const target = propName.toLowerCase();
+  const n = cssText.length;
+  let i = 0;
+  let found = null;
+  while (i < n) {
+    // Skip leading whitespace and semicolons
+    while (i < n && (cssText.charCodeAt(i) <= 32 || cssText.charCodeAt(i) === 59)) i++;
+    if (i >= n) break;
+    const nameStart = i;
+    let colon = -1;
+    let depth = 0;
+    let quote = 0;
+    while (i < n) {
+      const ch = cssText.charCodeAt(i);
+      if (quote) {
+        if (ch === 92) { i += 2; continue; }
+        if (ch === quote) quote = 0;
+      } else if (ch === 34 || ch === 39) {
+        quote = ch;
+      } else if (ch === 40) {
+        depth++;
+      } else if (ch === 41 && depth > 0) {
+        depth--;
+      } else if (depth === 0) {
+        if (ch === 58 && colon === -1) colon = i;
+        else if (ch === 59) break;
+      }
+      i++;
+    }
+    if (colon !== -1) {
+      const name = cssText.slice(nameStart, colon).trim().toLowerCase();
+      if (name === target) {
+        let rawVal = cssText.slice(colon + 1, i).trim();
+        let imp = false;
+        if (/!\s*important$/i.test(rawVal)) {
+          imp = true;
+          rawVal = rawVal.replace(/!\s*important$/i, '').trim();
+        }
+        if (rawVal) found = { val: rawVal, imp };
+      }
+    }
+    i++;
+  }
+  return found;
+}
+
+function tryCollapseShorthands(pendingShorthands, keys, shA, shB, style, transformer, onVarUse, opts, seen) {
+  for (let k = 0; k < keys.length; k++) if (!pendingShorthands.has(keys[k])) return '';
+  const bImp = !!pendingShorthands.get(keys[0]) || style.getPropertyPriority(shA) === 'important';
+  const vA = style.getPropertyValue(shA);
+  const vB = !vA ? style.getPropertyValue(shB) : '';
+  if (vA && vA.indexOf('var(') !== -1) {
+    for (let k = 0; k < keys.length; k++) pendingShorthands.delete(keys[k]);
+    return rewriteDeclaration(shA, vA, bImp, transformer, onVarUse, opts, 0, seen);
+  }
+  if (vB && vB.indexOf('var(') !== -1) {
+    for (let k = 0; k < keys.length; k++) pendingShorthands.delete(keys[k]);
+    return rewriteDeclaration(shB, vB, bImp, transformer, onVarUse, opts, 0, seen);
+  }
+  return '';
+}
+
+function compileCssomStyleDecl(style, getFullSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats = null) {
   const len = style.length;
   if (len === 0) return '';
 
-  let hasColorOrVar = false;
+  let nMatched = 0;
   let hasBg = false;
+  let hasBgImgProp = false;
+  let hasBgColorProp = false;
+  let hasTextColorProp = false;
   let hasShadow = false;
   let hasBgClip = false;
   let hasMask = false;
@@ -64,20 +140,27 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
   let hasFill = false;
   let hasPaintOrder = false;
   let hasBorderColor = false;
+  let borderSideMask = 0;
   let hasDim = false;
   for (let i = 0; i < len; i++) {
     const p = style[i];
     if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) {
-      hasColorOrVar = true;
+      _cssomMatchedProps[nMatched++] = p;
     } else if (p === 'color-scheme') {
-      hasColorOrVar = true;
+      _cssomMatchedProps[nMatched++] = p;
     } else if (getPropRole(p)) {
-      hasColorOrVar = true;
-      if (p === 'background-color' || p === 'background' || p === 'background-image') hasBg = true;
+      _cssomMatchedProps[nMatched++] = p;
+      if (p === 'background-color') { hasBg = true; hasBgColorProp = true; }
+      else if (p === 'background-image') { hasBg = true; hasBgImgProp = true; }
+      else if (p === 'background') { hasBg = true; hasBgImgProp = true; }
+      else if (p === 'color') hasTextColorProp = true;
       else if (p === 'box-shadow' || p === '-webkit-box-shadow') hasShadow = true;
       else if (p === 'stroke') hasStroke = true;
       else if (p === 'fill') hasFill = true;
-      else if (BORDER_SIDE_COLOR_PROPS.has(p)) hasBorderColor = true;
+      else if (p === 'border-top-color') { hasBorderColor = true; borderSideMask |= 1; }
+      else if (p === 'border-right-color') { hasBorderColor = true; borderSideMask |= 2; }
+      else if (p === 'border-bottom-color') { hasBorderColor = true; borderSideMask |= 4; }
+      else if (p === 'border-left-color') { hasBorderColor = true; borderSideMask |= 8; }
     } else if (p === 'width' || p === 'height') {
       hasDim = true;
     } else if (p === 'background-clip' || p === '-webkit-background-clip') {
@@ -88,17 +171,20 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
       hasPaintOrder = true;
     }
   }
-  if (!hasColorOrVar) return '';
+  if (nMatched === 0) return '';
+
+  const selector = getFullSel();
+  if (!selector) return '';
 
   const isTextClip = hasBgClip &&
     (style.getPropertyValue('background-clip') || style.getPropertyValue('-webkit-background-clip') || '').trim().toLowerCase() === 'text';
   const rawShadow = hasShadow && hasBg
     ? (style.getPropertyValue('box-shadow') || style.getPropertyValue('-webkit-box-shadow'))
-    : '';
+    : null;
   const elevateWhite = !isTextClip && !!transformer.elevatedCss && !!rawShadow && hasElevatedDropShadow(rawShadow);
   const paintOrder = hasPaintOrder ? (style.getPropertyValue('paint-order') || '').trim().toLowerCase() : '';
-  const rawStroke = hasStroke ? style.getPropertyValue('stroke') : '';
-  const rawFill = hasFill ? style.getPropertyValue('fill') : '';
+  const rawStroke = hasStroke ? style.getPropertyValue('stroke') : null;
+  const rawFill = hasFill ? style.getPropertyValue('fill') : null;
   const isSvgTextHaloRule = (hasStroke || hasFill) && (
     paintOrder.indexOf('stroke') !== -1 ||
     SVG_TEXT_HALO_SEL_RE.test(selector) ||
@@ -120,39 +206,41 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
   let isTriangleBorder = false;
   let isPartialIconBorder = false;
   let hasSolidAllSidesBorder = false;
+  let preBtc = null, preBrc = null, preBbc = null, preBlc = null;
   if (hasBorderColor) {
-    const sideVals = [
-      style.getPropertyValue('border-top-color'),
-      style.getPropertyValue('border-right-color'),
-      style.getPropertyValue('border-bottom-color'),
-      style.getPropertyValue('border-left-color'),
-    ];
-    let transpSides = 0, solidSides = 0, solidSideIdx = -1;
-    for (let s = 0; s < 4; s++) {
-      const sv = sideVals[s];
-      if (!sv || sv === 'initial') continue;
-      if (sv.trim().toLowerCase() === 'transparent') transpSides++;
-      else { solidSides++; solidSideIdx = s; }
-    }
-    if (solidSides === 4) {
-      const st = style.getPropertyValue('border-top-style');
-      if (st && st !== 'none' && st !== 'hidden') hasSolidAllSidesBorder = true;
-    }
-    if (solidSides >= 1 && transpSides >= 1 && isZeroBox) {
-      isTriangleBorder = true;
-    } else if (solidSides === 1 && transpSides >= 2) {
-      const wProps = ['border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width'];
-      const sw = style.getPropertyValue(wProps[solidSideIdx]);
-      if (!sw || sw === 'initial' || hasThickOrMissingBorderWidth(sw)) isTriangleBorder = true;
-    }
-    if (!isTriangleBorder && isSmallIconBox && solidSides >= 1) {
-      const hasDoubleBorder = solidSides > 2 && (
-        style.getPropertyValue('border-top-style') === 'double' ||
-        style.getPropertyValue('border-right-style') === 'double' ||
-        style.getPropertyValue('border-bottom-style') === 'double' ||
-        style.getPropertyValue('border-left-style') === 'double'
-      );
-      isPartialIconBorder = solidSides <= 2 || hasDoubleBorder;
+    // Only pre-read border-*-color sides that actually exist (and cache them for Pass 2!)
+    const needBorderPre = (borderSideMask === 15 && hasShadow) || isZeroBox || isSmallIconBox || (borderSideMask !== 1 && borderSideMask !== 2 && borderSideMask !== 4 && borderSideMask !== 8);
+    if (needBorderPre) {
+      preBtc = (borderSideMask & 1) ? style.getPropertyValue('border-top-color') : '';
+      preBrc = (borderSideMask & 2) ? style.getPropertyValue('border-right-color') : '';
+      preBbc = (borderSideMask & 4) ? style.getPropertyValue('border-bottom-color') : '';
+      preBlc = (borderSideMask & 8) ? style.getPropertyValue('border-left-color') : '';
+      let transpSides = 0, solidSides = 0, solidSideIdx = -1;
+      for (let s = 0; s < 4; s++) {
+        const sv = s === 0 ? preBtc : s === 1 ? preBrc : s === 2 ? preBbc : preBlc;
+        if (!sv || sv === 'initial') continue;
+        if (sv === 'transparent' || sv.trim().toLowerCase() === 'transparent') transpSides++;
+        else { solidSides++; solidSideIdx = s; }
+      }
+      if (solidSides === 4 && hasShadow) {
+        const st = style.getPropertyValue('border-top-style');
+        if (st && st !== 'none' && st !== 'hidden') hasSolidAllSidesBorder = true;
+      }
+      if (solidSides >= 1 && transpSides >= 1 && isZeroBox) {
+        isTriangleBorder = true;
+      } else if (solidSides === 1 && transpSides >= 2) {
+        const sw = style.getPropertyValue(_borderWidthProps[solidSideIdx]);
+        if (!sw || sw === 'initial' || hasThickOrMissingBorderWidth(sw)) isTriangleBorder = true;
+      }
+      if (!isTriangleBorder && isSmallIconBox && solidSides >= 1) {
+        const hasDoubleBorder = solidSides > 2 && (
+          style.getPropertyValue('border-top-style') === 'double' ||
+          style.getPropertyValue('border-right-style') === 'double' ||
+          style.getPropertyValue('border-bottom-style') === 'double' ||
+          style.getPropertyValue('border-left-style') === 'double'
+        );
+        isPartialIconBorder = solidSides <= 2 || hasDoubleBorder;
+      }
     }
   }
 
@@ -164,6 +252,16 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
   const shadowOpts = (isThinBarRule || hasSolidAllSidesBorder)
     ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder })
     : opts;
+  let skipIconFilter = false;
+  if (hasBgImgProp && opts && opts.smartIcons) {
+    let hasOwnBgOrColor = hasTextColorProp;
+    if (!hasOwnBgOrColor && hasBgColorProp) {
+      const bgc = (style.getPropertyValue('background-color') || '').trim().toLowerCase();
+      if (bgc && bgc !== 'initial' && bgc !== 'transparent' && bgc !== 'rgba(0, 0, 0, 0)') hasOwnBgOrColor = true;
+    }
+    skipIconFilter = shouldSkipMaterialIconFilter(selector, hasOwnBgOrColor);
+  }
+  const bgImgOpts = skipIconFilter ? { ...opts, _skipIconFilter: true } : opts;
 
   let body = '';
   let pendingShorthands = null;
@@ -172,8 +270,8 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
   let bgImp = false;
   let btc = null, brc = null, bbc = null, blc = null;
 
-  for (let i = 0; i < len; i++) {
-    const prop = style[i];
+  for (let i = 0; i < nMatched; i++) {
+    const prop = _cssomMatchedProps[i];
     if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
       if (varGraph && !isShadowVar(prop)) {
         const val = style.getPropertyValue(prop);
@@ -191,28 +289,42 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
       continue;
     }
 
-    if (!getPropRole(prop)) continue;
+    // Reuse pre-scanned property values without crossing back into C++/Xray CSSOM!
+    let val;
+    if (prop === 'border-top-color' && preBtc !== null) val = preBtc;
+    else if (prop === 'border-right-color' && preBrc !== null) val = preBrc;
+    else if (prop === 'border-bottom-color' && preBbc !== null) val = preBbc;
+    else if (prop === 'border-left-color' && preBlc !== null) val = preBlc;
+    else if (prop === 'stroke' && rawStroke !== null) val = rawStroke;
+    else if (prop === 'fill' && rawFill !== null) val = rawFill;
+    else if (prop === 'box-shadow' && rawShadow !== null) val = rawShadow;
+    else val = style.getPropertyValue(prop);
 
-    const val = style.getPropertyValue(prop);
-    const imp = style.getPropertyPriority(prop) === 'important';
     if (val === '') {
       const sh = LONGHAND_TO_SHORTHAND.get(prop);
       if (sh) {
+        const imp = style.getPropertyPriority(prop) === 'important';
         if (!pendingShorthands) pendingShorthands = new Map();
         pendingShorthands.set(sh, !!pendingShorthands.get(sh) || imp);
       }
       continue;
     }
 
-    if (prop === 'background-color' && val === 'initial') {
-      sawBgColorInitial = true;
-      bgImp = imp;
+    if (val === 'initial') {
+      if (prop === 'background-color') {
+        sawBgColorInitial = true;
+        bgImp = style.getPropertyPriority(prop) === 'important';
+      } else if (prop === 'background-image') {
+        sawBgImageInitial = true;
+        if (!bgImp) bgImp = style.getPropertyPriority(prop) === 'important';
+      }
       continue;
     }
-    if (prop === 'background-image' && (val === 'initial' || val === 'none')) {
+    if (prop === 'background-image' && val === 'none') {
       sawBgImageInitial = true;
+      const imp = style.getPropertyPriority(prop) === 'important';
       bgImp = bgImp || imp;
-      if (val === 'none' && seen && seen.bgImg) body += `background-image:none${imp ? '!important' : ''};`;
+      if (seen && seen.bgImg) body += `background-image:none${imp ? '!important' : ''};`;
       continue;
     }
 
@@ -230,6 +342,8 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
         if (style.getPropertyValue('text-decoration-line') === 'none') continue;
       }
     }
+
+    const imp = style.getPropertyPriority(prop) === 'important';
 
     if (elevateWhite && prop === 'background-color' && isPureWhiteBg(val)) {
       if (seen) seen.bg = true;
@@ -251,7 +365,9 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
     }
 
     const roleOverride = roleCtx ? resolveRoleOverride(prop, val, roleCtx) : 0;
-    const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow') ? shadowOpts : opts;
+    const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow')
+      ? shadowOpts
+      : (prop === 'background-image' || prop === 'background') ? bgImgOpts : opts;
     const decl = rewriteDeclaration(prop, val, imp, transformer, onVarUse, declOpts, roleOverride, seen);
     if (!decl) continue;
     if (prop === 'border-top-color') btc = decl.slice(17);
@@ -284,27 +400,30 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
   }
 
   if (pendingShorthands) {
-    const tryCollapse = (keys, shA, shB) => {
-      for (let k = 0; k < keys.length; k++) if (!pendingShorthands.has(keys[k])) return;
-      const bImp = !!pendingShorthands.get(keys[0]) || style.getPropertyPriority(shA) === 'important';
-      const vA = style.getPropertyValue(shA);
-      const vB = !vA ? style.getPropertyValue(shB) : '';
-      if (vA && vA.indexOf('var(') !== -1) {
-        body += rewriteDeclaration(shA, vA, bImp, transformer, onVarUse, opts, 0, seen);
-        for (let k = 0; k < keys.length; k++) pendingShorthands.delete(keys[k]);
-      } else if (vB && vB.indexOf('var(') !== -1) {
-        body += rewriteDeclaration(shB, vB, bImp, transformer, onVarUse, opts, 0, seen);
-        for (let k = 0; k < keys.length; k++) pendingShorthands.delete(keys[k]);
-      }
-    };
-    tryCollapse(['border-top', 'border-right', 'border-bottom', 'border-left'], 'border', 'border-color');
-    tryCollapse(['border-block-start', 'border-block-end'], 'border-block', 'border-block-color');
-    tryCollapse(['border-inline-start', 'border-inline-end'], 'border-inline', 'border-inline-color');
+    body += tryCollapseShorthands(pendingShorthands, _collapseBorderKeys, 'border', 'border-color', style, transformer, onVarUse, opts, seen);
+    body += tryCollapseShorthands(pendingShorthands, _collapseBlockKeys, 'border-block', 'border-block-color', style, transformer, onVarUse, opts, seen);
+    body += tryCollapseShorthands(pendingShorthands, _collapseInlineKeys, 'border-inline', 'border-inline-color', style, transformer, onVarUse, opts, seen);
 
+    let rawCssText = null;
     for (const [sh, savedImp] of pendingShorthands) {
-      const shVal = style.getPropertyValue(sh);
-      if (shVal && shVal.indexOf('var(') !== -1) {
-        const imp = savedImp || style.getPropertyPriority(sh) === 'important' ||
+      let shVal = style.getPropertyValue(sh);
+      let fromCssText = false;
+      let extractedImp = false;
+      if (!shVal) {
+        // Pending-substitution shorthand whose longhand was overridden (e.g. `background: linear-gradient(..., var(--bg)); background-repeat: no-repeat;`)
+        if (rawCssText === null) rawCssText = style.cssText || '';
+        const ext = extractDeclFromCssText(rawCssText, sh);
+        if (ext && ext.val) {
+          shVal = ext.val;
+          extractedImp = ext.imp;
+          fromCssText = true;
+        } else if (stats && (sh === 'background' || sh.startsWith('border') || sh === 'outline')) {
+          // Blink hides pending-substitution shorthands completely (even in style.cssText: `background-image: ; background-color: ;`)
+          stats.hasLossyShorthand = true;
+        }
+      }
+      if (shVal && (shVal.indexOf('var(') !== -1 || fromCssText)) {
+        const imp = savedImp || extractedImp || style.getPropertyPriority(sh) === 'important' ||
           (sh === 'background' && style.getPropertyPriority('background-color') === 'important');
         let roleOverride = isTextClip && sh === 'background' ? ROLE.TEXT : 0;
         if (!roleOverride && sh === 'background' && (
@@ -313,7 +432,22 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
         )) {
           roleOverride = ROLE.TEXT;
         }
-        body += rewriteDeclaration(sh, shVal, imp, transformer, onVarUse, opts, roleOverride, seen);
+        const shOpts = sh === 'background' ? bgImgOpts : opts;
+        const rewritten = rewriteDeclaration(sh, shVal, imp, transformer, onVarUse, shOpts, roleOverride, seen);
+        if (rewritten) {
+          body += rewritten;
+          // Preserve non-empty overriding longhands that would otherwise be reset by emitting the shorthand
+          if (fromCssText && sh === 'background') {
+            for (let li = 0; li < _bgOverrideLonghands.length; li++) {
+              const lh = _bgOverrideLonghands[li];
+              const lhv = style.getPropertyValue(lh);
+              if (lhv && lhv !== 'initial') {
+                const lhImp = style.getPropertyPriority(lh) === 'important';
+                body += `${lh}:${lhv}${lhImp ? '!important' : ''};`;
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -351,21 +485,33 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
 
       if (t === 1) {
         stats.totalRules++;
-        const sel = rule.selectorText;
-        if (!sel) { stats.skippedRules++; continue; }
-        const fullSel = combineNestedSelector(parentSel, sel);
-        const body = compileCssomStyleDecl(rule.style, fullSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen);
+        let sel = null;
+        let fullSel = null;
+        const getFullSel = () => {
+          if (sel === null) {
+            sel = rule.selectorText || '';
+            fullSel = sel ? combineNestedSelector(parentSel, sel) : '';
+          }
+          return fullSel;
+        };
+        const body = compileCssomStyleDecl(rule.style, getFullSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats);
 
         let nestedOut = '';
-        if (rule.cssRules && rule.cssRules.length > 0) {
-          const prevLen = out.length;
-          walkList(rule.cssRules, wrappers, fullSel, 0);
-          if (out.length > prevLen) nestedOut = out.splice(prevLen).join('');
+        const nested = rule.cssRules;
+        if (nested && nested.length > 0) {
+          const fs = getFullSel();
+          if (fs) {
+            const prevLen = out.length;
+            walkList(nested, wrappers, fs, 0);
+            if (out.length > prevLen) nestedOut = out.splice(prevLen).join('');
+          }
         }
 
         if (body || nestedOut) {
+          if (sel === null) sel = rule.selectorText || '';
           stats.rewrittenRules++;
-          out.push(`${sel}{${body}${nestedOut}}`);
+          const b = !nestedOut && body.length > 0 && body.charCodeAt(body.length - 1) === 59 ? body.slice(0, -1) : body;
+          out.push(`${sel}{${b}${nestedOut}}`);
         } else {
           stats.skippedRules++;
         }
@@ -373,11 +519,8 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
       }
 
       if (t === 5 || t === 6 || t === 7 || t === 8 || t === 10 || t === 11) continue;
-      const ctor = rule.constructor ? rule.constructor.name : '';
-      if (ctor === 'CSSPropertyRule' || ctor === 'CSSCounterStyleRule' ||
-          ctor === 'CSSFontFeatureValuesRule' || ctor === 'CSSPositionTryRule') continue;
 
-      if (t === 4 || ctor === 'CSSMediaRule') {
+      if (t === 4) {
         const cond = rule.conditionText || (rule.media ? rule.media.mediaText : '');
         if (!isPrintOnlyMedia(cond) && !isPrefersDarkMedia(cond)) {
           walkWrapped(rule.cssRules, `@media ${cond}`, wrappers, parentSel);
@@ -385,12 +528,64 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         continue;
       }
 
-      if (t === 12 || ctor === 'CSSSupportsRule') {
+      if (t === 12) {
         walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel);
         continue;
       }
 
-      if (t === 3 || ctor === 'CSSImportRule') {
+      if (t === 3) {
+        const media = rule.media ? rule.media.mediaText : '';
+        if (isPrintOnlyMedia(media) || isPrefersDarkMedia(media)) continue;
+        const nextWrappers = [...wrappers];
+        if (rule.layerName !== null && rule.layerName !== undefined) {
+          nextWrappers.push(rule.layerName ? `@layer ${rule.layerName}` : '@layer');
+        }
+        if (rule.supportsText) nextWrappers.push(`@supports ${rule.supportsText}`);
+        if (media && media !== 'all') nextWrappers.push(`@media ${media}`);
+        try {
+          if (rule.styleSheet && rule.styleSheet.cssRules) {
+            const prevLen = out.length;
+            walkList(rule.styleSheet.cssRules, nextWrappers, parentSel, 0);
+            if (out.length > prevLen) {
+              let block = out.splice(prevLen).join('');
+              for (let w = nextWrappers.length - 1; w >= wrappers.length; w--) {
+                block = `${nextWrappers[w]}{${block}}`;
+              }
+              out.push(block);
+            }
+          } else if (rule.href) {
+            let abs = rule.href;
+            try { abs = new URL(rule.href, sheet.href || undefined).href; } catch {}
+            crossOriginImports.push({ url: abs, wrappers: nextWrappers });
+          }
+        } catch {
+          if (rule.href) {
+            let abs = rule.href;
+            try { abs = new URL(rule.href, sheet.href || undefined).href; } catch {}
+            crossOriginImports.push({ url: abs, wrappers: nextWrappers });
+          }
+        }
+        continue;
+      }
+
+      const ctor = rule.constructor ? rule.constructor.name : '';
+      if (ctor === 'CSSPropertyRule' || ctor === 'CSSCounterStyleRule' ||
+          ctor === 'CSSFontFeatureValuesRule' || ctor === 'CSSPositionTryRule') continue;
+
+      if (ctor === 'CSSMediaRule') {
+        const cond = rule.conditionText || (rule.media ? rule.media.mediaText : '');
+        if (!isPrintOnlyMedia(cond) && !isPrefersDarkMedia(cond)) {
+          walkWrapped(rule.cssRules, `@media ${cond}`, wrappers, parentSel);
+        }
+        continue;
+      }
+
+      if (ctor === 'CSSSupportsRule') {
+        walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel);
+        continue;
+      }
+
+      if (ctor === 'CSSImportRule') {
         const media = rule.media ? rule.media.mediaText : '';
         if (isPrintOnlyMedia(media) || isPrefersDarkMedia(media)) continue;
         const nextWrappers = [...wrappers];
@@ -458,7 +653,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
       }
 
       if ((ctor === 'CSSNestedDeclarations' || (t === 0 && !rule.selectorText && !rule.cssRules && rule.style)) && rule.style && parentSel) {
-        const body = compileCssomStyleDecl(rule.style, parentSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen);
+        const body = compileCssomStyleDecl(rule.style, () => parentSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen);
         if (body) out.push(body);
       }
     }
@@ -471,228 +666,10 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
   const initWrappers = sheetMedia && sheetMedia !== 'all' && sheetMedia !== 'screen' ? [`@media ${sheetMedia}`] : [];
   walkList(rules, initWrappers, '', startRuleIdx);
 
-  let css = out.join('\n');
-  if (css && initWrappers.length > 0) css = `${initWrappers[0]}{\n${css}\n}`;
+  let css = out.join('');
+  if (css && initWrappers.length > 0) css = `${initWrappers[0]}{${css}}`;
   if (layerStatements.length > 0 && startRuleIdx === 0) {
-    css = layerStatements.join('\n') + (css ? '\n' + css : '');
+    css = layerStatements.join('') + css;
   }
   return { css, rules: out, layerStatements, crossOriginImports, stats };
-}
-
-/**
- * Compile raw CSS text (or a pre-scanned `scanCssText()` object for instant live re-theming).
- */
-export function compileCssText(cssText, sheetId, transformer, varGraph, opts = null, baseHref = '', preScanned = null) {
-  const scanned = preScanned || scanCssText(cssText);
-  const onVarUse = varGraph ? (name, role) => varGraph.addUse(name, role) : null;
-  const seen = (opts && opts.seen) || { bg: false, bgImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
-  const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0 };
-
-  function emitDecls(decls, fullSel, wrappers, gFlags = 0, dFlags = -1) {
-    const nDecls = decls.length;
-    if (nDecls === 0) return '';
-
-    // Fast path (~95%+ of rules!): skip pre-scan when no geometry/mask/bg-clip/SVG/border-triangle/shadow-border interaction exists!
-    const hasShadowAndBg = (dFlags & (DF_SHADOW | DF_BG)) === (DF_SHADOW | DF_BG);
-    const hasShadowAndBorder = (dFlags & DF_SHADOW) !== 0 && (dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) !== 0;
-    const hasMultiBorderOrGeo = (dFlags & DF_BORDER_SIDE) !== 0 && (gFlags !== 0 || nDecls >= 3);
-    const needsComplex =
-      dFlags === -1 ||
-      gFlags !== 0 ||
-      (dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_COLOR)) !== 0 ||
-      hasShadowAndBorder ||
-      hasMultiBorderOrGeo;
-
-    if (!needsComplex) {
-      let elevateWhite = false;
-      if (hasShadowAndBg && transformer.elevatedCss) {
-        // Only check elevated drop shadow if rule actually contains a pure-white background!
-        let hasWhiteBg = false;
-        let shadowVal = '';
-        for (let i = 0; i < nDecls; i++) {
-          const p = decls[i][0];
-          if ((p === 'background-color' || p === 'background') && isPureWhiteBg(decls[i][1])) hasWhiteBg = true;
-          else if (p === 'box-shadow' || p === '-webkit-box-shadow') shadowVal = decls[i][1];
-        }
-        if (hasWhiteBg && shadowVal && hasElevatedDropShadow(shadowVal)) elevateWhite = true;
-      }
-      let body = '';
-      for (let i = 0; i < nDecls; i++) {
-        const d = decls[i];
-        const prop = d[0];
-        if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
-          if (varGraph && !isShadowVar(prop)) varGraph.addDef(sheetId, fullSel, wrappers, prop, d[1], d[2]);
-          continue;
-        }
-        if (prop === 'color-scheme') {
-          if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(d[1])) body += `color-scheme:dark${d[2] ? '!important' : ''};`;
-          continue;
-        }
-        if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(d[1])) {
-          seen.bg = true;
-          body += `${prop}:${transformer.elevatedCss}${d[2] ? '!important' : ''};`;
-          continue;
-        }
-        body += rewriteDeclaration(prop, d[1], d[2], transformer, onVarUse, opts, 0, seen);
-      }
-      return body;
-    }
-
-    let isTextClip = false;
-    let hasShadow = false;
-    let hasPaintOrderStroke = false;
-    let isMaskIconRule = false;
-    let rawStrokeVal = '';
-    let rawFillVal = '';
-    let transpBorderSides = 0;
-    let solidBorderSides = 0;
-    let solidBorderVal = '';
-    let hasDoubleBorder = false;
-    let hasFullBorderDecl = false;
-
-    for (let i = 0; i < nDecls; i++) {
-      const p = decls[i][0];
-      const v = decls[i][1];
-      if ((p === 'background-clip' || p === '-webkit-background-clip') && v === 'text') {
-        isTextClip = true;
-      } else if (p === '_mask-icon') {
-        isMaskIconRule = true;
-      } else if ((p === 'box-shadow' || p === '-webkit-box-shadow') && hasElevatedDropShadow(v)) {
-        hasShadow = true;
-      } else if (p === 'paint-order' && v.indexOf('stroke') !== -1) {
-        hasPaintOrderStroke = true;
-      } else if (p === 'stroke') {
-        rawStrokeVal = v;
-      } else if (p === 'fill') {
-        rawFillVal = v;
-      } else if (BORDER_SIDE_ALL_PROPS.has(p)) {
-        if (/\bdouble\b/i.test(v)) hasDoubleBorder = true;
-        if (/\btransparent\b/i.test(v)) transpBorderSides++;
-        else if (!/^\s*none\s*$/i.test(v)) { solidBorderSides++; solidBorderVal = v; }
-      } else if (p === 'border') {
-        if (/\btransparent\b/i.test(v)) transpBorderSides += 3;
-        else if (!/^\s*(?:none|0(?:px)?)\s*$/i.test(v) && !/\bnone\b/i.test(v)) hasFullBorderDecl = true;
-      }
-    }
-
-    const isZeroBox = !!(gFlags & G_ZERO);
-    const isSmallIconBox = !!(gFlags & G_SMALL_W) && !!(gFlags & G_SMALL_H);
-    const isThinBarRule = isThinBarGeometry(gFlags, fullSel);
-    const elevateWhite = !isTextClip && !isMaskIconRule && !isThinBarRule && hasShadow && !!transformer.elevatedCss;
-    const hasSvgPaint = !!rawStrokeVal || !!rawFillVal;
-    const isSvgTextHaloRule = hasSvgPaint && (
-      hasPaintOrderStroke ||
-      SVG_TEXT_HALO_SEL_RE.test(fullSel) ||
-      (!!rawStrokeVal && !!rawFillVal && isLightNeutral(rawStrokeVal, 0.85, 24) && isLightNeutral(rawFillVal, 0.85, 24))
-    );
-    const hasLightSvgStrokeHalo = isSvgTextHaloRule && !!rawStrokeVal && isLightNeutral(rawStrokeVal, 0.65, 36);
-    const isSvgBgFillSel = !!rawFillVal && SVG_BG_FILL_SEL_RE.test(fullSel);
-    const isTriangleRule =
-      (isZeroBox && solidBorderSides >= 1 && transpBorderSides >= 1) ||
-      (solidBorderSides === 1 && transpBorderSides >= 2 && hasThickOrMissingBorderWidth(solidBorderVal));
-    const isPartialIconBorder = !isTriangleRule && isSmallIconBox && solidBorderSides >= 1 && (solidBorderSides <= 2 || hasDoubleBorder);
-    const hasSolidAllSidesBorder = hasFullBorderDecl || solidBorderSides >= 4;
-    const needsRoleCtx = isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasSvgPaint;
-    const roleCtx = needsRoleCtx ? {
-      isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
-      hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: true,
-    } : null;
-    const shadowOpts = (isThinBarRule || hasSolidAllSidesBorder)
-      ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder })
-      : opts;
-
-    let body = '';
-    for (let i = 0; i < nDecls; i++) {
-      const [prop, val, imp] = decls[i];
-      if (prop === 'background-clip' || prop === '-webkit-background-clip' || prop === 'paint-order' || prop === '_mask-icon') continue;
-      if (prop === 'color-scheme') {
-        if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(val)) body += `color-scheme:dark${imp ? '!important' : ''};`;
-        continue;
-      }
-      if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
-        if (varGraph && !isShadowVar(prop)) varGraph.addDef(sheetId, fullSel, wrappers, prop, val, imp);
-        continue;
-      }
-      if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(val)) {
-        seen.bg = true;
-        body += `${prop}:${transformer.elevatedCss}${imp ? '!important' : ''};`;
-        continue;
-      }
-      if (prop === 'border-color') {
-        const toks = splitWhitespaceTopLevel(val.trim());
-        if (toks.length >= 3) {
-          let tCnt = 0;
-          for (let t = 0; t < toks.length; t++) if (toks[t].toLowerCase() === 'transparent') tCnt++;
-          if (tCnt >= 2 && tCnt < toks.length) {
-            const triVal = rewriteTriangleBorderVal(val, transformer, onVarUse, opts);
-            if (triVal) {
-              seen.border = true;
-              body += `border-color:${triVal}${imp ? '!important' : ''};`;
-              continue;
-            }
-          }
-        }
-      }
-      if (isTriangleRule && BORDER_SIDE_ALL_PROPS.has(prop) && !/\btransparent\b/i.test(val)) {
-        const triVal = rewriteTriangleBorderVal(val, transformer, onVarUse, opts);
-        if (triVal) {
-          seen.border = true;
-          body += `${prop}:${triVal}${imp ? '!important' : ''};`;
-          continue;
-        }
-      }
-      const roleOverride = roleCtx ? resolveRoleOverride(prop, val, roleCtx) : 0;
-      const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow') ? shadowOpts : opts;
-      body += rewriteDeclaration(prop, val, imp, transformer, onVarUse, declOpts, roleOverride, seen);
-    }
-    return body;
-  }
-
-  function emitNodes(nodes, wrappers, parentSel) {
-    const parts = [];
-    for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i];
-      if (node.t === 'd') {
-        const body = emitDecls(node.d, parentSel, wrappers, 0, node.f ?? 0);
-        if (body) parts.push(body);
-        continue;
-      }
-      if (node.t === 'r') {
-        stats.totalRules++;
-        const fullSel = combineNestedSelector(parentSel, node.s);
-        const body = emitDecls(node.d, fullSel, wrappers, node.g || 0, node.f ?? 0);
-        const childCss = node.c ? emitNodes(node.c, wrappers, fullSel) : '';
-        if (body || childCss) {
-          stats.rewrittenRules++;
-          parts.push(`${node.s}{${body}${childCss}}`);
-        } else {
-          stats.skippedRules++;
-        }
-        continue;
-      }
-      if (node.t === 'a') {
-        if (node.name === 'media' && isPrefersDarkMedia(node.prelude)) continue;
-        const inner = emitNodes(node.c, [...wrappers, node.h], parentSel);
-        if (inner) parts.push(`${node.h}{${inner}}`);
-      }
-    }
-    return parts.join('\n');
-  }
-
-  let css = emitNodes(scanned.nodes, [], '');
-  if (scanned.layerStatements.length > 0) {
-    css = scanned.layerStatements.join('\n') + (css ? '\n' + css : '');
-  }
-
-  const crossOriginImports = [];
-  for (let i = 0; i < scanned.imports.length; i++) {
-    const imp = scanned.imports[i];
-    if (isPrefersDarkMedia(imp.media)) continue;
-    let abs = imp.url;
-    try { abs = new URL(imp.url, baseHref || undefined).href; } catch {}
-    const wrappers = imp.media && !/^\s*all\s*$/i.test(imp.media) ? [`@media ${imp.media}`] : [];
-    crossOriginImports.push({ url: abs, wrappers });
-  }
-
-  return { css, scanned, layerStatements: scanned.layerStatements, crossOriginImports, stats };
 }

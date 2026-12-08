@@ -1,7 +1,7 @@
 // Fast CSS Color Level 4 parser with zero catastrophic regexes and zero-allocation rgb()/rgba()/#hex fast paths.
 // Output format: [r, g, b, a] where r, g, b in [0..255] (floats) and a in [0..1].
 
-import { NAMED_COLORS } from './constants.js';
+import { getNamedColors } from './constants.js';
 
 export const SRGB_LUT = new Float64Array(256);
 for (let i = 0; i < 256; i++) {
@@ -172,7 +172,7 @@ function splitFnArgs(body) {
 // without percentages or scientific notation. Returns null on edge syntax to fall back cleanly.
 function parseFastRgb(s, start, end) {
   let i = start;
-  const nums = [0, 0, 0, 1];
+  let n0 = 0, n1 = 0, n2 = 0, n3 = 1;
   let count = 0;
   let sepMode = 0; // 0=unknown, 1=comma, 2=space
 
@@ -229,7 +229,12 @@ function parseFastRgb(s, start, end) {
       // Percentage, exponent, or unexpected char -> delegate to full CSS Color 4 parser
       if (next > 32 && next !== 44 && next !== 47) return null;
     }
-    nums[count++] = neg ? -val : val;
+    const signed = neg ? -val : val;
+    if (count === 0) n0 = signed;
+    else if (count === 1) n1 = signed;
+    else if (count === 2) n2 = signed;
+    else n3 = signed;
+    count++;
 
     while (i < end && s.charCodeAt(i) <= 32) i++;
     if (i < end && s.charCodeAt(i) === 44) {
@@ -242,11 +247,12 @@ function parseFastRgb(s, start, end) {
   }
 
   if (count !== 3 && count !== 4) return null;
-  nums[0] = clamp(nums[0], 0, 255);
-  nums[1] = clamp(nums[1], 0, 255);
-  nums[2] = clamp(nums[2], 0, 255);
-  nums[3] = count === 4 ? clamp(nums[3], 0, 1) : 1;
-  return nums;
+  return [
+    clamp(n0, 0, 255),
+    clamp(n1, 0, 255),
+    clamp(n2, 0, 255),
+    count === 4 ? clamp(n3, 0, 1) : 1,
+  ];
 }
 
 function hslToRgb255(hDeg, s, l) {
@@ -511,10 +517,18 @@ export function parseColor(input) {
 
   const paren = s.indexOf('(');
   if (paren === -1) {
-    const lower = s.toLowerCase();
-    if (lower === 'transparent') return [0, 0, 0, 0];
-    const packed = NAMED_COLORS.get(lower);
-    if (packed === undefined) return null;
+    if (s === 'transparent') return [0, 0, 0, 0];
+    if (s === 'white') return [255, 255, 255, 1];
+    if (s === 'black') return [0, 0, 0, 1];
+    const named = getNamedColors();
+    let packed = named.get(s);
+    if (packed === undefined) {
+      const lower = s.toLowerCase();
+      if (lower === s) return null;
+      if (lower === 'transparent') return [0, 0, 0, 0];
+      packed = named.get(lower);
+      if (packed === undefined) return null;
+    }
     return [(packed >> 16) & 255, (packed >> 8) & 255, packed & 255, 1];
   }
 
@@ -638,13 +652,19 @@ export function parseColor(input) {
   return null;
 }
 
+function isPossibleTripletStart(c) {
+  return (c >= 48 && c <= 57) || c === 46 || c === 43 || c === 45 || c === 110 || c === 78;
+}
+
 /**
  * Bare Tailwind / shadcn/ui RGB triplet: "255 255 255" or "255, 255, 255"
  */
 export function parseBareRgbTriplet(input) {
   if (!input) return null;
-  const s = input.trim();
+  const s = (input.charCodeAt(0) <= 32 || input.charCodeAt(input.length - 1) <= 32) ? input.trim() : input;
+  if (s.length < 5 || !isPossibleTripletStart(s.charCodeAt(0))) return null;
   const isComma = s.indexOf(',') !== -1;
+  if (!isComma && s.indexOf(' ') === -1 && s.indexOf('\t') === -1) return null;
   const parts = isComma ? s.split(',') : s.split(WS_RE);
   if (parts.length !== 3) return null;
   const p0 = isComma ? parts[0].trim() : parts[0];
@@ -665,7 +685,8 @@ export function parseBareRgbTriplet(input) {
  */
 export function parseBareHslTriplet(input) {
   if (!input) return null;
-  const s = input.trim();
+  const s = (input.charCodeAt(0) <= 32 || input.charCodeAt(input.length - 1) <= 32) ? input.trim() : input;
+  if (s.length < 5 || s.charCodeAt(s.length - 1) !== 37 || !isPossibleTripletStart(s.charCodeAt(0))) return null;
   const isComma = s.indexOf(',') !== -1;
   const parts = isComma ? s.split(',') : s.split(WS_RE);
   if (parts.length !== 3) return null;
@@ -686,7 +707,8 @@ export function parseBareHslTriplet(input) {
  */
 export function parseBareOklchTriplet(input) {
   if (!input) return null;
-  const s = input.trim();
+  const s = (input.charCodeAt(0) <= 32 || input.charCodeAt(input.length - 1) <= 32) ? input.trim() : input;
+  if (s.length < 5 || !isPossibleTripletStart(s.charCodeAt(0)) || (s.indexOf(' ') === -1 && s.indexOf('\t') === -1)) return null;
   const parts = s.split(WS_RE);
   if (parts.length !== 3) return null;
   const L = parseNumberOrPercent(parts[0], 1, 0);

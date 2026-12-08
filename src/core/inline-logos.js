@@ -267,7 +267,7 @@ export const inlineLogoMethods = {
     }).catch(() => {});
   },
 
-  _probeLogoNow(img) {
+  _probeLogoNow(img, surfaceCache = null, pendingInverts = null) {
     if (!img.isConnected || this.probedImgs.has(img) || this.probeCount >= MAX_LOGO_PROBES) return;
     if (!img.complete || img.naturalWidth === 0) {
       // Lazy-loaded image may report `complete === true && naturalWidth === 0` before network fetch!
@@ -279,7 +279,10 @@ export const inlineLogoMethods = {
     if (resolvedSrc) {
       if (/\.(?:jpe?g|avif|bmp)(?:[?#]|$)/i.test(resolvedSrc)) return;
       if (/^data:image\/svg\+xml/i.test(resolvedSrc) && resolvedSrc.length < 8192) {
-        if (this._isDarkMonochromeSvgDataUri(resolvedSrc)) this._markInverted(img);
+        if (this._isDarkMonochromeSvgDataUri(resolvedSrc)) {
+          if (pendingInverts) pendingInverts.push(img);
+          else this._markInverted(img);
+        }
         return;
       }
     }
@@ -320,26 +323,21 @@ export const inlineLogoMethods = {
         const r = data[i], g = data[i + 1], b = data[i + 2];
         const luma = r * 0.299 + g * 0.587 + b * 0.114;
         const spread = Math.max(r, g, b) - Math.min(r, g, b);
-        // Dark charcoal, navy (#0F2B46, #1a237e), and dark maroon (#6b0f1a) wordmarks count as dark monochrome;
-        // for small UI icons also rescue mid-dark neutral grays (#4b5563, #5f6368) without touching colorful icons/flags!
         if (spread > 108 || (spread > 48 && luma > 76)) colorful++;
         if (luma < 82 || (isSmallIcon && luma < 105 && spread <= 32)) dark++;
       }
       const minTransparent = isSvgImg && isSmallIcon ? 8 : 32;
       if (visible >= 6 && transparent >= minTransparent && dark / visible >= 0.84 && colorful / visible <= 0.12) {
-        if (this._isOnDarkSurface(img)) {
-          this._markInverted(img);
+        if (this._isOnDarkSurface(img, false, surfaceCache)) {
+          if (pendingInverts) pendingInverts.push(img);
+          else this._markInverted(img);
         } else if (isSmallIcon) {
-          // Button/surface may still be waiting on remote CSS; allow retry once stylesheets compile
           this.probedImgs.delete(img);
         }
       }
     } catch {
-      // Cross-origin tainted canvas (`SecurityError`):
-      // 1) External `.svg` text inspection via `fetchCss`
-      // 2) Cross-origin raster logo/icon pixel probing in MV3 background via `OffscreenCanvas` (`probeImage`)
       if (resolvedSrc) {
-        if (this._isOnDarkSurface(img)) {
+        if (this._isOnDarkSurface(img, false, surfaceCache)) {
           if (isSvgImg || (isSmallIcon && inUiChrome && !RASTER_EXT_RE.test(resolvedSrc))) {
             if (!this.probedBgSvgs.has(img)) {
               this.probedBgSvgs.add(img);
@@ -349,7 +347,6 @@ export const inlineLogoMethods = {
             this._probeRemoteLogo(img, resolvedSrc, isSmallIcon, isSvgImg);
           }
         } else {
-          // Surface not dark yet (e.g. remote CSS still loading): allow retry in scanUiIcons!
           this.probedImgs.delete(img);
         }
       }
@@ -359,8 +356,15 @@ export const inlineLogoMethods = {
   _flushEagerLogos() {
     this._eagerLogoRafId = 0;
     const q = this._eagerLogoQueue.splice(0);
+    if (q.length === 0) return;
+    // Pure read-then-write batch with shared surfaceCache (eliminates layout thrashing across multiple logos!)
+    const surfaceCache = new Map();
+    const pendingInverts = [];
     for (let i = 0; i < q.length; i++) {
-      this._probeLogoNow(q[i]);
+      this._probeLogoNow(q[i], surfaceCache, pendingInverts);
+    }
+    for (let i = 0; i < pendingInverts.length; i++) {
+      this._markInverted(pendingInverts[i]);
     }
   },
 

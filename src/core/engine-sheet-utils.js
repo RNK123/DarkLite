@@ -94,9 +94,8 @@ export function filterNonOwnedAdopted(target) {
 export const SUPPORTS_ADOPTED = (() => {
   try {
     const Ctor = getSheetCtor(typeof document !== 'undefined' ? document : null, typeof window !== 'undefined' ? window : null);
-    if (!Ctor) return false;
-    const s = new Ctor();
-    return typeof s.replaceSync === 'function' && 'adoptedStyleSheets' in Document.prototype;
+    if (!Ctor || !Ctor.prototype || typeof Ctor.prototype.replaceSync !== 'function') return false;
+    return typeof Document !== 'undefined' && 'adoptedStyleSheets' in Document.prototype;
   } catch {
     return false;
   }

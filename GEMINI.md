@@ -4,10 +4,12 @@ Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual
 
 ## Commands (`npm` is not installed; invoke `node`/`python3` directly, wrap heavy runs with `bg-build`)
 - Build: `bg-build node scripts/build.mjs`
+- Lint: `node scripts/lint.mjs` (syntax, JSON, relative imports, MV3-unsafe/bug patterns)
 - Unit tests: `bg-build node --test tests/unit/*.test.mjs`
 - Targeted test: `node --test tests/unit/<name>.test.mjs`
 - Benchmarks: `bg-build node tests/e2e/benchmark.mjs`
 - E2E / visual: `bg-build node tests/e2e/cdp-test.mjs`, `bg-build node tests/e2e/firefox-test.mjs`, `python3 tests/e2e/verify-screenshots.py`
+- Multi-site live audit: `bg-build node tests/e2e/audit-crawler.mjs --compare-baseline` (report in `tests/e2e/audit-report/REPORT.md`)
 - Full suite: `bg-build bash -c 'node scripts/build.mjs && node --test tests/unit/*.test.mjs && node tests/e2e/cdp-test.mjs && node tests/e2e/chromium-reload-cache.mjs && node tests/e2e/chromium-v130-mv3.mjs && node tests/e2e/firefox-test.mjs && python3 tests/e2e/verify-screenshots.py'`
 
 ## Architecture & Hot Paths
@@ -15,8 +17,8 @@ Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual
   - Engine orchestration: `engine.js`, `engine-dom.js`, `engine-sheets.js`, `engine-curtain.js`, `engine-remote.js`.
   - Inline engine: `inline-engine.js`, `inline-style.js`, `inline-backdrops.js`, `inline-svg.js`, `inline-logos.js`, `inline-ui-icons.js`, `inline-controls.js`.
   - Stylesheet compiler: `sheet-engine.js`, `sheet-decl.js`, `sheet-base-css.js`, `css-value.js`, `css-text-parser.js`, `var-graph.js`.
-  - Color & site detection: `color-parse.js`, `color-math.js`, `dark-detect.js`, `site-rules.js`, `constants.js`, `config.js`, `telemetry.js`.
-- `src/extension/`: `content.js`, `background.js`, `bg-telemetry.js`, `page-hook.js`, `storage.js`, `i18n.js`, `popup.{html,css,js}`, `options.{html,css,js}`, `manifest.{chromium,firefox}.json`.
+  - Color & site detection: `color-parse.js`, `color-math.js`, `dark-detect.js`, `site-rules.js`, `constants.js`, `config.js`, `telemetry.js`, `visual-audit.js`.
+- `src/extension/`: `content.js`, `background.js`, `bg-telemetry.js`, `page-hook.js`, `audit-overlay.js`, `storage.js`, `i18n.js`, `popup.{html,css,js}`, `options.{html,css,js}`, `manifest.{chromium,firefox}.json`.
 - `dist/`: generated build output — never edit directly.
 
 ## Working Rules

@@ -5,7 +5,7 @@
 // Prototype submodules: inline-style.js, inline-svg.js, inline-logos.js,
 // inline-ui-icons.js, inline-controls.js, inline-backdrops.js.
 
-import { LEGACY_COLOR_TAGS, inlineStyleMethods } from './inline-style.js';
+import { LEGACY_COLOR_TAGS, applyCachedInlineWrites, inlineStyleMethods } from './inline-style.js';
 import { inlineSvgMethods } from './inline-svg.js';
 import { inlineLogoMethods } from './inline-logos.js';
 import { UI_CHROME_SELECTOR, inlineUiIconMethods } from './inline-ui-icons.js';
@@ -49,6 +49,7 @@ export class InlineEngine {
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
+    this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
     this.sheetGen = 0;
     this.imgProbeCache = new Map();
@@ -62,6 +63,7 @@ export class InlineEngine {
 
     // Time-sliced work queue & coalesced computed-style UI icon / backdrop scanner
     this.queue = [];
+    this.queueHead = 0;
     this.queuedSet = new WeakSet();
     this.queuedSubtreeSet = new WeakSet();
     this.rafId = 0;
@@ -201,7 +203,7 @@ export class InlineEngine {
           const rawAttr = smap._rawAttr;
           const hit = this._inlineStyleCache.get(rawAttr);
           if (hit) {
-            el.setAttribute('style', hit.outAttr);
+            applyCachedInlineWrites(el, hit.writes);
             this.origStyles.set(el, hit.origMap);
             this.lastStyleAttr.set(el, hit.outAttr);
           } else {
@@ -330,7 +332,7 @@ export class InlineEngine {
             pc = !!par.closest(UI_CHROME_SELECTOR);
             parentChromeCache.set(par, pc);
           }
-          scheduleUi = pc || (el.attributes.length > 1 && el.getAttribute('role') === 'button');
+          scheduleUi = pc || (el.hasAttribute('role') && el.getAttribute('role') === 'button');
         } else {
           scheduleUi = !!el.closest(UI_CHROME_SELECTOR);
         }
@@ -385,10 +387,11 @@ export class InlineEngine {
   _drainQueue() {
     this.rafId = 0;
     const t0 = performance.now();
-    let idx = 0;
+    let idx = this.queueHead;
     const len = this.queue.length;
     while (idx < len && performance.now() - t0 < FRAME_BUDGET_MS) {
-      const el = this.queue[idx++];
+      const el = this.queue[idx];
+      this.queue[idx++] = null;
       this.queuedSet.delete(el);
       const deep = this.queuedSubtreeSet.has(el);
       if (deep) this.queuedSubtreeSet.delete(el);
@@ -398,10 +401,15 @@ export class InlineEngine {
       }
     }
     if (idx < len) {
-      this.queue = this.queue.slice(idx);
+      this.queueHead = idx;
+      if (idx > 256 && idx > (len >> 1)) {
+        this.queue = this.queue.slice(idx);
+        this.queueHead = 0;
+      }
       this.rafId = requestAnimationFrame(() => this._drainQueue());
     } else {
       this.queue.length = 0;
+      this.queueHead = 0;
     }
     if (this.varGraph && this.varGraph.dirty && this.onVarDirty) {
       this.onVarDirty();
@@ -415,19 +423,23 @@ export class InlineEngine {
       return;
     }
 
+    // Fast HTML check: in HTML documents, standard element `tagName` is always uppercase ('A'..'Z'),
+    // whereas SVG tags start with lowercase ('a'..'z'). Eliminates `namespaceURI` C++ crossings on HTML nodes!
+    const isSvg = tag.charCodeAt(0) >= 97 && el.namespaceURI === 'http://www.w3.org/2000/svg';
+
     // 1. Inline `style` attribute (single getAttribute call instead of hasAttribute + getAttribute!)
     const rawStyle = el.getAttribute('style');
     if (rawStyle) {
-      this._processInlineStyle(el, false, rawStyle);
+      this._processInlineStyle(el, false, rawStyle, isSvg);
     }
 
     // 2. Legacy HTML color attributes (`bgcolor`, `text`, `color` on body/table/td/tr/font/hr)
-    if (LEGACY_COLOR_TAGS.has(tag)) {
+    if (!isSvg && LEGACY_COLOR_TAGS.has(tag)) {
       this._processLegacyAttrs(el);
     }
 
     // 3. Inline SVG presentation attributes (`fill` / `stroke`)
-    if (el.namespaceURI === 'http://www.w3.org/2000/svg') {
+    if (isSvg) {
       this._processSvgElement(el);
     }
   }
@@ -505,6 +517,7 @@ export class InlineEngine {
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
+    this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
     this.imgProbeCache = new Map();
     this.loadListenedImgs = new WeakSet();

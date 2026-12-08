@@ -1,0 +1,493 @@
+// Lossless CSS text & high-speed zero-AST flat streaming stylesheet compiler.
+// Lazy-loaded on demand when compiling >= 4 KB inline <style> sheets, cross-origin <link> CSS,
+// or lossy CSSOM pending-substitution shorthands (small pages skip parsing/compiling this module!).
+
+import { isShadowVar } from './constants.js';
+import { splitWhitespaceTopLevel } from './color-parse.js';
+import {
+  scanCssText,
+  scanFlatBodySlice,
+  isCleanFlatCss,
+  COLOR_JUMP_RE,
+} from './css-text-parser.js';
+import {
+  BORDER_SIDE_ALL_PROPS,
+  SVG_TEXT_HALO_SEL_RE,
+  SVG_BG_FILL_SEL_RE,
+  G_ZERO,
+  G_SMALL_W,
+  G_SMALL_H,
+  isThinBarGeometry,
+  combineNestedSelector,
+  isLightNeutral,
+  isLightOnlyColorScheme,
+  isPureWhiteBg,
+  rewriteTriangleBorderVal,
+  hasThickOrMissingBorderWidth,
+  isPrefersDarkMedia,
+  hasElevatedDropShadow,
+  resolveRoleOverride,
+  rewriteDeclaration,
+  shouldSkipMaterialIconFilter,
+} from './sheet-decl.js';
+
+const DF_BG_CLIP = 1;
+const DF_MASK = 2;
+const DF_SHADOW = 4;
+const DF_PAINT_ORDER = 8;
+const DF_STROKE = 16;
+const DF_FILL = 32;
+const DF_BORDER_SIDE = 64;
+const DF_BORDER_FULL = 128;
+const DF_BORDER_COLOR = 256;
+const DF_BG = 512;
+const DF_BORDER_SIDE_MULTI = 1024;
+
+function trimTrailSemi(s) {
+  return s.length > 0 && s.charCodeAt(s.length - 1) === 59 ? s.slice(0, -1) : s;
+}
+
+/**
+ * Compile raw CSS text (or a pre-scanned `scanCssText()` / `flatTemplate` object for instant live re-theming).
+ */
+export function compileCssText(cssText, sheetId, transformer, varGraph, opts = null, baseHref = '', preScanned = null) {
+  const onVarUse = varGraph ? (name, role) => varGraph.addUse(name, role) : null;
+  const seen = (opts && opts.seen) || { bg: false, bgImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+  const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0 };
+
+  function emitDecls(decls, fullSel, wrappers, gFlags = 0, dFlags = -1, varUseCb = onVarUse) {
+    const nDecls = decls.length;
+    if (nDecls === 0) return '';
+
+    // Fast path (~95%+ of rules!): skip pre-scan when no geometry/mask/bg-clip/SVG/border-triangle/shadow-border interaction exists!
+    const hasShadowAndBg = (dFlags & (DF_SHADOW | DF_BG)) === (DF_SHADOW | DF_BG);
+    const hasShadowAndBorder = (dFlags & DF_SHADOW) !== 0 && (dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) !== 0;
+    const hasMultiBorderOrGeo =
+      (dFlags & DF_BORDER_SIDE_MULTI) !== 0 ||
+      ((dFlags & DF_BORDER_SIDE) !== 0 && (gFlags !== 0 || (dFlags & DF_BORDER_FULL) !== 0));
+    const needsComplex =
+      dFlags === -1 ||
+      gFlags !== 0 ||
+      (dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_COLOR)) !== 0 ||
+      hasShadowAndBorder ||
+      hasMultiBorderOrGeo;
+
+    if (!needsComplex) {
+      let elevateWhite = false;
+      if (hasShadowAndBg && transformer.elevatedCss) {
+        let hasWhiteBg = false;
+        let shadowVal = '';
+        for (let i = 0; i < nDecls; i++) {
+          const p = decls[i][0];
+          if ((p === 'background-color' || p === 'background') && isPureWhiteBg(decls[i][1])) hasWhiteBg = true;
+          else if (p === 'box-shadow' || p === '-webkit-box-shadow') shadowVal = decls[i][1];
+        }
+        if (hasWhiteBg && shadowVal && hasElevatedDropShadow(shadowVal)) elevateWhite = true;
+      }
+      let body = '';
+      let hasOwnBgOrColor = false;
+      if (opts && opts.smartIcons) {
+        for (let i = 0; i < nDecls; i++) {
+          const p = decls[i][0];
+          if (p === 'background-color' || p === 'color') { hasOwnBgOrColor = true; break; }
+        }
+      }
+      const skipIconFilter = !!(opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, hasOwnBgOrColor));
+      const bgImgOpts = skipIconFilter ? { ...opts, _skipIconFilter: true } : opts;
+      for (let i = 0; i < nDecls; i++) {
+        const d = decls[i];
+        const prop = d[0];
+        if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
+          if (varGraph && !isShadowVar(prop)) varGraph.addDef(sheetId, fullSel, wrappers, prop, d[1], d[2]);
+          continue;
+        }
+        if (prop === 'color-scheme') {
+          if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(d[1])) body += `color-scheme:dark${d[2] ? '!important' : ''};`;
+          continue;
+        }
+        if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(d[1])) {
+          seen.bg = true;
+          body += `${prop}:${transformer.elevatedCss}${d[2] ? '!important' : ''};`;
+          continue;
+        }
+        const declOpts = (prop === 'background-image' || prop === 'background') ? bgImgOpts : opts;
+        body += rewriteDeclaration(prop, d[1], d[2], transformer, varUseCb, declOpts, 0, seen);
+      }
+      return body;
+    }
+
+    let isTextClip = false;
+    let hasShadow = false;
+    let hasPaintOrderStroke = false;
+    let isMaskIconRule = false;
+    let rawStrokeVal = '';
+    let rawFillVal = '';
+    let transpBorderSides = 0;
+    let solidBorderSides = 0;
+    let solidBorderVal = '';
+    let hasDoubleBorder = false;
+    let hasFullBorderDecl = false;
+
+    for (let i = 0; i < nDecls; i++) {
+      const p = decls[i][0];
+      const v = decls[i][1];
+      if ((p === 'background-clip' || p === '-webkit-background-clip') && v === 'text') {
+        isTextClip = true;
+      } else if (p === '_mask-icon') {
+        isMaskIconRule = true;
+      } else if ((p === 'box-shadow' || p === '-webkit-box-shadow') && hasElevatedDropShadow(v)) {
+        hasShadow = true;
+      } else if (p === 'paint-order' && v.indexOf('stroke') !== -1) {
+        hasPaintOrderStroke = true;
+      } else if (p === 'stroke') {
+        rawStrokeVal = v;
+      } else if (p === 'fill') {
+        rawFillVal = v;
+      } else if (BORDER_SIDE_ALL_PROPS.has(p)) {
+        if (/\bdouble\b/i.test(v)) hasDoubleBorder = true;
+        if (/\btransparent\b/i.test(v)) transpBorderSides++;
+        else if (!/^\s*none\s*$/i.test(v)) { solidBorderSides++; solidBorderVal = v; }
+      } else if (p === 'border') {
+        if (/\btransparent\b/i.test(v)) transpBorderSides += 3;
+        else if (!/^\s*(?:none|0(?:px)?)\s*$/i.test(v) && !/\bnone\b/i.test(v)) hasFullBorderDecl = true;
+      }
+    }
+
+    const isZeroBox = !!(gFlags & G_ZERO);
+    const isSmallIconBox = !!(gFlags & G_SMALL_W) && !!(gFlags & G_SMALL_H);
+    const isThinBarRule = isThinBarGeometry(gFlags, fullSel);
+    const elevateWhite = !isTextClip && !isMaskIconRule && !isThinBarRule && hasShadow && !!transformer.elevatedCss;
+    const hasSvgPaint = !!rawStrokeVal || !!rawFillVal;
+    const isSvgTextHaloRule = hasSvgPaint && (
+      hasPaintOrderStroke ||
+      SVG_TEXT_HALO_SEL_RE.test(fullSel) ||
+      (!!rawStrokeVal && !!rawFillVal && isLightNeutral(rawStrokeVal, 0.85, 24) && isLightNeutral(rawFillVal, 0.85, 24))
+    );
+    const hasLightSvgStrokeHalo = isSvgTextHaloRule && !!rawStrokeVal && isLightNeutral(rawStrokeVal, 0.65, 36);
+    const isSvgBgFillSel = !!rawFillVal && SVG_BG_FILL_SEL_RE.test(fullSel);
+    const isTriangleRule =
+      (isZeroBox && solidBorderSides >= 1 && transpBorderSides >= 1) ||
+      (solidBorderSides === 1 && transpBorderSides >= 2 && hasThickOrMissingBorderWidth(solidBorderVal));
+    const isPartialIconBorder = !isTriangleRule && isSmallIconBox && solidBorderSides >= 1 && (solidBorderSides <= 2 || hasDoubleBorder);
+    const hasSolidAllSidesBorder = hasFullBorderDecl || solidBorderSides >= 4;
+    const needsRoleCtx = isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasSvgPaint;
+    const roleCtx = needsRoleCtx ? {
+      isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
+      hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: true,
+    } : null;
+    const shadowOpts = (isThinBarRule || hasSolidAllSidesBorder)
+      ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: hasSolidAllSidesBorder })
+      : opts;
+
+    let body = '';
+    let btc = null, brc = null, bbc = null, blc = null;
+    for (let i = 0; i < nDecls; i++) {
+      const [prop, val, imp] = decls[i];
+      if (prop === 'background-clip' || prop === '-webkit-background-clip' || prop === 'paint-order' || prop === '_mask-icon') continue;
+      if (prop === 'color-scheme') {
+        if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(val)) body += `color-scheme:dark${imp ? '!important' : ''};`;
+        continue;
+      }
+      if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
+        if (varGraph && !isShadowVar(prop)) varGraph.addDef(sheetId, fullSel, wrappers, prop, val, imp);
+        continue;
+      }
+      if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(val)) {
+        seen.bg = true;
+        body += `${prop}:${transformer.elevatedCss}${imp ? '!important' : ''};`;
+        continue;
+      }
+      if (prop === 'border-color') {
+        const toks = splitWhitespaceTopLevel(val.trim());
+        if (toks.length >= 3) {
+          let tCnt = 0;
+          for (let t = 0; t < toks.length; t++) if (toks[t].toLowerCase() === 'transparent') tCnt++;
+          if (tCnt >= 2 && tCnt < toks.length) {
+            const triVal = rewriteTriangleBorderVal(val, transformer, onVarUse, opts);
+            if (triVal) {
+              seen.border = true;
+              body += `border-color:${triVal}${imp ? '!important' : ''};`;
+              continue;
+            }
+          }
+        }
+      }
+      if (isTriangleRule && BORDER_SIDE_ALL_PROPS.has(prop) && !/\btransparent\b/i.test(val)) {
+        const triVal = rewriteTriangleBorderVal(val, transformer, onVarUse, opts);
+        if (triVal) {
+          seen.border = true;
+          const declVal = `${triVal}${imp ? '!important' : ''};`;
+          if (prop === 'border-top-color') btc = declVal;
+          else if (prop === 'border-right-color') brc = declVal;
+          else if (prop === 'border-bottom-color') bbc = declVal;
+          else if (prop === 'border-left-color') blc = declVal;
+          else body += `${prop}:${declVal}`;
+          continue;
+        }
+      }
+      const roleOverride = roleCtx ? resolveRoleOverride(prop, val, roleCtx) : 0;
+      const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow')
+        ? shadowOpts
+        : (prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, decls.some((x) => x[0] === 'background-color' || x[0] === 'color'))
+          ? { ...opts, _skipIconFilter: true }
+          : opts;
+      const decl = rewriteDeclaration(prop, val, imp, transformer, onVarUse, declOpts, roleOverride, seen);
+      if (!decl) continue;
+      if (prop === 'border-top-color') btc = decl.slice(17);
+      else if (prop === 'border-right-color') brc = decl.slice(19);
+      else if (prop === 'border-bottom-color') bbc = decl.slice(20);
+      else if (prop === 'border-left-color') blc = decl.slice(18);
+      else body += decl;
+    }
+    if (btc !== null && btc === brc && btc === bbc && btc === blc) {
+      body += 'border-color:' + btc;
+    } else {
+      if (btc !== null) body += 'border-top-color:' + btc;
+      if (brc !== null) body += 'border-right-color:' + brc;
+      if (bbc !== null) body += 'border-bottom-color:' + bbc;
+      if (blc !== null) body += 'border-left-color:' + blc;
+    }
+    return body;
+  }
+
+  function emitNodes(nodes, wrappers, parentSel) {
+    const parts = [];
+    for (let i = 0; i < nodes.length; ) {
+      const node = nodes[i];
+      if (node.t === 'd') {
+        const body = emitDecls(node.d, parentSel, wrappers, 0, node.f ?? 0);
+        if (body) parts.push(body);
+        i++;
+        continue;
+      }
+      if (node.t === 'r') {
+        stats.totalRules++;
+        const fullSel = combineNestedSelector(parentSel, node.s);
+        const body = emitDecls(node.d, fullSel, wrappers, node.g || 0, node.f ?? 0);
+        const childCss = node.c ? emitNodes(node.c, wrappers, fullSel) : '';
+        if (body || childCss) {
+          stats.rewrittenRules++;
+          parts.push(`${node.s}{${childCss ? body + childCss : trimTrailSemi(body)}}`);
+        } else {
+          stats.skippedRules++;
+        }
+        i++;
+        continue;
+      }
+      if (node.t === 'a') {
+        if (node.name === 'media' && isPrefersDarkMedia(node.prelude)) { i++; continue; }
+        // Merge strictly adjacent identical @media/@supports/@layer/@container blocks (100% cascade-preserving)
+        const h = node.h;
+        const nextWrappers = [...wrappers, h];
+        let combined = emitNodes(node.c, nextWrappers, parentSel);
+        let j = i + 1;
+        while (j < nodes.length && nodes[j].t === 'a' && nodes[j].h === h) {
+          const nextInner = emitNodes(nodes[j].c, nextWrappers, parentSel);
+          if (nextInner) combined = combined ? `${combined}${nextInner}` : nextInner;
+          j++;
+        }
+        if (combined) parts.push(`${h}{${combined}}`);
+        i = j;
+        continue;
+      }
+      i++;
+    }
+    return parts.join('');
+  }
+
+  // Ultra-fast flat-template re-theme path: recompiles ONLY deduplicated unique bodies (~60-340 instead of 2,500+!)
+  if (preScanned && preScanned.flat) {
+    const { uniqueBodies, ruleRefs, complexRules } = preScanned;
+    const emptyWrappers = [];
+    const nUniq = uniqueBodies.length;
+    const compiledBodies = new Array(nUniq);
+    for (let u = 0; u < nUniq; u++) {
+      const ub = uniqueBodies[u];
+      const b = emitDecls(ub.decls, '', emptyWrappers, 0, ub.dFlags);
+      compiledBodies[u] = b ? trimTrailSemi(b) : '';
+    }
+    const parts = [];
+    for (let i = 0; i < ruleRefs.length; i += 2) {
+      const sel = ruleRefs[i];
+      const idx = ruleRefs[i + 1];
+      stats.totalRules++;
+      let body;
+      if (idx >= 0) {
+        body = compiledBodies[idx];
+      } else {
+        const cr = complexRules[~idx];
+        const b = emitDecls(cr.decls, sel, emptyWrappers, cr.gFlags, cr.dFlags);
+        body = b ? trimTrailSemi(b) : '';
+      }
+      if (body) {
+        stats.rewrittenRules++;
+        parts.push(`${sel}{${body}}`);
+      } else {
+        stats.skippedRules++;
+      }
+    }
+    return { css: parts.join(''), scanned: preScanned, layerStatements: [], crossOriginImports: [], stats };
+  }
+
+  // Single-pass zero-AST direct streaming compiler for large clean flat stylesheets (>= 2 KB):
+  // Uses C++ Irregexp jump scan + whole-block `bodyCache` AND builds a deduplicated flatTemplate
+  // for instant O(uniqueBodies) live theme slider re-theming!
+  if (!preScanned && cssText && cssText.length >= 2048 && isCleanFlatCss(cssText)) {
+    const parts = [];
+    const bodyCache = new Map();
+    const uniqueBodies = [];
+    const complexRules = [];
+    const ruleRefs = [];
+    const emptyWrappers = [];
+    let prevClose = 0;
+    let hitNested = false;
+    COLOR_JUMP_RE.lastIndex = 0;
+    let m;
+    while ((m = COLOR_JUMP_RE.exec(cssText)) !== null) {
+      const open = cssText.lastIndexOf('{', m.index);
+      if (open < prevClose) continue;
+      const prevBraceClose = cssText.lastIndexOf('}', m.index);
+      if (prevBraceClose > open) continue;
+      const close = cssText.indexOf('}', m.index);
+      if (close === -1) { hitNested = true; break; }
+      const nestedOpen = cssText.indexOf('{', open + 1);
+      if (nestedOpen !== -1 && nestedOpen < close) { hitNested = true; break; }
+
+      let selStart = cssText.lastIndexOf('}', open - 1);
+      selStart = selStart < prevClose ? prevClose : selStart + 1;
+      const semiBefore = cssText.lastIndexOf(';', open - 1);
+      if (semiBefore >= selStart) selStart = semiBefore + 1;
+
+      const bodyLen = close - open - 1;
+      let rawBody = null;
+      if (bodyLen > 0 && bodyLen <= 280) {
+        rawBody = cssText.slice(open + 1, close);
+        const hit = bodyCache.get(rawBody);
+        if (hit !== undefined) {
+          stats.totalRules++;
+          if (hit) {
+            const sel = cssText.slice(selStart, open).trim();
+            if (sel) {
+              if (hit.u && onVarUse) {
+                for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
+              }
+              if (hit.m) {
+                if (hit.m & 1) seen.bg = true;
+                if (hit.m & 2) seen.bgImg = true;
+                if (hit.m & 4) seen.shadow = true;
+                if (hit.m & 8) seen.border = true;
+                if (hit.m & 16) seen.textShadow = true;
+                if (hit.m & 32) seen.fill = true;
+                if (hit.m & 64) seen.stroke = true;
+              }
+              stats.rewrittenRules++;
+              parts.push(`${sel}{${hit.b}}`);
+              ruleRefs.push(sel, hit.idx);
+            }
+          } else {
+            stats.skippedRules++;
+          }
+          prevClose = close + 1;
+          COLOR_JUMP_RE.lastIndex = prevClose;
+          continue;
+        }
+      }
+
+      const flatRes = scanFlatBodySlice(cssText, open + 1, close, null, null);
+      if (flatRes) {
+        stats.totalRules++;
+        const sel = cssText.slice(selStart, open).trim();
+        if (sel) {
+          const canCacheBody = rawBody !== null &&
+            !flatRes.hasVarDef &&
+            flatRes.gFlags === 0 &&
+            (flatRes.dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_COLOR | DF_BORDER_SIDE_MULTI)) === 0 &&
+            !((flatRes.dFlags & DF_SHADOW) !== 0 && (flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) !== 0) &&
+            !((flatRes.dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL)) === (DF_BORDER_SIDE | DF_BORDER_FULL)) &&
+            bodyCache.size < 512;
+
+          let body;
+          let storedIdx = -1;
+          if (canCacheBody) {
+            const prevSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
+              (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0);
+            let capUses = null;
+            const cb = (vn, vr) => {
+              if (!capUses) capUses = [];
+              capUses.push(vn, vr);
+              if (onVarUse) onVarUse(vn, vr);
+            };
+            body = emitDecls(flatRes.decls, sel, emptyWrappers, 0, flatRes.dFlags, cb);
+            if (body) {
+              body = trimTrailSemi(body);
+              const nextSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
+                (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0);
+              const addedMask = nextSeenMask & ~prevSeenMask;
+              if (body.indexOf('transparent') === -1 && body.indexOf(':none') === -1 && body.indexOf('currentcolor') === -1) {
+                storedIdx = uniqueBodies.length;
+                uniqueBodies.push({ decls: flatRes.decls, dFlags: flatRes.dFlags });
+                bodyCache.set(rawBody, { b: body, u: capUses, m: addedMask, idx: storedIdx });
+              }
+            }
+          } else {
+            body = emitDecls(flatRes.decls, sel, emptyWrappers, flatRes.gFlags, flatRes.dFlags);
+            if (body) body = trimTrailSemi(body);
+          }
+
+          if (body) {
+            stats.rewrittenRules++;
+            parts.push(`${sel}{${body}}`);
+            if (storedIdx >= 0) {
+              ruleRefs.push(sel, storedIdx);
+            } else {
+              const cIdx = complexRules.length;
+              complexRules.push({ decls: flatRes.decls, dFlags: flatRes.dFlags, gFlags: flatRes.gFlags });
+              ruleRefs.push(sel, ~cIdx);
+            }
+          } else {
+            if (flatRes.hasVarDef) {
+              const cIdx = complexRules.length;
+              complexRules.push({ decls: flatRes.decls, dFlags: flatRes.dFlags, gFlags: flatRes.gFlags });
+              ruleRefs.push(sel, ~cIdx);
+            }
+            stats.skippedRules++;
+          }
+        }
+      }
+      prevClose = close + 1;
+      COLOR_JUMP_RE.lastIndex = prevClose;
+    }
+
+    if (!hitNested) {
+      return {
+        css: parts.join(''),
+        scanned: { flat: true, uniqueBodies, ruleRefs, complexRules },
+        layerStatements: [],
+        crossOriginImports: [],
+        stats,
+      };
+    }
+    if (varGraph) varGraph.clearSheet(sheetId);
+    stats.totalRules = 0;
+    stats.rewrittenRules = 0;
+    stats.skippedRules = 0;
+  }
+
+  const scanned = preScanned || scanCssText(cssText);
+  let css = emitNodes(scanned.nodes, [], '');
+  if (scanned.layerStatements.length > 0) {
+    css = scanned.layerStatements.join('\n') + (css ? '\n' + css : '');
+  }
+
+  const crossOriginImports = [];
+  for (let i = 0; i < scanned.imports.length; i++) {
+    const imp = scanned.imports[i];
+    if (isPrefersDarkMedia(imp.media)) continue;
+    let abs = imp.url;
+    try { abs = new URL(imp.url, baseHref || undefined).href; } catch {}
+    const wrappers = imp.media && !/^\s*all\s*$/i.test(imp.media) ? [`@media ${imp.media}`] : [];
+    crossOriginImports.push({ url: abs, wrappers });
+  }
+
+  return { css, scanned, layerStatements: scanned.layerStatements, crossOriginImports, stats };
+}

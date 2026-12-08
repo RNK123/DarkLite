@@ -49,7 +49,29 @@ export const ICON_VAR_NON_INK_RE = /var\(\s*--[a-z0-9_-]*(?:border|grid|divider|
 const ELEV_SHADOW_RE = /(?:^|[,\s])-?\d*\.?\d+(?:px|rem|em)?\s+(-?\d*\.?\d+)(px|rem|em)?\s+(\d*\.?\d+)(px|rem|em)\b/gi;
 const PREFERS_DARK_RE = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i;
 const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/;
-const BLACK_MATERIAL_ICON_URL_RE = /url\(\s*["']?[^"')]*?(?:_(?:black|gm_grey|grey[6-9]00|n[v]?[6-9]00)_\d+dp|\/(?:ic_)?[a-z0-9_-]+_(?:black|gm_grey|n[v]?[6-9]00)(?:_\d+dp)?)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?\s*\)/i;
+const BLACK_MATERIAL_ICON_URL_RE = /(?:url\(\s*|image-set\(\s*)["']?[^"')]*?(?:_(?:black|gm_grey|grey[6-9]00|n[v]?[6-9]00|p[7-9]00)_\d+dp|\/(?:ic_)?[a-z0-9_-]+_(?:black|gm_grey|n[v]?[6-9]00|p[7-9]00)(?:_\d+dp)?)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?/i;
+const RESET_MATERIAL_ICON_URL_RE = /(?:url\(\s*|image-set\(\s*)["']?[^"')]*?(?:_[a-z0-9]+_\d+dp|gstatic\.com\/[^"')]*\/icons\/[^"')]+|\/(?:ic_)?[a-z0-9_-]+_white)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?/i;
+const MATERIAL_ICON_INVERT_FILTER = 'invert(0.9) hue-rotate(180deg) brightness(1.08)';
+const NON_ICON_FORM_SEL_RE = /(?:^|[\s>+~,(])(?:select|input|textarea|option|form|fieldset|table|body|html)(?:$|[\s.#:\[>+~),])|(?:select|input|textarea|combobox|dropdown|searchbox|textbox)/i;
+
+export function shouldSkipMaterialIconFilter(selector, hasOwnBgOrColor = false) {
+  if (!selector) return hasOwnBgOrColor;
+  // Pseudo-elements (`::before`, `::after`) are standalone icon layers and safe to invert
+  if (/::?(?:before|after)\b/i.test(selector)) return false;
+  if (hasOwnBgOrColor) return true;
+  return NON_ICON_FORM_SEL_RE.test(selector);
+}
+
+export function getMaterialIconFilter(val) {
+  if (!val) return '';
+  if (val.indexOf('url(') === -1 && val.indexOf('URL(') === -1 &&
+      val.indexOf('image-set(') === -1 && val.indexOf('IMAGE-SET(') === -1) {
+    return '';
+  }
+  if (BLACK_MATERIAL_ICON_URL_RE.test(val)) return MATERIAL_ICON_INVERT_FILTER;
+  if (RESET_MATERIAL_ICON_URL_RE.test(val)) return 'none';
+  return '';
+}
 
 // Geometry bitmask matching css-text-parser.js
 export const G_ZERO = 1;
@@ -130,7 +152,8 @@ function isDarkOpaqueInk(val) {
 
 function isBorderColorDarkInk(val) {
   const trimmed = val.trim();
-  if (parseColor(trimmed)) return isDarkOpaqueInk(trimmed);
+  const p = parseColor(trimmed);
+  if (p) return isDarkParsedColor(p, 0.14, 36);
   const toks = splitWhitespaceTopLevel(trimmed);
   for (let i = 0; i < toks.length; i++) {
     if (isDarkOpaqueInk(toks[i])) return true;
@@ -139,7 +162,7 @@ function isBorderColorDarkInk(val) {
 }
 
 export function getPropRole(prop) {
-  return PROP_ROLE.get(prop) || (prop === 'text-emphasis' ? ROLE.TEXT : 0);
+  return PROP_ROLE.get(prop) || 0;
 }
 
 export function combineNestedSelector(parentSel, sel) {
@@ -160,11 +183,20 @@ export function isLightOnlyColorScheme(val) {
 }
 
 export function isPureWhiteBg(val) {
-  const s = val.trim().toLowerCase();
-  return s === '#fff' || s === '#ffffff' || s === '#fefefe' || s === '#fdfdfd' || s === 'white' ||
-    s === 'rgb(255, 255, 255)' || s === 'rgb(255,255,255)' ||
-    s === 'rgb(255 255 255)' || s === 'rgb(255 255 255 / 1)' ||
-    s === 'rgba(255, 255, 255, 1)' || s === 'rgba(255,255,255,1)';
+  if (!val) return false;
+  const n = val.length;
+  if (n < 4 || n > 28) return false;
+  const s = (val.charCodeAt(0) <= 32 || val.charCodeAt(n - 1) <= 32) ? val.trim() : val;
+  const slen = s.length;
+  if (slen < 4 || slen > 24) return false;
+  const c0 = s.charCodeAt(0);
+  if (c0 !== 35 && c0 !== 119 && c0 !== 87 && c0 !== 114 && c0 !== 82) return false;
+  if (s === '#fff' || s === '#ffffff' || s === 'white' || s === 'rgb(255, 255, 255)' || s === 'rgb(255,255,255)') return true;
+  const lc = s.toLowerCase();
+  return lc === '#fff' || lc === '#ffffff' || lc === '#fefefe' || lc === '#fdfdfd' || lc === 'white' ||
+    lc === 'rgb(255, 255, 255)' || lc === 'rgb(255,255,255)' ||
+    lc === 'rgb(255 255 255)' || lc === 'rgb(255 255 255 / 1)' ||
+    lc === 'rgba(255, 255, 255, 1)' || lc === 'rgba(255,255,255,1)';
 }
 
 export function rewriteTriangleBorderVal(val, transformer, onVarUse, opts) {
@@ -257,8 +289,9 @@ export function resolveRoleOverride(prop, val, ctx) {
 }
 
 function markSeenProp(seen, prop) {
-  if (!seen) return;
+  if (!seen || seen._all) return;
   const c0 = prop.charCodeAt(0);
+  if (c0 === 99) return; // 'color' / 'caret-color' / 'column-rule*'
   if (c0 === 98) { // 'b'
     if (prop === 'background-color') seen.bg = true;
     else if (prop === 'background') { seen.bg = true; seen.bgImg = true; }
@@ -269,17 +302,69 @@ function markSeenProp(seen, prop) {
   else if (prop === '-webkit-box-shadow') seen.shadow = true;
   else if (prop === 'fill') seen.fill = true;
   else if (prop === 'stroke') seen.stroke = true;
+  else return;
+  if (seen.bg && seen.bgImg && seen.shadow && seen.border && seen.textShadow && seen.fill && seen.stroke) {
+    seen._all = true;
+  }
 }
 
 export function rewriteDeclaration(prop, val, important, transformer, onVarUse, opts, roleOverride = 0, seen = null) {
   if (!val) return '';
-  const role = roleOverride || getPropRole(prop);
+  const role = roleOverride || PROP_ROLE.get(prop) || 0;
   if (!role) return '';
 
   const len = val.length;
-  const c0 = val.charCodeAt(0);
+  // Fast path 1: 2-level ready-to-emit declaration cache (caches BOTH static AND var()-bearing declarations!)
+  const dCache = transformer.declCache;
+  const smartIconsDisabledUrl = !!(opts && opts.smartIcons === false && (prop === 'background-image' || prop === 'background') && (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1));
+  const canDeclCache =
+    dCache !== undefined &&
+    roleOverride === 0 &&
+    len <= 220 &&
+    !smartIconsDisabledUrl &&
+    (!opts || (!opts._thinBarShadow && !opts._hasSolidBorder && !opts._skipIconFilter));
 
-  // Fast path 1: single-token `var(--name)` without fallback (zero rewriteCssValue / object allocation!)
+  let propMap = null;
+  if (canDeclCache) {
+    propMap = dCache.get(prop);
+    if (propMap) {
+      const hit = propMap.get(val);
+      if (hit !== undefined) {
+        if (hit === '') return '';
+        if (typeof hit === 'string') {
+          if (hit.charCodeAt(0) === 1) {
+            const lv = hit.slice(1);
+            if (seen) {
+              if ((prop === 'background-color' || prop === 'background') && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
+              if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
+              if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && lv === 'none' && !seen.shadow) return '';
+              if (prop === 'text-shadow' && lv === 'none' && !seen.textShadow) return '';
+              if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor') && !seen.border) return '';
+              if ((prop === 'outline' || prop === 'outline-color') && lv === 'currentcolor' && !seen.border) return '';
+              if (prop === 'fill' && lv === 'none' && !seen.fill) return '';
+              if (prop === 'stroke' && lv === 'none' && !seen.stroke) return '';
+            }
+            return `${prop}:${lv}${important ? '!important' : ''};`;
+          }
+          markSeenProp(seen, prop);
+          return important ? hit.slice(0, -1) + '!important;' : hit;
+        }
+        // Cached var()-bearing declaration: replay recorded [varName, role] uses idempotently!
+        if (onVarUse) {
+          const uses = hit.u;
+          for (let k = 0; k < uses.length; k += 2) onVarUse(uses[k], uses[k + 1]);
+        }
+        markSeenProp(seen, prop);
+        return important ? hit.i : hit.o;
+      }
+    } else {
+      propMap = new Map();
+      dCache.set(prop, propMap);
+    }
+  }
+
+  const c0 = val.charCodeAt(0);
+  // Fast path 2: single-token `var(--name)` without fallback (zero rewriteCssValue / object allocation!)
   if (
     len >= 7 &&
     (c0 === 118 || c0 === 86) &&
@@ -293,86 +378,75 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
   ) {
     const varName = val.slice(4, len - 1).trim();
     if (varName.charCodeAt(0) === 45 && varName.charCodeAt(1) === 45 && !isShadowVar(varName)) {
-      if (onVarUse) onVarUse(varName, role === ROLE.BG_IMG ? ROLE.BG : role);
+      const vr = role === ROLE.BG_IMG ? ROLE.BG : role;
+      if (onVarUse) onVarUse(varName, vr);
       markSeenProp(seen, prop);
-      return `${prop}:var(${shadowVarName(varName, role === ROLE.BG_IMG ? ROLE.BG : role)}, var(${varName}))${important ? '!important' : ''};`;
+      const base = `${prop}:var(${shadowVarName(varName, vr)}, var(${varName}))`;
+      const o = base + ';';
+      const impStr = base + '!important;';
+      if (propMap && propMap.size < 512) {
+        propMap.set(val, { o, i: impStr, u: [varName, vr] });
+      }
+      return important ? impStr : o;
     }
+    if (propMap && propMap.size < 512) propMap.set(val, '');
     return '';
   }
 
-  // Fast path 2: ready-to-emit static declaration cache (1 Map lookup -> ready CSS string, 0 allocations!)
-  const dCache = transformer.declCache;
-  const canDeclCache =
-    dCache !== undefined &&
-    roleOverride === 0 &&
-    len <= 180 &&
-    (!opts || (!opts._thinBarShadow && !opts._hasSolidBorder)) &&
-    val.indexOf('var(') === -1 &&
-    val.indexOf('VAR(') === -1;
-  let dKey = '';
-  if (canDeclCache) {
-    dKey = prop + '\0' + val;
-    const hit = dCache.get(dKey);
-    if (hit !== undefined) {
-      if (hit === '') return '';
-      if (hit.charCodeAt(0) === 1) {
-        // Cached reset token (only emit if `seen` permits)
-        const lv = hit.slice(1);
-        if (seen) {
-          if ((prop === 'background-color' || prop === 'background') && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
-          if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
-          if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && lv === 'none' && !seen.shadow) return '';
-          if (prop === 'text-shadow' && lv === 'none' && !seen.textShadow) return '';
-          if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor') && !seen.border) return '';
-          if ((prop === 'outline' || prop === 'outline-color') && lv === 'currentcolor' && !seen.border) return '';
-          if (prop === 'fill' && lv === 'none' && !seen.fill) return '';
-          if (prop === 'stroke' && lv === 'none' && !seen.stroke) return '';
-        }
-        return `${prop}:${lv}${important ? '!important' : ''};`;
-      }
-      markSeenProp(seen, prop);
-      return important ? hit.slice(0, -1) + '!important;' : hit;
-    }
-  }
+  const rawIconFilter = (opts && opts.smartIcons && (prop === 'background-image' || prop === 'background'))
+    ? getMaterialIconFilter(val)
+    : '';
+  const iconFilter = (rawIconFilter && rawIconFilter !== 'none' && opts && opts._skipIconFilter)
+    ? ''
+    : rawIconFilter;
+  const iconFilterDecl = iconFilter ? `filter:${iconFilter};` : '';
 
-  const isBlackIconUrl = !!(
-    opts && opts.smartIcons &&
-    (prop === 'background-image' || prop === 'background') &&
-    (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1) &&
-    BLACK_MATERIAL_ICON_URL_RE.test(val)
-  );
-  const iconFilterDecl = isBlackIconUrl ? 'filter:invert(0.9) hue-rotate(180deg) brightness(1.08);' : '';
+  let capturedUses = null;
+  const trackVarUse = propMap
+    ? (vn, vr) => {
+        if (!capturedUses) capturedUses = [];
+        capturedUses.push(vn, vr);
+        if (onVarUse) onVarUse(vn, vr);
+      }
+    : onVarUse;
 
   const res = prop === 'scrollbar-color'
-    ? rewriteScrollbarColor(val, transformer, onVarUse, opts)
+    ? rewriteScrollbarColor(val, transformer, trackVarUse, opts)
     : prop === 'text-shadow'
-      ? rewriteTextShadow(val, transformer, onVarUse, opts)
-      : rewriteCssValue(val, role, transformer, onVarUse, opts);
+      ? rewriteTextShadow(val, transformer, trackVarUse, opts)
+      : rewriteCssValue(val, role, transformer, trackVarUse, opts);
 
   if (res.changed) {
     markSeenProp(seen, prop);
     const out = `${prop}:${res.value};${iconFilterDecl}`;
-    if (canDeclCache) {
-      if (dCache.size >= 2048) {
-        let drop = 512;
-        for (const k of dCache.keys()) { dCache.delete(k); if (--drop <= 0) break; }
+    const impOut = iconFilter
+      ? `${prop}:${res.value}!important;filter:${iconFilter}!important;`
+      : `${prop}:${res.value}!important;`;
+    if (propMap) {
+      if (propMap.size >= 512) {
+        let drop = 128;
+        for (const k of propMap.keys()) { propMap.delete(k); if (--drop <= 0) break; }
       }
-      dCache.set(dKey, out);
+      if (capturedUses || iconFilter) {
+        propMap.set(val, { o: out, i: impOut, u: capturedUses || [] });
+      } else {
+        propMap.set(val, out);
+      }
     }
-    return important ? `${prop}:${res.value}!important;${iconFilterDecl}` : out;
+    return important ? impOut : out;
   }
-  if (isBlackIconUrl) {
-    if (canDeclCache && dCache.size < 2048) dCache.set(dKey, iconFilterDecl);
-    return important ? 'filter:invert(0.9) hue-rotate(180deg) brightness(1.08)!important;' : iconFilterDecl;
+  if (iconFilterDecl) {
+    if (propMap && propMap.size < 512) propMap.set(val, iconFilterDecl);
+    return important ? `filter:${iconFilter}!important;` : iconFilterDecl;
   }
   if (res.isReset) {
     const lv = val.trim().toLowerCase();
     if (lv === 'none' && NON_COLOR_NONE_PROPS.has(prop)) {
-      if (canDeclCache && dCache.size < 2048) dCache.set(dKey, '');
+      if (propMap && propMap.size < 512) propMap.set(val, '');
       return '';
     }
     if (lv === 'transparent' || lv === 'none' || lv === 'inherit' || lv === 'unset' || lv === 'currentcolor' || lv === 'revert') {
-      if (canDeclCache && dCache.size < 2048) dCache.set(dKey, '\x01' + res.value);
+      if (propMap && propMap.size < 512) propMap.set(val, '\x01' + res.value);
       if (seen) {
         if ((prop === 'background-color' || prop === 'background') && (lv === 'transparent' || lv === 'none') && !seen.bg) return '';
         if (prop === 'background-image' && lv === 'none' && !seen.bgImg) return '';
@@ -386,6 +460,6 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       return `${prop}:${res.value}${important ? '!important' : ''};`;
     }
   }
-  if (canDeclCache && dCache.size < 2048) dCache.set(dKey, '');
+  if (propMap && propMap.size < 512) propMap.set(val, '');
   return '';
 }

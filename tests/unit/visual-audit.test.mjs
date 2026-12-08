@@ -1,0 +1,279 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseCssFilterOps,
+  applyFilterOpsToRgb,
+  estimateGradientColor,
+  runVisualAudit,
+  formatAuditReport,
+} from '../../src/core/visual-audit.js';
+import { ThemeTransformer } from '../../src/core/color-math.js';
+import { VarGraph } from '../../src/core/var-graph.js';
+import { compileCssomSheet, compileCssText } from '../../src/core/sheet-engine.js';
+import { buildBaseCss } from '../../src/core/sheet-base-css.js';
+
+function createMockDom(nodes) {
+  const styleMap = new WeakMap();
+  const makeEl = (spec, parent = null) => {
+    const el = {
+      nodeType: 1,
+      tagName: (spec.tag || 'div').toUpperCase(),
+      id: spec.id || '',
+      className: spec.className || '',
+      attributes: Object.entries(spec.attrs || {}).map(([name, value]) => ({ name, value })),
+      parentElement: parent,
+      children: [],
+      firstChild: null,
+      nextSibling: null,
+      currentSrc: spec.src || '',
+      alt: spec.alt || '',
+      getAttribute(name) {
+        if (name === 'style') return spec.inlineStyle || null;
+        if (name === 'src') return spec.src || null;
+        return (spec.attrs && spec.attrs[name]) ?? null;
+      },
+      hasAttribute(name) {
+        return !!(spec.attrs && Object.prototype.hasOwnProperty.call(spec.attrs, name));
+      },
+      getBoundingClientRect() {
+        const r = spec.rect || { left: 10, top: 10, width: 200, height: 40 };
+        return {
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+          right: r.left + r.width,
+          bottom: r.top + r.height,
+        };
+      },
+      getRootNode() { return doc; },
+      contains(other) {
+        let cur = other;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const tags = sel === '*' ? null : new Set(sel.toLowerCase().split(',').map((s) => s.trim()));
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (!tags || tags.has(c.tagName.toLowerCase())) out.push(c);
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    const cs = {
+      display: 'block',
+      visibility: 'visible',
+      opacity: '1',
+      overflow: 'visible',
+      clip: 'auto',
+      clipPath: 'none',
+      textIndent: '0px',
+      colorScheme: 'dark',
+      backgroundColor: 'rgba(0, 0, 0, 0)',
+      backgroundImage: 'none',
+      color: 'rgb(232, 230, 227)',
+      fontSize: '16px',
+      fontWeight: '400',
+      textShadow: 'none',
+      filter: 'none',
+      fill: 'none',
+      stroke: 'none',
+      strokeWidth: '1',
+      ...(spec.style || {}),
+    };
+    styleMap.set(el, cs);
+
+    if (spec.text) {
+      el.firstChild = { nodeType: 3, nodeValue: spec.text, nextSibling: null };
+    }
+    if (Array.isArray(spec.children)) {
+      for (const childSpec of spec.children) {
+        el.children.push(makeEl(childSpec, el));
+      }
+    }
+    return el;
+  };
+
+  const doc = {
+    location: { href: 'https://example.test/', hostname: 'example.test' },
+    defaultView: null,
+    documentElement: null,
+    body: null,
+  };
+  doc.defaultView = {
+    innerWidth: 1280,
+    innerHeight: 820,
+    location: doc.location,
+    getComputedStyle(el) { return styleMap.get(el); },
+  };
+  const html = makeEl({
+    tag: 'html',
+    style: { backgroundColor: 'rgb(24, 26, 27)', colorScheme: 'dark' },
+    rect: { left: 0, top: 0, width: 1280, height: 820 },
+  });
+  const body = makeEl({
+    tag: 'body',
+    style: { backgroundColor: 'rgb(24, 26, 27)', color: 'rgb(232, 230, 227)' },
+    rect: { left: 0, top: 0, width: 1280, height: 820 },
+    children: nodes,
+  }, html);
+  html.children.push(body);
+  doc.documentElement = html;
+  doc.body = body;
+  return doc;
+}
+
+test('filter parsing and color filter simulation handle invert + brightness', () => {
+  const ops = parseCssFilterOps('invert(0.9) hue-rotate(180deg) brightness(1.1)');
+  assert.equal(ops.length, 3);
+  const out = applyFilterOpsToRgb([20, 20, 20, 1], ops);
+  assert.ok(out[0] > 220, `expected dark color inverted to bright, got ${out[0]}`);
+});
+
+test('estimateGradientColor parses linear-gradient stops', () => {
+  const c = estimateGradientColor('linear-gradient(180deg, #ffffff 0%, #f0f0f0 100%)');
+  assert.ok(c && c[0] > 240 && c[1] > 240 && c[2] > 240);
+});
+
+test('runVisualAudit detects dark-on-dark text, bright surface, invisible SVG, and inverted photo', () => {
+  const doc = createMockDom([
+    // Good readable paragraph
+    { tag: 'p', text: 'Readable dark mode text', style: { color: 'rgb(230, 230, 230)' } },
+    // Broken dark-on-dark text
+    { tag: 'p', className: 'broken', text: 'Invisible dark text', style: { color: 'rgb(25, 25, 25)' } },
+    // Forgotten bright white card with nested bright child (should only flag parent once!)
+    {
+      tag: 'div',
+      className: 'white-card',
+      style: { backgroundColor: 'rgb(255, 255, 255)' },
+      rect: { left: 20, top: 100, width: 300, height: 150 },
+      children: [
+        {
+          tag: 'div',
+          className: 'nested-white',
+          style: { backgroundColor: 'rgb(250, 250, 250)' },
+          rect: { left: 30, top: 110, width: 200, height: 80 },
+        },
+      ],
+    },
+    // Invisible dark SVG icon on dark bg
+    {
+      tag: 'svg',
+      className: 'dark-icon',
+      rect: { left: 400, top: 20, width: 24, height: 24 },
+      children: [{ tag: 'path', style: { fill: 'rgb(20, 20, 20)' } }],
+    },
+    // Properly inverted dark SVG icon (should NOT be flagged!)
+    {
+      tag: 'svg',
+      className: 'good-icon',
+      rect: { left: 440, top: 20, width: 24, height: 24 },
+      style: { filter: 'invert(0.95)' },
+      children: [{ tag: 'path', style: { fill: 'rgb(20, 20, 20)' } }],
+    },
+    // Accidentally inverted photo
+    {
+      tag: 'img',
+      className: 'hero-photo',
+      src: 'https://cdn.example.test/photo.jpg',
+      rect: { left: 500, top: 100, width: 320, height: 200 },
+      style: { filter: 'invert(1)' },
+    },
+  ]);
+
+  const res = runVisualAudit(doc);
+  assert.equal(res.counts['low-contrast-text'], 1);
+  assert.equal(res.counts['bright-surface'], 1); // deduplicated child!
+  assert.equal(res.counts['invisible-icon'], 1); // inverted SVG not flagged!
+  assert.equal(res.counts['inverted-media'], 1);
+  assert.equal(res.byPattern['dark-on-dark-text'], 1);
+  assert.equal(res.byPattern['dark-svg-on-dark-bg'], 1);
+  assert.ok(res.score < 80);
+
+  const md = formatAuditReport(res);
+  assert.match(md, /DarkLite Visual Audit/);
+  assert.match(md, /dark-on-dark-text/);
+});
+
+test('runVisualAudit scores a clean dark page 100/100', () => {
+  const doc = createMockDom([
+    { tag: 'h1', text: 'Clean Heading', style: { color: 'rgb(240, 240, 240)', fontSize: '28px' } },
+    {
+      tag: 'div',
+      style: { backgroundColor: 'rgb(34, 38, 42)' },
+      rect: { left: 20, top: 80, width: 400, height: 120 },
+      children: [
+        { tag: 'p', text: 'Well contrasted body text', style: { color: 'rgb(215, 220, 225)' } },
+      ],
+    },
+    {
+      tag: 'img',
+      src: 'https://cdn.example.test/banner.webp',
+      rect: { left: 20, top: 220, width: 400, height: 240 },
+    },
+  ]);
+  const res = runVisualAudit(doc);
+  assert.equal(res.counts.total, 0);
+  assert.equal(res.score, 100);
+});
+
+test('CSSOM pending-substitution background shorthand with overridden background-repeat falls back to style.cssText', () => {
+  const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+  const vg = new VarGraph();
+  const fakeStyle = {
+    0: 'background-image',
+    1: 'background-color',
+    2: 'background-repeat',
+    length: 3,
+    cssText: 'background: linear-gradient(rgba(255, 255, 255, 0), var(--background-color-base, #fff)); background-repeat: no-repeat;',
+    getPropertyValue(p) {
+      if (p === 'background-repeat') return 'no-repeat';
+      // Blink/Gecko return "" for pending-substitution longhands AND shorthand when a longhand overrides it
+      return '';
+    },
+    getPropertyPriority() { return ''; },
+  };
+  const fakeSheet = {
+    cssRules: [{
+      type: 1,
+      selectorText: '.vector-sticky-pinned-container::after',
+      style: fakeStyle,
+    }],
+  };
+  const compiled = compileCssomSheet(fakeSheet, 1, tr, vg, { smartIcons: true });
+  assert.match(compiled.css, /\.vector-sticky-pinned-container::after\{background:linear-gradient\(/);
+  assert.match(compiled.css, /--_dl-i-background-color-base/);
+  assert.match(compiled.css, /background-repeat:no-repeat;/);
+});
+
+test('Material icon filter is skipped on form controls and rules with opaque background-color', () => {
+  const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+  const css = `
+    .go-Select { background-image: url("/static/arrow_drop_down_gm_grey_24dp.svg"); background-color: var(--bg); }
+    select.picker { background-image: url("/static/arrow_drop_down_black_24dp.svg"); }
+    .icon-only { background-image: url("/static/arrow_drop_down_black_24dp.svg"); }
+    .go-Select::after { background-image: url("/static/arrow_drop_down_gm_grey_24dp.svg"); }
+  `;
+  const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
+  assert.ok(!res.css.includes('.go-Select{filter:invert'), '.go-Select must NOT get filter:invert');
+  assert.ok(!res.css.includes('select.picker{filter:invert'), 'select.picker must NOT get filter:invert');
+  assert.ok(res.css.includes('.icon-only{filter:invert('), 'pure icon element should still get filter:invert');
+  assert.ok(res.css.includes('.go-Select::after{filter:invert('), '::after pseudo-element should still get filter:invert');
+});
+
+test('buildBaseCss resets top-level iframe color-scheme to normal to prevent W3C §2.3 opaque iframe backdrops', () => {
+  const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+  const topCss = buildBaseCss(tr, { imageDim: 100, smartIcons: true }, '', '', false, false);
+  const subCss = buildBaseCss(tr, { imageDim: 100, smartIcons: true }, '', '', false, true);
+  assert.ok(topCss.includes(':where(iframe){color-scheme:normal;}'));
+  assert.ok(!subCss.includes(':where(iframe){color-scheme:normal;}'));
+});
+

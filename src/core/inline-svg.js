@@ -49,43 +49,72 @@ export const inlineSvgMethods = {
       return cached.kind;
     }
 
-    const { w, h } = this._getSvgRenderedSize(svgRoot);
+    // Check cheap zero-layout HTML width/height attributes first; defer `getBoundingClientRect()`
+    // until DOM predicates actually require rendered dimensions (eliminates forced layout on ~98% of CSS-sized UI icons!).
+    const wAttr = (svgRoot.getAttribute('width') || '').trim();
+    const hAttr = (svgRoot.getAttribute('height') || '').trim();
+    let w = wAttr && !wAttr.endsWith('%') ? parseFloat(wAttr) : 0;
+    let h = hAttr && !hAttr.endsWith('%') ? parseFloat(hAttr) : 0;
+    let measured = w > 0 && h > 0;
+    const ensureSize = () => {
+      if (!measured) {
+        const sz = this._getSvgRenderedSize(svgRoot);
+        w = sz.w;
+        h = sz.h;
+        measured = true;
+      }
+    };
+
     const hasMarker = !!svgRoot.querySelector('marker');
     const hasForeign = !!svgRoot.querySelector('foreignObject');
-    const isTinyIcon = w > 0 && h > 0 && w <= 64 && h <= 64 && !hasMarker && !hasForeign;
 
     let kind = 'icon';
-    if (!isTinyIcon) {
+    const isKnownTinyIcon = measured && w <= 64 && h <= 64 && !hasMarker && !hasForeign;
+    if (!isKnownTinyIcon) {
       const hintStr =
         (svgRoot.getAttribute('class') || '') + ' ' +
         (svgRoot.id || '') + ' ' +
         (svgRoot.getAttribute('aria-roledescription') || '');
       const isGraphicDoc = (svgRoot.getAttribute('role') || '').toLowerCase() === 'graphics-document';
       const textCount = svgRoot.querySelectorAll('text').length;
+      const hasDiagramHint = DIAGRAM_HINT_RE.test(hintStr);
 
-      if (
-        hasMarker ||
-        hasForeign ||
-        isGraphicDoc ||
-        textCount >= 3 ||
-        (textCount >= 2 && !!svgRoot.querySelector('rect,line,polyline,polygon')) ||
-        (DIAGRAM_HINT_RE.test(hintStr) && (textCount > 0 || w > 80 || h > 80))
-      ) {
-        kind = 'diagram';
-      } else if (w > 240 && h > 180) {
+      if (hasMarker || hasForeign || isGraphicDoc || textCount >= 3 ||
+          (textCount >= 2 && !!svgRoot.querySelector('rect,line,polyline,polygon')) ||
+          hasDiagramHint) {
+        ensureSize();
+        const isTinyIcon = w > 0 && h > 0 && w <= 64 && h <= 64 && !hasMarker && !hasForeign;
+        if (!isTinyIcon && (
+          hasMarker ||
+          hasForeign ||
+          isGraphicDoc ||
+          textCount >= 3 ||
+          (textCount >= 2 && !!svgRoot.querySelector('rect,line,polyline,polygon')) ||
+          (hasDiagramHint && (textCount > 0 || w > 80 || h > 80))
+        )) {
+          kind = 'diagram';
+        }
+      }
+
+      if (kind === 'icon') {
+        // Only check illustration (> 25 shapes + >= 5 chroma colors + w > 240 && h > 180)
+        // when the SVG actually has > 25 painted shapes (skips layout on all small UI icons!).
         const shapes = svgRoot.querySelectorAll('[fill],[stroke]');
         if (shapes.length > 25) {
-          const chromaColors = new Set();
-          for (let i = 0; i < Math.min(shapes.length, 60); i++) {
-            const f = shapes[i].getAttribute('fill');
-            if (!f || f === 'none' || f === 'currentColor' || f.startsWith('url(')) continue;
-            const p = parseColor(f);
-            if (p) {
-              const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-              if (spread > 28) chromaColors.add((p[0] >> 4) + ',' + (p[1] >> 4) + ',' + (p[2] >> 4));
-              if (chromaColors.size >= 5) {
-                kind = 'illustration';
-                break;
+          ensureSize();
+          if (w > 240 && h > 180) {
+            const chromaColors = new Set();
+            for (let i = 0; i < Math.min(shapes.length, 60); i++) {
+              const f = shapes[i].getAttribute('fill');
+              if (!f || f === 'none' || f === 'currentColor' || f.startsWith('url(')) continue;
+              const p = parseColor(f);
+              if (p) {
+                const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+                if (spread > 28) chromaColors.add((p[0] >> 4) + ',' + (p[1] >> 4) + ',' + (p[2] >> 4));
+                if (chromaColors.size >= 5) {
+                  kind = 'illustration';
+                  break;
+                }
               }
             }
           }

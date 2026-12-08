@@ -20,22 +20,34 @@
     });
   }
 
-  // 1. Intercept open attachShadow calls
+  // 1. Intercept open attachShadow calls (batched macrotask for detached SPA hydration!)
   const origAttachShadow = Element.prototype.attachShadow;
   if (typeof origAttachShadow === 'function') {
+    let detachedHosts = null;
+    let detachedTimer = 0;
     Element.prototype.attachShadow = function (init) {
       const root = origAttachShadow.call(this, init);
       if (init && init.mode === 'open') {
         const host = this;
         queueMicrotask(() => {
-          host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
-          // Also notify window listener capture phase directly in case detached host attaches later
-          if (!host.isConnected) {
-            setTimeout(() => {
-              if (host.isConnected) {
-                host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
-              }
-            }, 0);
+          if (host.isConnected) {
+            host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
+          } else {
+            if (!detachedHosts) detachedHosts = [];
+            detachedHosts.push(host);
+            if (!detachedTimer) {
+              detachedTimer = setTimeout(() => {
+                detachedTimer = 0;
+                const list = detachedHosts;
+                detachedHosts = null;
+                if (!list) return;
+                for (let i = 0; i < list.length; i++) {
+                  if (list[i].isConnected) {
+                    list[i].dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
+                  }
+                }
+              }, 0);
+            }
           }
         });
       }
@@ -49,11 +61,13 @@
     const origInsert = proto.insertRule;
     if (typeof origInsert === 'function') {
       proto.insertRule = function (rule, index) {
-        const len = this.cssRules ? this.cssRules.length : 0;
+        if (this.__dlOwned) return origInsert.call(this, rule, index);
+        const needCheck = index !== undefined && !(queued && forceDirty);
+        const len = needCheck && this.cssRules ? this.cssRules.length : 0;
         const res = origInsert.call(this, rule, index);
         // Append at end can be incrementally compiled; insert in middle requires full sheet pass
-        const isAppend = index === undefined || index >= len;
-        if (!this.__dlOwned) notifyCssom(!isAppend);
+        const isAppend = index === undefined || (needCheck && index >= len);
+        notifyCssom(!isAppend);
         return res;
       };
     }

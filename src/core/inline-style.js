@@ -10,6 +10,7 @@ import {
   transformCustomPropValue,
   mightBeColorVarValue,
 } from './css-value.js';
+import { getMaterialIconFilter } from './sheet-decl.js';
 
 const LEGACY_ATTR_PROPS = [
   ['bgcolor', 'background-color', ROLE.BG],
@@ -36,6 +37,62 @@ const NON_BAR_TAGS = new Set([
   'IMG', 'VIDEO', 'CANVAS', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'FORM', 'HR',
 ]);
 const INLINE_BAR_TAGS = new Set(['SPAN', 'I', 'EM', 'B', 'DIV']);
+const PROP_TO_CAMEL = new Map([
+  ['color', 'color'],
+  ['background-color', 'backgroundColor'],
+  ['background', 'background'],
+  ['background-image', 'backgroundImage'],
+  ['border-color', 'borderColor'],
+  ['border-top-color', 'borderTopColor'],
+  ['border-right-color', 'borderRightColor'],
+  ['border-bottom-color', 'borderBottomColor'],
+  ['border-left-color', 'borderLeftColor'],
+  ['outline-color', 'outlineColor'],
+  ['text-decoration-color', 'textDecorationColor'],
+  ['column-rule-color', 'columnRuleColor'],
+  ['caret-color', 'caretColor'],
+  ['accent-color', 'accentColor'],
+  ['box-shadow', 'boxShadow'],
+  ['text-shadow', 'textShadow'],
+  ['fill', 'fill'],
+  ['stroke', 'stroke'],
+  ['filter', 'filter'],
+]);
+
+export function applyCachedInlineWrites(el, writes) {
+  const st = el.style;
+  for (let i = 0; i < writes.length; i++) {
+    const w = writes[i];
+    if (w[0]) st[w[0]] = w[1];
+    else st.setProperty(w[2], w[1], w[3]);
+  }
+}
+
+function buildCachedInlineWrites(elMap) {
+  const writes = [];
+  let bt = null, br = null, bb = null, bl = null;
+  let allBorderPlain = true;
+  for (const [prop, rec] of elMap) {
+    if (prop === 'border-top-color') { bt = rec; if (rec.priority) allBorderPlain = false; }
+    else if (prop === 'border-right-color') { br = rec; if (rec.priority) allBorderPlain = false; }
+    else if (prop === 'border-bottom-color') { bb = rec; if (rec.priority) allBorderPlain = false; }
+    else if (prop === 'border-left-color') { bl = rec; if (rec.priority) allBorderPlain = false; }
+  }
+  const collapseBorder = allBorderPlain && bt && br && bb && bl &&
+    bt.written && bt.written === br.written && bt.written === bb.written && bt.written === bl.written;
+  if (collapseBorder) {
+    writes.push(['borderColor', bt.written, null, '']);
+  }
+  for (const [prop, rec] of elMap) {
+    if (collapseBorder && (prop === 'border-top-color' || prop === 'border-right-color' || prop === 'border-bottom-color' || prop === 'border-left-color')) {
+      continue;
+    }
+    const camel = !rec.priority ? PROP_TO_CAMEL.get(prop) : null;
+    if (camel) writes.push([camel, rec.written, null, '']);
+    else writes.push([null, rec.written, prop, rec.priority || '']);
+  }
+  return writes;
+}
 
 export const inlineStyleMethods = {
   _processLegacyAttrs(el) {
@@ -60,8 +117,8 @@ export const inlineStyleMethods = {
     }
   },
 
-  _processInlineStyle(el, skipTrackedAdd = false, preRawStyle = undefined) {
-    const isSvg = el.namespaceURI === 'http://www.w3.org/2000/svg';
+  _processInlineStyle(el, skipTrackedAdd = false, preRawStyle = undefined, preIsSvg = undefined) {
+    const isSvg = preIsSvg !== undefined ? preIsSvg : (el.namespaceURI === 'http://www.w3.org/2000/svg');
     const origMap = this.origStyles.get(el);
     let cacheKey = '';
     if (!origMap && !isSvg && this.onLightEls.size === 0 && this.invCtrlEls.size === 0) {
@@ -72,14 +129,11 @@ export const inlineStyleMethods = {
         rawAttr.indexOf('--') === -1 &&
         rawAttr.indexOf('var(') === -1
       ) {
-        const fc = el.firstChild;
-        const hasContent = el.childElementCount > 0 ||
-          (fc !== null && fc.nodeType === 3 && fc.data.length > 0 && (fc.data.charCodeAt(0) > 32 || fc.data.trim().length > 0));
-        if (hasContent) {
-          const hit = this._inlineStyleCache.get(rawAttr);
-          if (hit !== undefined) {
-            if (hit === null) return;
-            el.setAttribute('style', hit.outAttr);
+        const hit = this._inlineStyleCache.get(rawAttr);
+        if (hit !== undefined) {
+          if (hit === null) return;
+          if (hit.barSafe || this._hasElementContent(el)) {
+            applyCachedInlineWrites(el, hit.writes);
             this.origStyles.set(el, hit.origMap);
             if (!skipTrackedAdd) {
               this.touchedRefs.add(new WeakRef(el));
@@ -88,6 +142,7 @@ export const inlineStyleMethods = {
             this.lastStyleAttr.set(el, hit.outAttr);
             return;
           }
+        } else if (this._hasElementContent(el)) {
           cacheKey = rawAttr;
         }
       }
@@ -258,6 +313,19 @@ export const inlineStyleMethods = {
           effRole = ROLE.BG;
         }
       }
+      if (this.smartIcons && !isSvg && (prop === 'background-image' || prop === 'background')) {
+        const iconFilter = getMaterialIconFilter(curVal);
+        const tag = el.tagName;
+        const isFormOrOpaque = tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'OPTION' || !!inlineBgRgb;
+        if (iconFilter && (iconFilter === 'none' || !isFormOrOpaque)) {
+          const curFilter = style.getPropertyValue('filter');
+          const origFilterRec = origMap ? origMap.get('filter') : undefined;
+          if (!curFilter || (origFilterRec && origFilterRec.written === curFilter)) {
+            this._writeInlineProp(el, 'filter', iconFilter, curPrio, undefined, undefined, true);
+            mutated = true;
+          }
+        }
+      }
       const res = prop === 'text-shadow'
         ? rewriteTextShadow(curVal, this.transformer, onVarUse, opts)
         : rewriteCssValue(curVal, effRole, this.transformer, onVarUse, opts);
@@ -293,12 +361,26 @@ export const inlineStyleMethods = {
         if (elMap) {
           elMap._shared = true;
           elMap._rawAttr = cacheKey;
-          this._inlineStyleCache.set(cacheKey, { outAttr, origMap: elMap });
+          // `barSafe = true` when original inline bg isn't dark neutral & no stacked dark shadow,
+          // so future identical elements skip `firstChild`/`childElementCount` checks completely!
+          const barSafe = !hasBgOrShadow || (
+            (!inlineBgRgb || relativeLuminance(inlineBgRgb[0], inlineBgRgb[1], inlineBgRgb[2]) >= 0.22) &&
+            !elMap.has('box-shadow') && !elMap.has('-webkit-box-shadow')
+          );
+          const writes = buildCachedInlineWrites(elMap);
+          this._inlineStyleCache.set(cacheKey, { outAttr, origMap: elMap, barSafe, writes });
         }
       }
     } else if (cacheKey && !hasBgClip && !hasMask && !isThinBar && this._inlineStyleCache.size < 256) {
       this._inlineStyleCache.set(cacheKey, null);
     }
+  },
+
+  _hasElementContent(el) {
+    const fc = el.firstChild;
+    if (fc === null) return false;
+    if (fc.nodeType === 3 && fc.data.length > 0 && (fc.data.charCodeAt(0) > 32 || fc.data.trim().length > 0)) return true;
+    return el.childElementCount > 0;
   },
 
   _isInlineThinBar(el, style) {
@@ -313,6 +395,29 @@ export const inlineStyleMethods = {
     };
     const wInline = parsePx(style.getPropertyValue('width'));
     const hInline = parsePx(style.getPropertyValue('height'));
+    // Fast-path inline dimensions without touching layout!
+    if (wInline > 0 && hInline > 0) {
+      if (hInline >= 1 && hInline <= 4.5 && wInline >= 4 && wInline <= 44) return true;
+      if (wInline >= 1 && wInline <= 4.5 && hInline >= 4 && hInline <= 44) return true;
+      return false;
+    }
+    // Before triggering layout via `offsetWidth`/`offsetHeight`, verify the inline background/shadow is actually dark!
+    const bgVal = style.getPropertyValue('background-color') || style.getPropertyValue('background') || '';
+    const shVal = style.getPropertyValue('box-shadow') || style.getPropertyValue('-webkit-box-shadow') || '';
+    let hasDarkPaint = false;
+    if (bgVal) {
+      const p = parseColor(bgVal.trim());
+      if (p && p[3] >= 0.45) {
+        const lum = relativeLuminance(p[0], p[1], p[2]);
+        const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+        if (lum < 0.22 && spread < 45) hasDarkPaint = true;
+      }
+    }
+    if (!hasDarkPaint && shVal && shVal !== 'none' && this._isStackedDarkBarShadow(shVal)) {
+      hasDarkPaint = true;
+    }
+    if (!hasDarkPaint) return false;
+
     const w = wInline || (el.offsetWidth > 0 ? el.offsetWidth : 0);
     const h = hInline || (el.offsetHeight > 0 ? el.offsetHeight : 0);
 

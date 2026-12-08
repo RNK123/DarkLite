@@ -1,7 +1,7 @@
 // CSS declaration value rewriter: colors, gradients, box/text shadows, shorthands,
 // var() with demand-driven role tracking, light-dark(), color-mix(), and SVG data URIs.
 
-import { ROLE, NAMED_COLORS, KEYWORD_PASSTHROUGH, shadowVarName, isShadowVar } from './constants.js';
+import { ROLE, getNamedColors, KEYWORD_PASSTHROUGH, shadowVarName, isShadowVar } from './constants.js';
 import {
   parseColor,
   findMatchingParen,
@@ -51,6 +51,11 @@ function tripletRoleFor(fn, role) {
 function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
   if (!smartIcons) return null;
   const trimmed = urlInner.trim();
+  const svgCache = transformer.svgUriCache;
+  if (svgCache) {
+    const cached = svgCache.get(trimmed);
+    if (cached !== undefined) return cached || null;
+  }
   let quote = '';
   let raw = trimmed;
   if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
@@ -136,14 +141,23 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
     }
   }
 
-  if (!changed || colorCount >= 6) return null;
-  let encoded;
-  try {
-    encoded = isBase64 ? btoa(finalSvg) : encodeURIComponent(finalSvg);
-  } catch {
-    return null;
+  let result = null;
+  if (changed && colorCount < 6) {
+    try {
+      const encoded = isBase64 ? btoa(finalSvg) : encodeURIComponent(finalSvg);
+      result = `url(${quote}${meta},${encoded}${quote})`;
+    } catch {
+      result = null;
+    }
   }
-  return `url(${quote}${meta},${encoded}${quote})`;
+  if (svgCache) {
+    if (svgCache.size >= 64) {
+      let drop = 16;
+      for (const k of svgCache.keys()) { svgCache.delete(k); if (--drop <= 0) break; }
+    }
+    svgCache.set(trimmed, result || '');
+  }
+  return result;
 }
 
 /**
@@ -243,23 +257,29 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
     }
   }
 
-  // Memoized cache for composite values (gradients, shadows, shorthands without var())
+  // Memoized 2-level cache for composite values (zero string-concat key allocation!)
   const isTextShadow = !!(opts && opts._isTextShadow);
   const thinBarShadow = !!(opts && opts._thinBarShadow);
   const hasSolidBorder = !!(opts && opts._hasSolidBorder);
   const hasVar = trimmed.indexOf('var(') !== -1 || trimmed.indexOf('VAR(') !== -1;
   const canMemo = !shadowColorTransform && len <= 220 && !hasVar && transformer.valCache;
-  let memoKey = '';
+  let memoBucket = null;
   if (canMemo) {
-    memoKey = (isTextShadow ? 'ts' : thinBarShadow ? 'bsb' : (role === ROLE.SHADOW && hasSolidBorder ? 'sb' : role)) + '\0' + trimmed;
-    const hit = transformer.valCache.get(memoKey);
-    if (hit !== undefined) return hit;
+    const bKey = isTextShadow ? -1 : thinBarShadow ? -2 : (role === ROLE.SHADOW && hasSolidBorder ? -3 : role);
+    memoBucket = transformer.valCache.get(bKey);
+    if (memoBucket) {
+      const hit = memoBucket.get(trimmed);
+      if (hit !== undefined) return hit;
+    } else {
+      memoBucket = new Map();
+      transformer.valCache.set(bKey, memoBucket);
+    }
   }
 
   // Smart box-shadow layer analyzer
   if (role === ROLE.SHADOW && !isTextShadow && !shadowColorTransform) {
     const bsRes = rewriteBoxShadowInternal(trimmed, transformer, onVarUse, opts, thinBarShadow);
-    if (canMemo) memoStore(transformer.valCache, memoKey, bsRes);
+    if (memoBucket) memoStore(memoBucket, trimmed, bsRes);
     return bsRes;
   }
 
@@ -368,8 +388,11 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
         }
 
         if (lident === 'color-mix') {
-          const whole = trimmed.slice(i, close + 1);
-          const direct = shadowColorTransform ? shadowColorTransform(whole, transformer) : transformer.transformCss(whole, tokenRole);
+          let direct = null;
+          if (body.indexOf('var(') === -1 && body.indexOf('VAR(') === -1) {
+            const whole = trimmed.slice(i, close + 1);
+            direct = shadowColorTransform ? shadowColorTransform(whole, transformer) : transformer.transformCss(whole, tokenRole);
+          }
           if (direct !== null) {
             out += trimmed.slice(last, i) + direct;
             last = close + 1;
@@ -463,7 +486,7 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
 
       if (lident === 'none' || lident === 'transparent') {
         hasResetToken = true;
-      } else if (NAMED_COLORS.has(lident)) {
+      } else if (getNamedColors().has(lident)) {
         const next = j < len ? trimmed.charCodeAt(j) : 32;
         if (next !== 45 && next !== 95 && next !== 40) {
           const direct = shadowColorTransform ? shadowColorTransform(lident, transformer) : transformer.transformCss(lident, tokenRole);
@@ -484,8 +507,8 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   const finalRes = changed
     ? { value: out + trimmed.slice(last), changed: true, isReset: false }
     : { value: trimmed, changed: false, isReset: hasResetToken && (role === ROLE.BG || role === ROLE.BG_IMG || role === ROLE.SHADOW) };
-  if (canMemo) {
-    memoStore(transformer.valCache, memoKey, finalRes);
+  if (memoBucket) {
+    memoStore(memoBucket, trimmed, finalRes);
   }
   return finalRes;
 }
@@ -635,16 +658,22 @@ export function rewriteTextShadow(raw, transformer, onVarUse = null, opts = null
     return { value: trimmed, changed: false, isReset: true };
   }
   const canMemo = trimmed.length <= 220 && trimmed.indexOf('var(') === -1 && transformer.valCache;
-  const memoKey = canMemo ? 'ts\0' + trimmed : '';
+  let tsBucket = null;
   if (canMemo) {
-    const hit = transformer.valCache.get(memoKey);
-    if (hit !== undefined) return hit;
+    tsBucket = transformer.valCache.get(-1);
+    if (tsBucket) {
+      const hit = tsBucket.get(trimmed);
+      if (hit !== undefined) return hit;
+    } else {
+      tsBucket = new Map();
+      transformer.valCache.set(-1, tsBucket);
+    }
   }
   const tsOpts = opts
     ? { ...opts, _isTextShadow: true, _shadowColorTransform: transformTextShadowColor }
     : { _isTextShadow: true, _shadowColorTransform: transformTextShadowColor };
   const res = rewriteCssValue(trimmed, ROLE.SHADOW, transformer, onVarUse, tsOpts);
-  if (canMemo) memoStore(transformer.valCache, memoKey, res);
+  if (tsBucket) memoStore(tsBucket, trimmed, res);
   return res;
 }
 
@@ -793,38 +822,61 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
  * triplet, gradient, or var() reference (skips ~85% of spacing/font/z-index tokens immediately).
  */
 export function mightBeColorVarValue(val) {
-  const s = val.trim();
+  const s = (val.charCodeAt(0) <= 32 || val.charCodeAt(val.length - 1) <= 32) ? val.trim() : val;
   const len = s.length;
   if (len < 3) return false;
   const c0 = s.charCodeAt(0);
   if (c0 === 35) return true; // #hex
+  const hasParen = s.indexOf('(') !== -1;
   // Ultra-fast rejection of single-token numeric/dimension tokens (e.g. `12px`, `1.5rem`, `400`, `100%`)
-  if (((c0 >= 48 && c0 <= 57) || c0 === 45 || c0 === 43 || c0 === 46) && s.indexOf(' ') === -1 && s.indexOf(',') === -1 && s.indexOf('(') === -1) {
+  if (!hasParen && ((c0 >= 48 && c0 <= 57) || c0 === 45 || c0 === 43 || c0 === 46) && s.indexOf(' ') === -1 && s.indexOf(',') === -1) {
     if (NON_COLOR_UNIT_RE.test(s)) return false;
   }
-  const sl = s.toLowerCase();
-  if (
-    sl.includes('var(') || sl.includes('rgb') || sl.includes('hsl') || sl.includes('okl') ||
-    sl.includes('lab(') || sl.includes('lch(') || sl.includes('hwb(') || sl.includes('color(') ||
-    sl.includes('color-mix(') || sl.includes('light-dark(') || sl.includes('gradient(') || sl.includes('data:image/svg')
-  ) {
-    return true;
+  if (s.indexOf('#') !== -1) return true;
+  if (hasParen) {
+    const sl = s.toLowerCase();
+    if (
+      sl.includes('var(') || sl.includes('rgb') || sl.includes('hsl') || sl.includes('okl') ||
+      sl.includes('lab(') || sl.includes('lch(') || sl.includes('hwb(') || sl.includes('color(') ||
+      sl.includes('color-mix(') || sl.includes('light-dark(') || sl.includes('gradient(') || sl.includes('data:image/svg')
+    ) {
+      return true;
+    }
   }
-  if (sl === 'transparent' || sl === 'currentcolor' || sl === 'none' || sl === 'inherit' || sl === 'initial' || sl === 'unset') {
-    return true;
-  }
-  if (((c0 >= 48 && c0 <= 57) || c0 === 46) && !NON_TRIPLET_UNIT_RE.test(s)) {
+  if (((c0 >= 48 && c0 <= 57) || c0 === 46) && !hasParen && !NON_TRIPLET_UNIT_RE.test(s)) {
     if ((s.indexOf(' ') !== -1 || s.indexOf(',') !== -1) &&
         (parseBareRgbTriplet(s) || parseBareHslTriplet(s) || parseBareOklchTriplet(s))) {
       return true;
     }
   }
-  if (s.indexOf('#') !== -1) return true;
-  if (len <= 24 && s.indexOf(' ') === -1 && NAMED_COLORS.has(sl)) return true;
-  if (s.indexOf(' ') !== -1) {
-    const words = sl.split(/[\s,]+/);
-    for (let i = 0; i < words.length; i++) {
-      if (NAMED_COLORS.has(words[i])) return true;
+  const hasSpace = s.indexOf(' ') !== -1;
+  if (!hasSpace && !hasParen) {
+    if (len <= 24) {
+      const sl = s.toLowerCase();
+      if (
+        sl === 'transparent' || sl === 'currentcolor' || sl === 'none' ||
+        sl === 'inherit' || sl === 'initial' || sl === 'unset' || getNamedColors().has(sl)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  // Scan ASCII-letter tokens for named colors without splitting whole string into an array
+  const sl = s.toLowerCase();
+  const named = getNamedColors();
+  let start = -1;
+  for (let i = 0; i <= len; i++) {
+    const cc = i < len ? sl.charCodeAt(i) : 32;
+    if (cc >= 97 && cc <= 122) {
+      if (start === -1) start = i;
+    } else if (start !== -1) {
+      const wLen = i - start;
+      // Ensure word wasn't part of a dashed/numeric token (e.g. `px`, `sans-serif`)
+      if (wLen >= 3 && wLen <= 20 && cc !== 45 && (start === 0 || (sl.charCodeAt(start - 1) <= 44 || sl.charCodeAt(start - 1) === 47))) {
+        if (named.has(sl.slice(start, i))) return true;
+      }
+      start = -1;
     }
   }
   return false;

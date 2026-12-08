@@ -1,25 +1,23 @@
 # HANDOFF — DarkLite
 
 ## Done
-- **Gmail / dark-surface inverted controls fix (`src/core/inline-controls.js`)**:
-  - Added `_getOriginalAncestorSurfaceLum(el)` inside `withoutOwnSheets()` so `scanInvertedControls` only flips monochrome dark controls (`data-dl-inv-ctrl="1"`) when their original pre-DarkLite ancestor surface is genuinely light (`lum >= 0.30`).
-  - Fixes bright `#d6d8da` pills and dark-on-dark icons inside Gmail's Google Account Switcher (`ogs.google.com`) and other dark popovers/cards/iframes, while keeping black-on-white selected pills working cleanly.
-  - Fixed `maxW` calculation (`Math.min(680, vw * 0.88)` instead of `Math.max`).
-- **Transparent iframe & Gmail rendering fixes (`sheet-base-css.js`, `sheet-engine.js`, `sheet-decl.js`, `inline-style.js`, `site-rules.js`)**:
-  - Omitted `color-scheme:dark` & opaque `background-color` on `:root`/`html`/`body` in subframes (and skipped subframe `color-scheme:light -> dark` rewrites) to eliminate the W3C CSS Color Adjustment §2.3 opaque canvas backdrop rectangle around rounded popover iframes (`ogs.google.com`).
-  - Removed `:where(th){background-color:...}` base rule (fixes stray gray column strip in Gmail's `De:/à:/Date:/Objet:` details table) and restricted `elevated` bg to native `dialog,[popover]`.
-  - Auto-inverted Google Material black PNG/SVG icon URLs (`*_black_*dp.png`) in `sheet-decl.js` (fixes dark `☆` star, `▼` dropdown triangle, and Gmail toolbar icons while preserving colored icons like `star_googyellow500_20dp.png`).
-  - Matched same-color inline `border-*-color` to `ROLE.BG` in `inline-style.js` so border-based bulletproof HTML email buttons (`Reset Password`) stay seamless single-color.
-  - Added subtle search bar border for `mail.google.com` in `site-rules.js`.
-- **Pre-load white screen / anti-flash fixes**:
-  - `src/extension/background.js`: split `dl-early-curtain` (`early-curtain.js`, 6.2 KB) into its own dedicated `document_start` script registration separate from `dl-content` (`content.js`, 315 KB) so Chromium & Firefox execute the curtain immediately without waiting to parse `content.js`.
-  - `src/core/engine-curtain.js`: resolve `'probing'` state (`_tryResolveProbe(true)`) synchronously before removing the early curtain on timeout; raised `CURTAIN_TIMEOUT_MS` to `2200ms` (matching `scripts/build.mjs` boot timer) and `VEIL_TIMEOUT_MS` in `src/core/engine-remote.js` to `2000ms`.
-  - `src/extension/content.js`: engage default early curtain whenever `document.readyState !== 'complete'` on fresh HTTP(S) navigations.
-- **Regression tests**: added `tests/unit/gmail-and-antiflash.test.mjs` (6 new tests).
+- **Automated Multi-Site Visual Audit Pipeline**:
+  - Added shared DOM & WCAG contrast auditor (`src/core/visual-audit.js`) checking text contrast, bright surfaces, `::before`/`::after` bright gradients, invisible SVG/CSS icons, and inverted media, grouped by root-cause pattern.
+  - Added zero-dependency CDP crawler (`tests/e2e/audit-crawler.mjs`) over 20 curated real websites (`tests/e2e/audit-sites.mjs`) + Pillow pixel analyzer (`tests/e2e/audit-pixels.py`) generating annotated Before/After grids, `tests/e2e/audit-report/REPORT.md`, and regression baseline (`tests/e2e/audit-baseline.json`).
+- **On-Demand Live Audit Overlay in Extension Popup**:
+  - Built standalone `audit-overlay.js` (75.7 KB, 0 KB added to `content.js`), triggered from a new audit icon button in `popup.html` via `RUN_VISUAL_AUDIT` (`background.js` `scripting.executeScript`). Highlights defects live on any page and copies a Markdown diagnostic report in 1 click.
+- **Generic Root-Cause Rendering Fixes Discovered by the Crawler**:
+  - **Transparent iframe canvas (`src/core/sheet-base-css.js`)**: added `:where(iframe){color-scheme:normal;}` on top-level docs so parent `<iframe>` matches subframe `color-scheme:normal` (W3C CSS Color Adjustment §2.3), fixing opaque gray backdrops on BBC News / The Guardian / consent modals & popovers.
+  - **Blink lossy CSSOM pending-substitution shorthands (`src/core/sheet-engine.js`, `src/core/engine-sheets.js`)**: recovered overridden `background`/`border` shorthands via `style.cssText` and lossless text fallback (`hasLossyShorthand`), fixing Wikipedia's white sticky gradient bars (`::after`).
+  - **Material icon filter guard (`src/core/sheet-decl.js`, `src/core/sheet-engine.js`, `src/core/inline-style.js`)**: skipped `filter:invert(...)` on form controls (`<select>`, `<input>`) and rules with opaque `background-color` (fixed `pkg.go.dev` bright white `<select>`).
+  - **Bright-backdrop false-positive guard (`src/core/inline-backdrops.js`)**: required >= 28% opaque coverage behind text for raster/SVG backdrops, skipped repeating SVG textures, and never forced dark ink (`data-dl-on-light="1"`) onto opaque dark surfaces (fixed invisible dark-on-dark text on The Guardian & reduced Stripe Docs issues from 40 to 2).
+  - Bumped `computeThemeHash` salt to `'c4'`; added 7 regression tests in `tests/unit/visual-audit.test.mjs`.
 
 ## Current state
-- **Build**: `dist/chromium/` & `dist/firefox/` clean (`early-curtain.js` 6.2 KB, `content.js` 317.3 KB, `background.js` 42.7 KB).
-- **Tests**: **138/138 passing** (84 unit, 27 Chromium MV3 E2E, 17 Firefox 160 E2E incl. selected-pills, 10 Pillow visual pixel checks with `0.000/255` diff on photos & already-dark).
+- **Build**: `dist/chromium/` & `dist/firefox/` clean (`audit-overlay.js` 75.7 KB on-demand).
+- **Tests**: **137/137 passing** (91 unit, 27 Chromium MV3 E2E, 9 Firefox 160 E2E, 10 Pillow visual checks with `0.000/255` diff on photos & already-dark).
+- **20-site Live Audit**: **96.2/100 average score** (up from 91.4/100; high issues dropped from 46 to 7; 13/20 sites at 100/100, 17/20 >= 92/100).
 
 ## Next
-- Reload unpacked extension in Chromium/Firefox to pick up the updated `dist/` bundles and verify on live Gmail (`mail.google.com`).
+- Reload unpacked extension in Chromium/Firefox and test the new Audit button in the popup on any live page.
+- Optional: investigate remaining 7 high findings (MDN Shadow DOM sidebar ad black text, Stripe Docs credit card SVG chip, W3C `details.wpt-tests-block` summary) via `bg-build node tests/e2e/audit-crawler.mjs --sites=mdn,docs-stripe,w3c-css`.

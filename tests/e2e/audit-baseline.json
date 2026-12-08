@@ -1,0 +1,432 @@
+{
+  "timestamp": "2026-12-08T13:09:53.352Z",
+  "avgScore": 96.2,
+  "sites": [
+    {
+      "id": "wikipedia",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 92,
+        "lumaBefore": 0.967,
+        "lumaAfter": 0.13,
+        "brightPxPct": 0.68,
+        "fullDiff": 220.18,
+        "photoDiff": 227.52,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": [
+          "possible-photo-shift (diff=227.52/255)"
+        ]
+      }
+    },
+    {
+      "id": "mdn",
+      "status": "ok",
+      "metrics": {
+        "domScore": 77,
+        "finalScore": 77,
+        "lumaBefore": 0.903,
+        "lumaAfter": 0.19,
+        "brightPxPct": 3.33,
+        "fullDiff": 190.13,
+        "photoDiff": 1.64,
+        "domIssues": 4,
+        "highIssues": 3,
+        "mediumIssues": 1,
+        "lowContrastText": 3,
+        "brightSurface": 1,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "python-docs",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.951,
+        "lumaAfter": 0.139,
+        "brightPxPct": 1.12,
+        "fullDiff": 214.76,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "rust-book",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.946,
+        "lumaAfter": 0.144,
+        "brightPxPct": 1.97,
+        "fullDiff": 216.48,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "w3c-css",
+      "status": "ok",
+      "metrics": {
+        "domScore": 86,
+        "finalScore": 86,
+        "lumaBefore": 0.942,
+        "lumaAfter": 0.152,
+        "brightPxPct": 1.46,
+        "fullDiff": 213.26,
+        "photoDiff": 97.02,
+        "domIssues": 2,
+        "highIssues": 2,
+        "mediumIssues": 0,
+        "lowContrastText": 2,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "bbc-news",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.54,
+        "lumaAfter": 0.124,
+        "brightPxPct": 1.94,
+        "fullDiff": 127.25,
+        "photoDiff": 88.95,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "lemonde",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 92,
+        "lumaBefore": 0.535,
+        "lumaAfter": 0.157,
+        "brightPxPct": 1.75,
+        "fullDiff": 106.84,
+        "photoDiff": 105.14,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": [
+          "possible-photo-shift (diff=105.14/255)"
+        ]
+      }
+    },
+    {
+      "id": "theguardian",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 92,
+        "lumaBefore": 0.535,
+        "lumaAfter": 0.11,
+        "brightPxPct": 0.46,
+        "fullDiff": 116.46,
+        "photoDiff": 154.39,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": [
+          "possible-photo-shift (diff=154.39/255)"
+        ]
+      }
+    },
+    {
+      "id": "npr-text",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.968,
+        "lumaAfter": 0.125,
+        "brightPxPct": 0.23,
+        "fullDiff": 222.08,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "hackernews",
+      "status": "ok",
+      "metrics": {
+        "domScore": 98,
+        "finalScore": 98,
+        "lumaBefore": 0.932,
+        "lumaAfter": 0.148,
+        "brightPxPct": 0.81,
+        "fullDiff": 205.2,
+        "photoDiff": null,
+        "domIssues": 1,
+        "highIssues": 0,
+        "mediumIssues": 1,
+        "lowContrastText": 1,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "github-explore",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.738,
+        "lumaAfter": 0.121,
+        "brightPxPct": 1.26,
+        "fullDiff": 161.06,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "docs-github",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.969,
+        "lumaAfter": 0.125,
+        "brightPxPct": 0.75,
+        "fullDiff": 220.53,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "dev-to",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.832,
+        "lumaAfter": 0.162,
+        "brightPxPct": 0.36,
+        "fullDiff": 177.93,
+        "photoDiff": 51.28,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "pypi",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.585,
+        "lumaAfter": 0.221,
+        "brightPxPct": 1.62,
+        "fullDiff": 96.43,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "pkg-go",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.941,
+        "lumaAfter": 0.132,
+        "brightPxPct": 0.51,
+        "fullDiff": 209.93,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "ddg-html",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.852,
+        "lumaAfter": 0.177,
+        "brightPxPct": 0.27,
+        "fullDiff": 180.04,
+        "photoDiff": 78.16,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "archlinux",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.863,
+        "lumaAfter": 0.162,
+        "brightPxPct": 0.71,
+        "fullDiff": 187.02,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "docs-stripe",
+      "status": "ok",
+      "metrics": {
+        "domScore": 86,
+        "finalScore": 86,
+        "lumaBefore": 0.927,
+        "lumaAfter": 0.139,
+        "brightPxPct": 0.05,
+        "fullDiff": 208.88,
+        "photoDiff": 217.05,
+        "domIssues": 2,
+        "highIssues": 2,
+        "mediumIssues": 0,
+        "lowContrastText": 2,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "craigslist",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.944,
+        "lumaAfter": 0.14,
+        "brightPxPct": 0.05,
+        "fullDiff": 211.2,
+        "photoDiff": null,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    },
+    {
+      "id": "linear",
+      "status": "ok",
+      "metrics": {
+        "domScore": 100,
+        "finalScore": 100,
+        "lumaBefore": 0.065,
+        "lumaAfter": 0.079,
+        "brightPxPct": 2.31,
+        "fullDiff": 4.14,
+        "photoDiff": 8.22,
+        "domIssues": 0,
+        "highIssues": 0,
+        "mediumIssues": 0,
+        "lowContrastText": 0,
+        "brightSurface": 0,
+        "invisibleIcon": 0,
+        "invertedMedia": 0,
+        "pixelIssues": []
+      }
+    }
+  ]
+}

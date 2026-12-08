@@ -115,10 +115,18 @@ const PACKED_COLORS =
   'linktext:0000ee visitedtext:551a8b activetext:ff0000 graytext:6d6d6d ' +
   'mark:ffff00 marktext:000000 highlight:0078d7 highlighttext:ffffff';
 
-export const NAMED_COLORS = new Map();
-for (const entry of PACKED_COLORS.split(' ')) {
-  const sep = entry.indexOf(':');
-  NAMED_COLORS.set(entry.slice(0, sep), parseInt(entry.slice(sep + 1), 16));
+let _namedColors = null;
+export function getNamedColors() {
+  if (!_namedColors) {
+    _namedColors = new Map();
+    const entries = PACKED_COLORS.split(' ');
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const sep = entry.indexOf(':');
+      _namedColors.set(entry.slice(0, sep), parseInt(entry.slice(sep + 1), 16));
+    }
+  }
+  return _namedColors;
 }
 
 // Note: 'canvas' & 'canvastext' auto-adapt when color-scheme: dark is set, so we leave them
@@ -139,6 +147,7 @@ export const PROP_ROLE = new Map([
   ['caret-color', ROLE.TEXT],
   ['text-decoration-color', ROLE.TEXT],
   ['text-emphasis-color', ROLE.TEXT],
+  ['text-emphasis', ROLE.TEXT],
   ['accent-color', ROLE.BORDER],
   ['fill', ROLE.TEXT],
   ['stroke', ROLE.BORDER],

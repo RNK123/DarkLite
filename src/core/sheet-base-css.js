@@ -11,14 +11,18 @@ import { ROLE } from './constants.js';
 export function buildOverlayCss(transformer, smartIcons = true) {
   const invBg = transformer.invertedBgCss || '#d6d8da';
   const invFg = transformer.invertedTextCss || '#111315';
+  const text = transformer.textCss;
   let css =
+    `[data-dl-pseudo-bar~="before"]::before{background-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after"]::after{background-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-bd"]::before{border-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after-bd"]::after{border-color:${text}!important;}` +
     `[data-dl-inv-ctrl="1"]{background-color:${invBg}!important;color:${invFg}!important;border-color:${invBg}!important;}` +
-    `[data-dl-inv-ctrl="1"] :where(*:not(img):not(video):not(canvas):not(svg *):not([data-dl-keep-color="1"])){color:${invFg}!important;}` +
+    `[data-dl-on-light="1"]{color:${invFg}!important;text-shadow:none!important;}` +
+    `:is([data-dl-inv-ctrl="1"],[data-dl-on-light="1"]) :where(*:not(img):not(video):not(canvas):not(svg *):not([data-dl-keep-color="1"])){color:${invFg}!important;}` +
     `[data-dl-inv-ctrl="1"] :where(svg:not([data-dl-inv="1"])){color:${invFg}!important;}` +
     `[data-dl-inv-ctrl="1"] svg:not([fill="none"]) :where(path,rect,circle,polygon,text,tspan):not([fill="none"]):not(g[fill="none"] *),[data-dl-inv-ctrl="1"] svg :where(text,tspan):not([fill="none"]){fill:${invFg}!important;}` +
     `[data-dl-inv-ctrl="1"] svg[stroke]:not([stroke="none"]),[data-dl-inv-ctrl="1"] svg :where(path,line,polyline,polygon,rect,circle,text,tspan)[stroke]:not([stroke="none"]){stroke:${invFg}!important;}` +
-    `[data-dl-on-light="1"]{color:${invFg}!important;text-shadow:none!important;}` +
-    `[data-dl-on-light="1"] :where(*:not(img):not(video):not(canvas):not(svg *):not([data-dl-keep-color="1"])){color:${invFg}!important;}` +
     `[data-dl-on-light="1"] :where(svg),svg[data-dl-on-light="1"]{color:${invFg}!important;}` +
     `svg[data-dl-on-light="1"]:not([fill="none"]) :where(path,rect,circle,polygon,ellipse,polyline,line,text,tspan):not([fill="none"]):not(g[fill="none"] *),[data-dl-on-light="1"] svg:not([fill="none"]) :where(path,rect,circle,polygon,ellipse,polyline,line,text,tspan):not([fill="none"]):not(g[fill="none"] *),svg[data-dl-on-light="1"] :where(text,tspan):not([fill="none"]),[data-dl-on-light="1"] svg :where(text,tspan):not([fill="none"]){fill:${invFg}!important;}` +
     `svg[data-dl-on-light="1"][stroke]:not([stroke="none"]),svg[data-dl-on-light="1"] :where(path,line,polyline,polygon,rect,circle,text,tspan)[stroke]:not([stroke="none"]),[data-dl-on-light="1"] svg[stroke]:not([stroke="none"]),[data-dl-on-light="1"] svg :where(path,line,polyline,polygon,rect,circle,text,tspan)[stroke]:not([stroke="none"]){stroke:${invFg}!important;}`;
@@ -39,10 +43,10 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   const border = transformer.borderCss;
   const link = transformer.linkCss;
   const visited = transformer.visitedCss;
-  const muted = transformer.transformCss('#767676', ROLE.TEXT);
-  const placeholder = transformer.transformCss('#888888', ROLE.TEXT);
-  const markBg = transformer.transformCss('#fef08a', ROLE.BG);
-  const selBg = transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78';
+  const muted = transformer.mutedCss || transformer.transformCss('#767676', ROLE.TEXT);
+  const placeholder = transformer.placeholderCss || transformer.transformCss('#888888', ROLE.TEXT);
+  const markBg = transformer.markBgCss || transformer.transformCss('#fef08a', ROLE.BG);
+  const selBg = transformer.selBgCss || transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78';
   const dim = Math.max(50, Math.min(100, Number(theme.imageDim ?? 100)));
 
   const rootDecls = isSubframe
@@ -54,6 +58,7 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   let css =
     `:root{${rootDecls}}` +
     `:where(html,body){${htmlBodyDecls}}` +
+    (isSubframe ? '' : `:where(iframe){color-scheme:normal;}`) +
     `:where(a:any-link){color:${link};}` +
     `:where(a:visited){color:${visited};}` +
     `:where(input,textarea,select,button){color-scheme:dark;background-color:${surface};color:${text};border-color:${border};caret-color:${text};}` +
@@ -72,11 +77,7 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
     `:where(::selection){background-color:${selBg};color:#f0f4f8;}` +
     `:where(svg:not([fill]),mjx-container svg,.MathJax_SVG svg){color:inherit;}` +
     `:where(.highcharts-text-outline){fill:${bg};stroke:${bg};}` +
-    `:where(.highcharts-background,.highcharts-plot-background){fill:${bg};}` +
-    `[data-dl-pseudo-bar~="before"]::before{background-color:${text}!important;}` +
-    `[data-dl-pseudo-bar~="after"]::after{background-color:${text}!important;}` +
-    `[data-dl-pseudo-bar~="before-bd"]::before{border-color:${text}!important;}` +
-    `[data-dl-pseudo-bar~="after-bd"]::after{border-color:${text}!important;}`;
+    `:where(.highcharts-background,.highcharts-plot-background){fill:${bg};}`;
 
   if (theme.smartIcons) {
     css +=

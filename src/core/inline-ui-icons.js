@@ -25,7 +25,7 @@ export const inlineUiIconMethods = {
     if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
       return true;
     }
-    if (el.closest && el.closest('[data-dl-inv-ctrl="1"],[data-dl-on-light="1"]')) {
+    if ((this.invCtrlEls.size > 0 || this.onLightEls.size > 0) && el.closest && el.closest('[data-dl-inv-ctrl="1"],[data-dl-on-light="1"]')) {
       return false;
     }
     let cur = includeSelf ? el : el.parentElement;
@@ -64,6 +64,7 @@ export const inlineUiIconMethods = {
     if (!changed) return;
     if (prev.length === 0) this.pseudoBarEls.add(new WeakRef(el));
     el.setAttribute('data-dl-pseudo-bar', [...set].join(' '));
+    if (this.onNeedOverlay) this.onNeedOverlay();
   },
 
   /**
@@ -128,6 +129,8 @@ export const inlineUiIconMethods = {
     const deadline = performance.now() + UI_ICON_BUDGET_MS;
     const visited = new Set();
     const surfaceCache = new Map();
+    // Batch all DOM writes until the read phase completes (collapses N interleaved style recalcs to 1!)
+    const writes = [];
     let checks = 0;
 
     for (let c = 0; c < containers.length; c++) {
@@ -139,7 +142,7 @@ export const inlineUiIconMethods = {
       if (!visited.has(box)) {
         visited.add(box);
         checks++;
-        this._inspectUiChromeElement(box, true, surfaceCache);
+        this._inspectUiChromeElement(box, true, surfaceCache, writes);
       }
 
       if (typeof box.querySelectorAll !== 'function') continue;
@@ -152,7 +155,7 @@ export const inlineUiIconMethods = {
         if (visited.has(el)) continue;
         visited.add(el);
         checks++;
-        this._inspectUiChromeElement(el, false, surfaceCache);
+        this._inspectUiChromeElement(el, false, surfaceCache, writes);
       }
 
       // (e-f) Small inline <svg> icons inside UI chrome
@@ -163,7 +166,7 @@ export const inlineUiIconMethods = {
         if (visited.has(svg)) continue;
         visited.add(svg);
         checks++;
-        this._inspectUiSvgIcon(svg, surfaceCache);
+        this._inspectUiSvgIcon(svg, surfaceCache, writes);
       }
 
       // Re-check any unprobed small <img> icons inside UI chrome (e.g. cross-origin .svg after CSS loaded)
@@ -173,9 +176,17 @@ export const inlineUiIconMethods = {
         if (!this.probedImgs.has(img)) this.checkImage(img);
       }
     }
+
+    // Flush batched DOM mutations in one write phase (zero interleaved style recalculations!)
+    for (let i = 0; i < writes.length; i++) {
+      const w = writes[i];
+      if (w[0] === 0) this._writeInlineProp(w[1], w[2], w[3], w[4]);
+      else if (w[0] === 1) this._markPseudoBar(w[1], w[2]);
+      else this._markInverted(w[1]);
+    }
   },
 
-  _inspectPseudoBars(el, isChromeSelf, surfaceCache) {
+  _inspectPseudoBars(el, isChromeSelf, surfaceCache, writes) {
     const tokens = [];
     for (const [pName, bgTok, bdTok] of [['::before', 'before', 'before-bd'], ['::after', 'after', 'after-bd']]) {
       let pcs;
@@ -212,11 +223,17 @@ export const inlineUiIconMethods = {
         }
       }
     }
-    if (tokens.length > 0) this._markPseudoBar(el, tokens);
+    if (tokens.length > 0) {
+      if (writes) writes.push([1, el, tokens]);
+      else this._markPseudoBar(el, tokens);
+    }
   },
 
-  _inspectUiChromeElement(el, isChromeSelf, surfaceCache) {
+  _inspectUiChromeElement(el, isChromeSelf, surfaceCache, writes) {
     if (!el || !el.getBoundingClientRect) return;
+    // Skip non-chrome leaves with visible text BEFORE touching layout!
+    if (!isChromeSelf && el.textContent && el.textContent.trim().length > 0) return;
+
     const rect = el.getBoundingClientRect();
     const w = rect.width;
     const h = rect.height;
@@ -225,17 +242,17 @@ export const inlineUiIconMethods = {
     // For buttons/links/headers themselves: check ::before / ::after up to normal button size (260x64)
     if (isChromeSelf) {
       if (w <= 260 && h <= 64) {
-        this._inspectPseudoBars(el, true, surfaceCache);
+        this._inspectPseudoBars(el, true, surfaceCache, writes);
       }
       if (w > 48 || h > 48) return;
       if (el.childElementCount > 0 || (el.textContent && el.textContent.trim().length > 0)) return;
     } else {
       if (w > 48 || h > 48) return;
       // Check ::before / ::after on small icon wrappers (even if they hold a center bar child)
-      if (w <= 44 && h <= 44 && !(el.textContent && el.textContent.trim().length > 0)) {
-        this._inspectPseudoBars(el, false, surfaceCache);
+      if (w <= 44 && h <= 44) {
+        this._inspectPseudoBars(el, false, surfaceCache, writes);
       }
-      if (el.childElementCount > 0 || (el.textContent && el.textContent.trim().length > 0)) return;
+      if (el.childElementCount > 0) return;
     }
 
     let cs;
@@ -249,12 +266,14 @@ export const inlineUiIconMethods = {
     // (a) Multi-rule / Tailwind-split thin hamburger / close bar
     if (isThinBar) {
       if (this._isDarkNeutralColor(cs.backgroundColor) && this._isOnDarkSurface(el, false, surfaceCache)) {
-        this._writeInlineProp(el, 'background-color', this.transformer.textCss, 'important');
+        if (writes) writes.push([0, el, 'background-color', this.transformer.textCss, 'important']);
+        else this._writeInlineProp(el, 'background-color', this.transformer.textCss, 'important');
       }
       if (cs.boxShadow && cs.boxShadow !== 'none' && this._isStackedDarkBarShadow(cs.boxShadow) && this._isOnDarkSurface(el, false, surfaceCache)) {
         const rw = rewriteCssValue(cs.boxShadow, ROLE.TEXT, this.transformer);
         if (rw.changed && rw.value !== cs.boxShadow) {
-          this._writeInlineProp(el, 'box-shadow', rw.value, 'important');
+          if (writes) writes.push([0, el, 'box-shadow', rw.value, 'important']);
+          else this._writeInlineProp(el, 'box-shadow', rw.value, 'important');
         }
       }
       return;
@@ -270,10 +289,12 @@ export const inlineUiIconMethods = {
         ((blW < 0.5 && brW < 0.5) || cs.borderTopStyle === 'double' || cs.borderBottomStyle === 'double');
       if (isBurgerBorder && this._isOnDarkSurface(el, false, surfaceCache)) {
         if (btW >= 1.5 && this._isDarkNeutralColor(cs.borderTopColor)) {
-          this._writeInlineProp(el, 'border-top-color', this.transformer.textCss, 'important');
+          if (writes) writes.push([0, el, 'border-top-color', this.transformer.textCss, 'important']);
+          else this._writeInlineProp(el, 'border-top-color', this.transformer.textCss, 'important');
         }
         if (bbW >= 1.5 && this._isDarkNeutralColor(cs.borderBottomColor)) {
-          this._writeInlineProp(el, 'border-bottom-color', this.transformer.textCss, 'important');
+          if (writes) writes.push([0, el, 'border-bottom-color', this.transformer.textCss, 'important']);
+          else this._writeInlineProp(el, 'border-bottom-color', this.transformer.textCss, 'important');
         }
       }
     }
@@ -282,7 +303,8 @@ export const inlineUiIconMethods = {
     const maskVal = (cs.maskImage || cs.webkitMaskImage || '').toLowerCase();
     if (maskVal && maskVal !== 'none' && maskVal.includes('url(')) {
       if (this._isDarkNeutralColor(cs.backgroundColor) && this._isOnDarkSurface(el, false, surfaceCache)) {
-        this._writeInlineProp(el, 'background-color', this.transformer.textCss, 'important');
+        if (writes) writes.push([0, el, 'background-color', this.transformer.textCss, 'important']);
+        else this._writeInlineProp(el, 'background-color', this.transformer.textCss, 'important');
       }
       return;
     }
@@ -296,7 +318,8 @@ export const inlineUiIconMethods = {
         if (/^data:image\/svg\+xml/i.test(rawUrl)) {
           this.probedBgSvgs.add(el);
           if (this._isDarkMonochromeSvgDataUri(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
-            this._markInverted(el);
+            if (writes) writes.push([2, el]);
+            else this._markInverted(el);
           }
         } else if (/\.svg(?:[?#]|$)/i.test(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
           this.probedBgSvgs.add(el);
@@ -306,7 +329,7 @@ export const inlineUiIconMethods = {
     }
   },
 
-  _inspectUiSvgIcon(svg, surfaceCache) {
+  _inspectUiSvgIcon(svg, surfaceCache, writes) {
     if (!svg || !svg.getBoundingClientRect || svg.getAttribute('data-dl-inv') === '1') return;
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0 || rect.width > 48 || rect.height > 48) return;
@@ -339,14 +362,15 @@ export const inlineUiIconMethods = {
       if (!scs) continue;
 
       if (this._isDarkNeutralColor(scs.fill, 0.16, 36)) {
-        // Never lift a full-canvas dark background <rect> inside a dark app-badge icon
         const isDarkBackdrop = sh.tagName.toLowerCase() === 'rect' && this._isBackdropShape(sh, svg);
         if (!isDarkBackdrop) {
-          this._writeInlineProp(sh, 'fill', this.transformer.textCss, 'important');
+          if (writes) writes.push([0, sh, 'fill', this.transformer.textCss, 'important']);
+          else this._writeInlineProp(sh, 'fill', this.transformer.textCss, 'important');
         }
       }
       if (parseFloat(scs.strokeWidth) > 0 && this._isDarkNeutralColor(scs.stroke, 0.16, 36)) {
-        this._writeInlineProp(sh, 'stroke', this.transformer.textCss, 'important');
+        if (writes) writes.push([0, sh, 'stroke', this.transformer.textCss, 'important']);
+        else this._writeInlineProp(sh, 'stroke', this.transformer.textCss, 'important');
       }
     }
   },

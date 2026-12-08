@@ -1,6 +1,6 @@
 // Extension content script glue (works identically on Chromium MV3 & Firefox MV3).
 import { DEFAULT_CONFIG, mergeConfig, normalizeHost } from '../core/config.js';
-import { DarkLiteEngine } from '../core/engine.js';
+import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
 import { api, STORAGE_KEY, ND_STORE_KEY, storageGet, storageSet, sendRuntimeMessage } from './storage.js';
 
 const ND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -9,9 +9,16 @@ const SESSION_CACHE_KEY = '__dl_cfg_v1__';
 const IS_TOP = window.self === window.top;
 let ndCache = {};
 let lastContextTarget = null;
+let lastSyncCacheRaw = '';
 
 function loadConfig() {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
     const parse = (data) => {
       if (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object') {
         ndCache = data[ND_STORE_KEY];
@@ -20,17 +27,17 @@ function loadConfig() {
     };
     try {
       const maybePromise = api.storage.local.get([STORAGE_KEY, ND_STORE_KEY], (data) => {
-        if (api.runtime.lastError) resolve(mergeConfig(DEFAULT_CONFIG));
-        else resolve(parse(data));
+        if (api.runtime.lastError) finish(mergeConfig(DEFAULT_CONFIG));
+        else finish(parse(data));
       });
       if (maybePromise && typeof maybePromise.then === 'function') {
         maybePromise.then(
-          (data) => resolve(parse(data)),
-          () => resolve(mergeConfig(DEFAULT_CONFIG))
+          (data) => finish(parse(data)),
+          () => finish(mergeConfig(DEFAULT_CONFIG))
         );
       }
     } catch {
-      resolve(mergeConfig(DEFAULT_CONFIG));
+      finish(mergeConfig(DEFAULT_CONFIG));
     }
   });
 }
@@ -57,29 +64,56 @@ function setHostDarkHint(key, val) {
 
 // Lightweight same-tab sessionStorage hint ONLY (zero writes to page localStorage!)
 function readSyncCache() {
+  const bs = window.__dlBootState;
+  if (bs && bs.cfg && typeof bs.cfg === 'object') {
+    lastSyncCacheRaw = bs.rawCfg || '';
+    return bs.cfg;
+  }
   try {
     const raw = sessionStorage.getItem(SESSION_CACHE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      lastSyncCacheRaw = raw;
+      return JSON.parse(raw);
+    }
   } catch {}
   return null;
 }
 
-function writeSyncCache(cfg) {
-  const payload = JSON.stringify({
+function serializeSyncCache(cfg, host) {
+  const hostCss = {};
+  if (cfg.customCss && typeof cfg.customCss === 'object') {
+    if (cfg.customCss['*']) hostCss['*'] = cfg.customCss['*'];
+    if (host && cfg.customCss[host]) hostCss[host] = cfg.customCss[host];
+  }
+  return JSON.stringify({
     enabled: cfg.enabled,
     mode: cfg.mode,
     preset: cfg.preset,
     bgColor: cfg.bgColor,
     textColor: cfg.textColor,
+    brightness: cfg.brightness,
+    contrast: cfg.contrast,
+    sepia: cfg.sepia,
+    grayscale: cfg.grayscale,
+    imageDim: cfg.imageDim,
+    smartIcons: cfg.smartIcons,
     listMode: cfg.listMode,
     excludedSites: cfg.excludedSites,
     includedSites: cfg.includedSites,
     siteOverrides: cfg.siteOverrides,
+    customCss: hostCss,
     autoDetectDark: cfg.autoDetectDark,
     skipCanvasApps: cfg.skipCanvasApps,
     schedule: cfg.schedule,
   });
+}
+
+function writeSyncCache(cfg, host) {
+  const payload = serializeSyncCache(cfg, host);
+  if (payload === lastSyncCacheRaw) return false;
+  lastSyncCacheRaw = payload;
   try { sessionStorage.setItem(SESSION_CACHE_KEY, payload); } catch {}
+  return true;
 }
 
 function cssEscIdent(s) {
@@ -212,6 +246,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     }
   }, true);
 
+  let lastSentTabSig = '';
   const engine = new DarkLiteEngine({
     fetchCss: async (url, themeHash) => {
       const resp = await sendRuntimeMessage({ type: 'FETCH_CSS', url, themeHash });
@@ -233,16 +268,38 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     getHostDarkHint,
     setHostDarkHint,
     onStateChange: (state) => {
-      if (IS_TOP) {
-        sendRuntimeMessage({ type: 'TAB_STATE', state });
+      if (!IS_TOP || !state) return;
+      const sig = `${state.active ? 1 : 0}|${state.status}|${state.reason}`;
+      if (sig === lastSentTabSig) return;
+      // Manifest default icon is already ON with empty badge; skip initial wake-SW IPC when in default active state!
+      if (!lastSentTabSig && state.active && state.status === 'active' && state.reason === 'active') {
+        lastSentTabSig = sig;
+        return;
       }
+      lastSentTabSig = sig;
+      sendRuntimeMessage({
+        type: 'TAB_STATE',
+        state: { active: state.active, status: state.status, reason: state.reason },
+      });
     },
   });
 
-  // 1. Synchronous zero-FOUC curtain BEFORE first paint using instant sessionStorage hint
+  // 1. Synchronous zero-FOUC curtain + synchronous warm start from sessionStorage (eliminates storage IPC waterfall!)
   const cached = readSyncCache();
+  let startedFromCache = false;
   if (cached) {
-    engine.applyEarlyCurtain(cached);
+    if (document.readyState !== 'complete') {
+      engine.applyEarlyCurtain(cached);
+    }
+    if (cached.brightness !== undefined) {
+      startedFromCache = true;
+      try {
+        engine.start(cached);
+      } catch (err) {
+        startedFromCache = false;
+        if (typeof engine._recordError === 'function') engine._recordError('start-cache', err);
+      }
+    }
   } else {
     // Apply default curtain on fresh HTTP(S) top-level and embedded frame navigations before load completes
     const isWebProto = location.protocol === 'http:' || location.protocol === 'https:';
@@ -251,11 +308,15 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     }
   }
 
-  // 2. Load authoritative config from extension storage and start engine
+  // 2. Load authoritative config from extension storage and start/reconcile engine
   loadConfig().then((cfg) => {
-    writeSyncCache(cfg);
+    const changed = writeSyncCache(cfg, engine.host);
     try {
-      engine.start(cfg);
+      if (!startedFromCache) {
+        engine.start(cfg);
+      } else if (changed) {
+        engine.applyConfig(cfg);
+      }
     } catch (err) {
       if (typeof engine._recordError === 'function') engine._recordError('start', err);
     }
@@ -302,9 +363,13 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     if (document.readyState === 'complete') scheduleTelemetry();
     else window.addEventListener('load', scheduleTelemetry, { once: true });
 
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') flushTelemetry();
-    }, { passive: true });
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushTelemetry();
+        if (telemetrySent) document.removeEventListener('visibilitychange', onVisChange);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange, { passive: true });
     window.addEventListener('pagehide', flushTelemetry, { once: true, passive: true });
   }
 
@@ -312,7 +377,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes[STORAGE_KEY]) return;
     const next = mergeConfig(changes[STORAGE_KEY].newValue);
-    writeSyncCache(next);
+    writeSyncCache(next, engine.host);
     engine.applyConfig(next);
   });
 

@@ -1,7 +1,7 @@
 // Document stylesheet management, Xray-safe adoptedStyleSheets attachment, entry compilation,
 // variable sheet flushing, and lazy shadow base stylesheet creation attached to DarkLiteEngine.prototype.
 
-import { compileCssomSheet, compileCssText, buildOverlayCss, hashString } from './sheet-engine.js';
+import /*@lazy*/ { compileCssomSheet, compileCssText, buildOverlayCss, hashString } from './sheet-engine.js';
 import {
   CURTAIN_ID,
   FONT_ONLY_CSS_RE,
@@ -18,12 +18,12 @@ export const sheetMethods = {
     return makeStyleSheet(this.doc, css, tag, this.useAdopted, this.win);
   },
 
-  _setAdopted(target, sheets) {
+  _setAdopted(target, sheets, skipVerify = false) {
     if (!target) return false;
     this.win.__dlSettingAdopted = true;
     try {
       target.adoptedStyleSheets = sheets;
-      if (sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
+      if (!skipVerify && sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
         return false;
       }
       return true;
@@ -35,7 +35,7 @@ export const sheetMethods = {
           const arr = new uw.Array();
           for (let i = 0; i < sheets.length; i++) arr.push(sheets[i]);
           target.adoptedStyleSheets = arr;
-          if (sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
+          if (!skipVerify && sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
             return false;
           }
           return true;
@@ -197,16 +197,22 @@ export const sheetMethods = {
 
       if (!entry) {
         anyChanged = true;
+        const reused = this._reusableSheets && this._reusableSheets.get(src);
         entry = {
           id: this.nextSheetId++,
           src,
           href: src.href || '',
           ruleCount: -1,
+          _baseRuleCount: reused ? (reused.baseRuleCount ?? -1) : -1,
           textHash: '',
+          _reusedHash: reused ? reused.textHash : '',
+          _reusedRuleCount: reused ? reused.ruleCount : -1,
           css: '',
-          deltaSheet: null,
-          appendSheet: null,
+          deltaSheet: reused ? reused.deltaSheet : null,
+          appendSheet: reused ? reused.appendSheet : null,
+          appendCss: '',
           appendBytes: 0,
+          appendRuleCount: 0,
           importSheets: [],
           crossOrigin: false,
           cached: false,
@@ -215,13 +221,16 @@ export const sheetMethods = {
         this.sheetEntries.set(src, entry);
       }
 
-      // Read inline <style> textContent ONCE per sync and pass directly to _compileEntry
+      // Avoid reading/hashing massive `<style>.textContent` (e.g. 975 KB) on CSSOM `insertRule()` or live re-theme
+      // unless the `<style>` node's text/children were actually mutated!
       const owner = src.ownerNode;
       let rawStyleText = null;
       if (owner && owner.tagName === 'STYLE') {
-        rawStyleText = owner.textContent || '';
-        const th = hashString(rawStyleText);
-        if (entry.textHash && entry.textHash === th && !this.dirtyCssomSheets.has(src)) {
+        this._watchStyleNode(owner);
+        const isStyleTextDirty = this.dirtyStyleNodes.has(owner);
+        if (isStyleTextDirty) this.dirtyStyleNodes.delete(owner);
+
+        if (!isStyleTextDirty && entry.textHash && !this.dirtyCssomSheets.has(src)) {
           try {
             if (src.cssRules.length === entry.ruleCount) {
               if (entry.css || entry.cssBytes > 0) {
@@ -237,8 +246,39 @@ export const sheetMethods = {
               continue;
             }
           } catch {}
+          // CSSOM `insertRule()` changed ruleCount without mutating `<style>.textContent`:
+          // fall straight through to `_compileEntry` incremental append fast path with zero `textContent` read!
+        } else if (!isStyleTextDirty && !entry.textHash && entry._reusedHash && !this.dirtyCssomSheets.has(src)) {
+          // Live theme slider re-theme: reuse cached scan hash directly if ruleCount matches!
+          try {
+            if (src.cssRules.length === entry._reusedRuleCount && this.scannedCache.has(entry._reusedHash)) {
+              entry.textHash = entry._reusedHash;
+            }
+          } catch {}
         }
-        entry.textHash = th;
+
+        if (!entry.textHash || isStyleTextDirty || this.dirtyCssomSheets.has(src)) {
+          rawStyleText = owner.textContent || '';
+          const th = hashString(rawStyleText);
+          if (entry.textHash && entry.textHash === th && !this.dirtyCssomSheets.has(src)) {
+            try {
+              if (src.cssRules.length === entry.ruleCount) {
+                if (entry.css || entry.cssBytes > 0) {
+                  docSeen.bg = true;
+                  docSeen.bgImg = true;
+                  docSeen.shadow = true;
+                  docSeen.textShadow = true;
+                  docSeen.border = true;
+                  docSeen.fill = true;
+                  docSeen.stroke = true;
+                }
+                nextOrdered.push(entry);
+                continue;
+              }
+            } catch {}
+          }
+          entry.textHash = th;
+        }
       }
 
       if (this._compileEntry(entry, opts, this.dirtyCssomSheets.has(src), rawStyleText)) {
@@ -249,8 +289,11 @@ export const sheetMethods = {
     }
 
     this.orderedEntries = nextOrdered;
-    if (anyChanged && this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {
-      this.inlineEngine.bumpSheetGen();
+    if (anyChanged) {
+      this._probeDirty = true;
+      if (this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {
+        this.inlineEngine.bumpSheetGen();
+      }
     }
     return anyChanged;
   },
@@ -273,11 +316,30 @@ export const sheetMethods = {
             if (!entry.appendSheet) entry.appendSheet = this._makeSheet('', 'a' + entry.id);
             const rlist = delta.rules || [];
             const curBytes = entry.cssBytes || entry.css.length;
-            if (rlist.length > 0 && curBytes > 16384 && typeof entry.appendSheet.insertRule === 'function') {
-              for (let r = 0; r < rlist.length; r++) {
-                try { entry.appendSheet.insertRule(rlist[r], entry.appendSheet.cssRules.length); } catch {}
+            if (curBytes > 16384) {
+              const nextAppendBytes = entry.appendBytes + delta.css.length;
+              if (rlist.length >= 8 && nextAppendBytes <= 32768 && entry.appendRuleCount === 0) {
+                // Single C++ replaceSync() for batched CSSOM append storms (3-5x faster than 200x insertRule!)
+                entry.appendCss = entry.appendCss ? entry.appendCss + '\n' + delta.css : delta.css;
+                entry.appendBytes = entry.appendCss.length;
+                updateStyleSheet(entry.appendSheet, entry.appendCss);
+              } else if (rlist.length > 0 && typeof entry.appendSheet.insertRule === 'function') {
+                if (entry.appendRuleCount === 0 && entry.appendBytes > 0) {
+                  try { entry.appendRuleCount = entry.appendSheet.cssRules.length; } catch {}
+                  entry.appendCss = '';
+                }
+                for (let r = 0; r < rlist.length; r++) {
+                  try {
+                    entry.appendSheet.insertRule(rlist[r], entry.appendRuleCount);
+                    entry.appendRuleCount++;
+                  } catch {}
+                }
+                entry.appendBytes += delta.css.length;
+              } else {
+                entry.appendCss = entry.appendCss ? entry.appendCss + '\n' + delta.css : delta.css;
+                entry.appendBytes = entry.appendCss.length;
+                updateStyleSheet(entry.appendSheet, entry.appendCss);
               }
-              entry.appendBytes += delta.css.length;
             } else {
               entry.css = entry.css ? entry.css + '\n' + delta.css : delta.css;
               entry.cssBytes = entry.css.length;
@@ -302,47 +364,95 @@ export const sheetMethods = {
       }
 
       if (entry.ruleCount >= 0) this.varGraph.clearSheet(entry.id);
-      if (entry.appendSheet) {
-        updateStyleSheet(entry.appendSheet, '');
-        entry.appendBytes = 0;
-      }
-
-      // High-speed pure-JS streaming path for large inline <style> sheets (>= 2 KB)
+      // High-speed pure-JS streaming path for medium/large inline <style> sheets (>= 40 rules & >= 4 KB)
+      // Small sheets (< 40 rules or < 4 KB) compile via direct CSSOM without even initializing css-text-parser!
       const owner = src.ownerNode;
       let res;
+      let tailRes = null;
       if (owner && owner.tagName === 'STYLE' && !forceFull) {
         const sheetMedia = src.media ? src.media.mediaText : '';
         if (!sheetMedia || sheetMedia === 'all' || sheetMedia === 'screen') {
-          const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
-          if (rawText.length >= 2048) {
-            const key = entry.textHash || hashString(rawText);
-            const cachedScan = this.scannedCache.get(key) || null;
-            res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, opts, this.win.location.href, cachedScan);
-            if (!cachedScan && res.scanned) {
-              if (this.scannedCache.size >= 24) this.scannedCache.delete(this.scannedCache.keys().next().value);
-              this.scannedCache.set(key, res.scanned);
+          const cachedScan = entry.textHash ? (this.scannedCache.get(entry.textHash) || null) : null;
+          if (cachedScan) {
+            res = compileCssText('', entry.id, this.transformer, this.varGraph, opts, this.win.location.href, cachedScan);
+            // Preserve any dynamic CSSOM `insertRule()` rules appended after `<style>` text on live re-theme!
+            if (entry._baseRuleCount > 0 && newLen > entry._baseRuleCount) {
+              tailRes = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, entry._baseRuleCount);
+            }
+          } else if (newLen >= 40) {
+            const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
+            if (rawText.length >= 4096) {
+              const key = entry.textHash || hashString(rawText);
+              const hitScan = this.scannedCache.get(key) || null;
+              res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, opts, this.win.location.href, hitScan);
+              entry._baseRuleCount = newLen;
+              if (!hitScan && res.scanned) {
+                if (this.scannedCache.size >= 24) this.scannedCache.delete(this.scannedCache.keys().next().value);
+                this.scannedCache.set(key, res.scanned);
+              }
             }
           }
         }
       }
       if (!res) {
         res = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, 0);
+        // Blink CSSOM drops pending-substitution shorthands when a longhand overrides them (e.g. Wikipedia `background: linear-gradient(..., var(--bg)); background-repeat: no-repeat;`).
+        // Recompile from lossless CSS text (sync for <style>, cached non-veiled fetch for <link>).
+        if (res.stats && res.stats.hasLossyShorthand) {
+          if (owner && owner.tagName === 'STYLE') {
+            const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
+            if (rawText) {
+              this.varGraph.clearSheet(entry.id);
+              res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, opts, this.win.location.href, null);
+              entry._baseRuleCount = newLen;
+            }
+          } else if (src.href && !entry.lossyFallbackRequested && this.fetchCss) {
+            entry.lossyFallbackRequested = true;
+            const prefetchedRaw = this.remoteRawCache.get(src.href);
+            if (typeof prefetchedRaw === 'string' && prefetchedRaw.length > 0) {
+              this.varGraph.clearSheet(entry.id);
+              this._compileRemoteRawIntoEntry(entry, src.href, prefetchedRaw, this.themeHash);
+              return true;
+            }
+            this._fetchAndCompileRemote(entry, src.href, false);
+          }
+        }
       }
 
       entry.ruleCount = newLen;
       entry.crossOrigin = false;
       entry.stats = res.stats;
+      if (tailRes) {
+        entry.stats.totalRules += tailRes.stats.totalRules;
+        entry.stats.rewrittenRules += tailRes.stats.rewrittenRules;
+        entry.stats.skippedRules += tailRes.stats.skippedRules;
+      }
       entry.cssBytes = res.css.length;
       // Avoid retaining huge delta CSS strings in JS heap when Constructable Stylesheets + appendSheet handle incremental inserts
       entry.css = (this.useAdopted && res.css.length > 16384) ? '' : res.css;
-      if (!entry.deltaSheet && this._reusableSheets && this._reusableSheets.has(src)) {
-        entry.deltaSheet = this._reusableSheets.get(src);
-      }
       if (res.css) {
         if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(res.css, 's' + entry.id);
         else updateStyleSheet(entry.deltaSheet, res.css);
       } else if (entry.deltaSheet) {
         updateStyleSheet(entry.deltaSheet, '');
+      }
+      if (tailRes && tailRes.css) {
+        if (this.useAdopted) {
+          if (!entry.appendSheet) entry.appendSheet = this._makeSheet(tailRes.css, 'a' + entry.id);
+          else updateStyleSheet(entry.appendSheet, tailRes.css);
+          entry.appendCss = tailRes.css;
+          entry.appendBytes = tailRes.css.length;
+          entry.appendRuleCount = 0;
+        } else {
+          entry.css = entry.css ? entry.css + '\n' + tailRes.css : tailRes.css;
+          entry.cssBytes = entry.css.length;
+          updateStyleSheet(entry.deltaSheet, entry.css);
+        }
+      } else if (entry.appendSheet) {
+        updateStyleSheet(entry.appendSheet, '');
+        entry.appendCss = '';
+        entry.appendBytes = 0;
+        entry.appendRuleCount = 0;
       }
 
       // Queue any cross-origin @import rules found inside a same-origin sheet

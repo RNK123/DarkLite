@@ -150,7 +150,8 @@ function getEffectiveBg(el, win, baseCanvas) {
 }
 
 function getMetaColorScheme(doc) {
-  const metas = doc.querySelectorAll('meta[name="color-scheme" i]');
+  const scope = doc.head || doc;
+  const metas = scope.querySelectorAll('meta[name="color-scheme" i]');
   if (!metas.length) return '';
   return (metas[metas.length - 1].getAttribute('content') || '').trim().toLowerCase();
 }
@@ -263,21 +264,47 @@ export function hasEarlyDarkHint(doc, win) {
  * Sample visible text luminance on dark surfaces (never fooled by hidden elements,
  * `<noscript>` tags, black text inside a yellow pill button, or unstyled empty SPA `<body>`).
  */
+const SAMPLE_TEXT_TAGS = new Set(['H1', 'H2', 'H3', 'P', 'A', 'SPAN', 'LI']);
+
 function sampleVisibleTextLum(doc, win, candidates, viewportCanvas) {
   const found = [];
-  const queryEls = doc.querySelectorAll('main h1, main h2, main p, article p, h1, h2, h3, p, a, span, li');
-  const maxScan = Math.min(queryEls.length, 48);
-  for (let i = 0; i < maxScan && found.length < 6; i++) {
-    const el = queryEls[i];
-    if (!el || !el.textContent || !el.textContent.trim()) continue;
-    const cs = win.getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) continue;
-    const tc = parseColor(cs.color);
-    if (!tc || tc[3] < 0.35) continue;
-    // Ignore dark text sitting inside a genuinely bright pill/button/badge on a dark page
-    const bg = getEffectiveBg(el, win, viewportCanvas);
-    if (relativeLuminance(bg[0], bg[1], bg[2]) > 0.35) continue;
-    found.push(relativeLuminance(tc[0], tc[1], tc[2]));
+  const bgCache = new Map();
+  const rootWalk = doc.body || doc.documentElement;
+  if (rootWalk && typeof doc.createTreeWalker === 'function') {
+    const walker = doc.createTreeWalker(rootWalk, NodeFilter.SHOW_ELEMENT);
+    let visited = 0;
+    let el;
+    while ((el = walker.nextNode()) && found.length < 6 && visited < 120) {
+      if (!SAMPLE_TEXT_TAGS.has(el.tagName)) continue;
+      visited++;
+      if (!el.textContent || !el.textContent.trim()) continue;
+      const cs = win.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) continue;
+      const tc = parseColor(cs.color);
+      if (!tc || tc[3] < 0.35) continue;
+      const bg = bgCache.get(el.parentElement) || getEffectiveBg(el, win, viewportCanvas);
+      if (el.parentElement && !bgCache.has(el.parentElement)) {
+        // Cache parent bg only when current element itself is transparent
+        const ownBg = parseColor(cs.backgroundColor);
+        if (!ownBg || ownBg[3] <= 0.01) bgCache.set(el.parentElement, bg);
+      }
+      if (relativeLuminance(bg[0], bg[1], bg[2]) > 0.35) continue;
+      found.push(relativeLuminance(tc[0], tc[1], tc[2]));
+    }
+  } else {
+    const queryEls = doc.querySelectorAll('main h1, main h2, main p, article p, h1, h2, h3, p, a, span, li');
+    const maxScan = Math.min(queryEls.length, 48);
+    for (let i = 0; i < maxScan && found.length < 6; i++) {
+      const el = queryEls[i];
+      if (!el || !el.textContent || !el.textContent.trim()) continue;
+      const cs = win.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) continue;
+      const tc = parseColor(cs.color);
+      if (!tc || tc[3] < 0.35) continue;
+      const bg = getEffectiveBg(el, win, viewportCanvas);
+      if (relativeLuminance(bg[0], bg[1], bg[2]) > 0.35) continue;
+      found.push(relativeLuminance(tc[0], tc[1], tc[2]));
+    }
   }
   // Also check candidates' direct text colors if no leaf text found yet (e.g. shadow DOM / empty SPA mount)
   if (found.length === 0) {

@@ -60,13 +60,17 @@ for (let i = 0; i < 256; i++) {
 
 // ---- L2 Persistent Web Cache API (survives MV3 Service Worker idle shutdowns) ----
 
-async function openPersistCache() {
-  if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') return null;
-  try {
-    return await caches.open(PERSIST_CACHE_NAME);
-  } catch {
-    return null;
+let persistCachePromise = null;
+
+function openPersistCache() {
+  if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') return Promise.resolve(null);
+  if (!persistCachePromise) {
+    persistCachePromise = caches.open(PERSIST_CACHE_NAME).catch(() => {
+      persistCachePromise = null;
+      return null;
+    });
   }
+  return persistCachePromise;
 }
 
 function makePersistKey(kind, key) {
@@ -443,15 +447,15 @@ async function hotInjectMatchingTabs(cfg) {
   if (!cfg || !cfg.enabled || !api.tabs || !api.scripting) return;
   try {
     const tabs = await api.tabs.query({});
+    const tasks = [];
     for (const tab of tabs) {
       if (!tab || !tab.id || !isInjectableTabUrl(tab.url)) continue;
       const host = normalizeHost(tab.url);
       if (!host) continue;
       const st = resolveSiteState(cfg, host);
-      if (st.active) {
-        await injectTab(tab.id);
-      }
+      if (st.active) tasks.push(injectTab(tab.id));
     }
+    if (tasks.length > 0) await Promise.all(tasks);
   } catch {}
 }
 
@@ -695,8 +699,17 @@ if (api.permissions && api.permissions.onAdded) {
   });
 }
 
-// Run immediately on Service Worker / Event Page startup so dynamic scripts are always synced
-initBackground(false);
+// On Service Worker wakeups, avoid redundant updateContentScripts / contextMenus.removeAll churn:
+// only run full init if our 3 dynamic scripts aren't already registered.
+(async () => {
+  try {
+    if (api.scripting && typeof api.scripting.getRegisteredContentScripts === 'function') {
+      const cur = await api.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID_EARLY, SCRIPT_ID_HOOK, SCRIPT_ID_CONTENT] });
+      if (cur && cur.length === 3) return;
+    }
+  } catch {}
+  initBackground(false);
+})();
 
 api.storage.onChanged.addListener(async (changes, area) => {
   if (!changes[STORAGE_KEY]) return;
@@ -781,6 +794,17 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'INJECT_TAB') {
     const tabId = msg.tabId || (sender && sender.tab && sender.tab.id);
     injectTab(tabId).then((ok) => sendResponse({ ok }));
+    return true;
+  }
+
+  if (msg.type === 'RUN_VISUAL_AUDIT') {
+    const tabId = msg.tabId || (sender && sender.tab && sender.tab.id);
+    if (!tabId || tabId < 0 || !api.scripting || typeof api.scripting.executeScript !== 'function') {
+      sendResponse({ ok: false });
+      return false;
+    }
+    api.scripting.executeScript({ target: { tabId }, files: ['audit-overlay.js'] })
+      .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
 

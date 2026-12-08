@@ -161,7 +161,7 @@ describe('Transparent subframe & ARIA dialog wrapper preservation', () => {
 });
 
 describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
-  it('inverts Google Material _black_20dp, _nv700_20dp, _n900_20dp, and _gm_grey_20dp icons while preserving colored/white icons', () => {
+  it('inverts dark Material icons (_black_, _nv700_, _p900_, _gm_grey_) and emits filter:none on white/colored overrides so inherited invert is cancelled', () => {
     const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
     const css = `
       .T-KT::before { background-image: url(https://www.gstatic.com/images/icons/material/system_gm/1x/star_border_black_20dp.png); }
@@ -169,8 +169,10 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
       .aHS-bnu .qj { background-image: image-set(url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/1x/send_baseline_nv700_20dp.png) 1x, url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/2x/send_baseline_nv700_20dp.png) 2x); }
       .aHS-bnv .qj { background-image: url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/1x/report_baseline_nv700_20dp.png); }
       .aHS-bnx .qj { background-image: url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/1x/delete_baseline_nv700_20dp.png); }
+      .nZ .aHS-bnu .qj { background-image: url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/2x/send_fill_baseline_p900_20dp.png); }
       .T-KT-Jp::before { background-image: url(https://www.gstatic.com/images/icons/material/system_gm/1x/star_googyellow500_20dp.png); }
-      .white-ic { background-image: url(https://ssl.gstatic.com/ui/v1/icons/mail/gm3/1x/send_baseline_white_20dp.png); }
+      .bkL .aHS-bnu .qj { background-image: url("https://ssl.gstatic.com/ui/v1/icons/mail/gm3/2x/send_white_20dp.png"); }
+      .hero-banner { background-image: url("https://example.com/photos/bg_light.png"); }
     `;
     const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
     assert.ok(res.css.includes('.T-KT::before{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
@@ -183,10 +185,42 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
       'Gmail GM3 report_baseline_nv700_20dp.png must be inverted');
     assert.ok(res.css.includes('.aHS-bnx .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
       'Gmail GM3 delete_baseline_nv700_20dp.png must be inverted');
-    assert.ok(!res.css.includes('.T-KT-Jp'),
-      'Colored yellow star icon must NOT be inverted');
-    assert.ok(!res.css.includes('.white-ic'),
-      'Already-white icon must NOT be inverted');
+    assert.ok(res.css.includes('.nZ .aHS-bnu .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+      'Gmail GM3 active dark-navy send_fill_baseline_p900_20dp.png must be inverted');
+    assert.ok(res.css.includes('.T-KT-Jp::before{filter:none;}'),
+      'Colored yellow star override must emit filter:none to cancel inherited .T-KT::before invert');
+    assert.ok(res.css.includes('.bkL .aHS-bnu .qj{filter:none;}'),
+      'White Material icon override (send_white_20dp.png) must emit filter:none to cancel inherited .aHS-bnu .qj invert');
+    assert.ok(!res.css.includes('.hero-banner'),
+      'Ordinary non-Material background images must NOT receive any filter rule');
+
+    // Also verify inline style Material white-icon reset (cancels inherited invert filter cleanly)
+    const inlineEngine = new InlineEngine(tr, new VarGraph(), { smartIcons: true });
+    const iProps = { 'background-image': 'url("https://ssl.gstatic.com/ui/v1/icons/mail/gm3/2x/send_white_20dp.png")' };
+    const iStyle = {
+      length: 1,
+      0: 'background-image',
+      getPropertyValue: (p) => iProps[p] || '',
+      getPropertyPriority: () => '',
+      setProperty: (p, v) => { iProps[p] = v; },
+      removeProperty: (p) => { delete iProps[p]; },
+    };
+    const iEl = {
+      nodeType: 1,
+      tagName: 'DIV',
+      isConnected: true,
+      parentNode: { nodeType: 1 },
+      firstChild: null,
+      childElementCount: 0,
+      style: iStyle,
+      hasAttribute: (k) => k === 'style',
+      getAttribute: (k) => k === 'style' ? `background-image:${iProps['background-image']}` : null,
+      setAttribute: () => {},
+      closest: () => null,
+    };
+    inlineEngine.processElement(iEl);
+    assert.equal(iProps.filter, 'none',
+      'Inline white Material icon background-image must set filter:none to cancel inherited invert');
   });
 
   it('transforms same-color inline border with ROLE.BG so HTML email CTA buttons stay seamless single-color', () => {

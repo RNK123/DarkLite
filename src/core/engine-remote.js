@@ -2,7 +2,7 @@
 // remote CSS fetching, and cross-origin @import recursion attached to DarkLiteEngine.prototype.
 
 import { ROLE } from './constants.js';
-import { compileCssText, hashString } from './sheet-engine.js';
+import /*@lazy*/ { compileCssText, hashString } from './sheet-engine.js';
 import {
   FONT_ONLY_CSS_RE,
   SKIP_PROBE_WAIT_RE,
@@ -106,9 +106,10 @@ export const remoteMethods = {
   },
 
   _prefetchPendingLinks() {
-    if (!this.active || this.mode !== 'dynamic') return;
-    if (!this.doc || typeof this.doc.querySelectorAll !== 'function') return;
+    if (!this.active || this.mode !== 'dynamic') return false;
+    if (!this.doc || typeof this.doc.querySelectorAll !== 'function') return false;
     const links = this.doc.querySelectorAll('link[rel~="stylesheet" i]');
+    let hasPendingBlocking = false;
     for (let i = 0; i < links.length; i++) {
       const link = links[i];
       if (link.disabled || this.failedLinks.has(link)) continue;
@@ -120,9 +121,15 @@ export const remoteMethods = {
       const href = link.href || link.getAttribute('href') || '';
       if (!link.sheet) {
         this._watchStylesheetLink(link);
-        if (href) this._prefetchRemoteUrl(href, link);
+        if (href) {
+          this._prefetchRemoteUrl(href, link);
+          if (!SKIP_PROBE_WAIT_RE.test(href)) hasPendingBlocking = true;
+        } else {
+          hasPendingBlocking = true;
+        }
       }
     }
+    return hasPendingBlocking;
   },
 
   _watchStylesheetLink(link) {
@@ -162,11 +169,47 @@ export const remoteMethods = {
     if (!storage) return null;
     try {
       const raw = storage.getItem(SESSION_XCSS_KEY);
-      if (!raw) return null;
+      if (!raw) {
+        if (storage === this.win.sessionStorage) {
+          this._sessionDeltaRaw = '';
+          this._sessionDeltaStore = null;
+        }
+        return null;
+      }
+      if (storage === this.win.sessionStorage && this._sessionDeltaStore && raw === this._sessionDeltaRaw) {
+        return this._sessionDeltaStore;
+      }
       const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
+      const valid = parsed && typeof parsed === 'object' ? parsed : null;
+      if (storage === this.win.sessionStorage) {
+        this._sessionDeltaRaw = raw;
+        this._sessionDeltaStore = valid;
+      }
+      return valid;
     } catch {
       return null;
+    }
+  },
+
+  _flushSessionDeltaStore() {
+    this._sessionFlushQueued = false;
+    if (!this._sessionDeltaStore || !this.win.sessionStorage) return;
+    try {
+      const json = JSON.stringify(this._sessionDeltaStore);
+      this.win.sessionStorage.setItem(SESSION_XCSS_KEY, json);
+      this._sessionDeltaRaw = json;
+    } catch {
+      const keys = Object.keys(this._sessionDeltaStore);
+      if (keys.length > 0) {
+        const lastKey = keys[keys.length - 1];
+        const compact = { [lastKey]: this._sessionDeltaStore[lastKey] };
+        this._sessionDeltaStore = compact;
+        try {
+          const json = JSON.stringify(compact);
+          this.win.sessionStorage.setItem(SESSION_XCSS_KEY, json);
+          this._sessionDeltaRaw = json;
+        } catch {}
+      }
     }
   },
 
@@ -187,10 +230,17 @@ export const remoteMethods = {
           sum += sz;
         }
       }
+      if (storage === this.win.sessionStorage) {
+        this._sessionDeltaStore = store;
+        if (!this._sessionFlushQueued) {
+          this._sessionFlushQueued = true;
+          queueMicrotask(() => this._flushSessionDeltaStore());
+        }
+        return;
+      }
       try {
         storage.setItem(SESSION_XCSS_KEY, JSON.stringify(store));
       } catch {
-        // QuotaExceededError fallback: keep only the newest entry
         try { storage.setItem(SESSION_XCSS_KEY, JSON.stringify({ [key]: rec })); } catch {}
       }
     } catch {}

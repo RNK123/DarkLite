@@ -368,6 +368,11 @@ async function init() {
   checkHostPermission();
 
   // Wire listeners
+  $('btnAudit').addEventListener('click', async () => {
+    if (!activeTab || !activeTab.id || !currentHost) return;
+    await sendRuntimeMessage({ type: 'RUN_VISUAL_AUDIT', tabId: activeTab.id });
+    window.close();
+  });
   $('btnOptions').addEventListener('click', () => api.runtime.openOptionsPage());
 
   $('toggleGlobal').addEventListener('change', async (e) => {

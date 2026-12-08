@@ -13,9 +13,10 @@ export class VarGraph {
   constructor() {
     this.roles = new Map();         // varName -> bitmask of demanded ROLE bits
     this.deps = new Map();          // varName -> Set of referenced varNames inside its raw value
-    this.defs = new Map();          // varName -> array of { sheetId, seq, selector, wrappers, raw, important }
+    this.defs = new Map();          // varName -> array of { sheetId, seq, selector, wrappers, gKey, raw, important, wrappedDeps }
     this.sheetDefNames = new Map(); // sheetId -> Set<varName> for O(sheetVars) clearSheet()
     this.dirty = false;
+    this._propagated = false;
     this.varCount = 0;
     this._seq = 0;
   }
@@ -39,6 +40,7 @@ export class VarGraph {
       }
     }
     this.dirty = true;
+    this._propagated = false;
   }
 
   addDef(sheetId, selector, wrappers, name, raw, important) {
@@ -48,17 +50,10 @@ export class VarGraph {
       list = [];
       this.defs.set(name, list);
     }
-    list.push({ sheetId, seq: this._seq++, selector, wrappers, raw, important });
 
-    let sNames = this.sheetDefNames.get(sheetId);
-    if (!sNames) {
-      sNames = new Set();
-      this.sheetDefNames.set(sheetId, sNames);
-    }
-    sNames.add(name);
-
-    // Extract direct var(--dep) references for backward role propagation
-    if (raw.indexOf('(') !== -1 && (raw.indexOf('var(') !== -1 || raw.indexOf('VAR(') !== -1 || /var\(/i.test(raw))) {
+    let wrappedDeps = null;
+    const firstParen = raw.indexOf('(');
+    if (firstParen !== -1 && (raw.indexOf('var(') !== -1 || raw.indexOf('VAR(') !== -1 || /var\(/i.test(raw))) {
       let depSet = this.deps.get(name);
       VAR_DEP_RE.lastIndex = 0;
       let m;
@@ -72,7 +67,35 @@ export class VarGraph {
           depSet.add(dep);
         }
       }
+      // Pre-extract wrapped triplet dependencies once at addDef time (never re-run regex during propagate/re-theme)
+      if (raw.lastIndexOf('(') !== firstParen) {
+        WRAPPED_VAR_RE.lastIndex = 0;
+        let fm;
+        while ((fm = WRAPPED_VAR_RE.exec(raw)) !== null) {
+          const dep = fm[2];
+          if (dep === name || isShadowVar(dep)) continue;
+          const fn = fm[1].toLowerCase();
+          const kind = (fn === 'rgb' || fn === 'rgba') ? 1 : (fn === 'hsl' || fn === 'hsla') ? 2 : fn === 'oklch' ? 3 : 0;
+          if (kind) {
+            if (!wrappedDeps) wrappedDeps = [];
+            wrappedDeps.push(kind, dep);
+          }
+        }
+      }
     }
+
+    const wKey = wrappers.length ? wrappers.join('\x01') : '';
+    const gKey = `${sheetId}\x02${wKey}\x02${selector}`;
+    list.push({ sheetId, seq: this._seq++, selector, wrappers, wKey, gKey, raw, important, wrappedDeps });
+
+    let sNames = this.sheetDefNames.get(sheetId);
+    if (!sNames) {
+      sNames = new Set();
+      this.sheetDefNames.set(sheetId, sNames);
+    }
+    sNames.add(name);
+
+    this._propagated = false;
     if (this.roles.has(name)) {
       this.dirty = true;
     }
@@ -84,13 +107,17 @@ export class VarGraph {
     if ((prev & role) === role) return;
     this.roles.set(varName, prev | role);
     this.dirty = true;
+    this._propagated = false;
   }
 
   /**
    * Propagate demanded role bits along `var(--a)` -> `--b` dependency edges (cycle-safe BFS).
    */
   propagate() {
-    if (this.deps.size === 0) return;
+    if (this._propagated || this.deps.size === 0) {
+      this._propagated = true;
+      return;
+    }
     const queue = [];
     for (const [name, mask] of this.roles) {
       if (mask && this.deps.has(name)) queue.push(name);
@@ -101,56 +128,52 @@ export class VarGraph {
       const defs = this.defs.get(cur);
       if (!defs) continue;
 
+      let wrappedSet = null;
       for (let d = 0; d < defs.length; d++) {
-        const raw = defs[d].raw;
-        if (raw.indexOf('(') === -1) continue;
-        let wrappedDeps = null;
-        if (raw.indexOf('(') !== raw.lastIndexOf('(')) {
-          WRAPPED_VAR_RE.lastIndex = 0;
-          let fm;
-          while ((fm = WRAPPED_VAR_RE.exec(raw)) !== null) {
-            const fn = fm[1].toLowerCase();
-            const dep = fm[2];
-            if (dep === cur || isShadowVar(dep)) continue;
-            if (!wrappedDeps) wrappedDeps = new Set();
-            wrappedDeps.add(dep);
-            let addMask = 0;
-            if (fn === 'rgb' || fn === 'rgba') {
-              if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.RGB_BG;
-              if (curMask & ROLE.TEXT) addMask |= ROLE.RGB_TEXT;
-              if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.RGB_BORDER;
-            } else if (fn === 'hsl' || fn === 'hsla') {
-              if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.HSL_BG;
-              if (curMask & ROLE.TEXT) addMask |= ROLE.HSL_TEXT;
-              if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.HSL_BORDER;
-            } else if (fn === 'oklch') {
-              if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.OKLCH_BG;
-              if (curMask & ROLE.TEXT) addMask |= ROLE.OKLCH_TEXT;
-              if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.OKLCH_BORDER;
-            }
-            if (addMask) {
-              const prev = this.roles.get(dep) || 0;
-              if ((prev & addMask) !== addMask) {
-                this.roles.set(dep, prev | addMask);
-                if (this.deps.has(dep)) queue.push(dep);
-              }
-            }
+        const wDeps = defs[d].wrappedDeps;
+        if (!wDeps) continue;
+        for (let k = 0; k < wDeps.length; k += 2) {
+          const kind = wDeps[k];
+          const dep = wDeps[k + 1];
+          if (!wrappedSet) wrappedSet = new Set();
+          wrappedSet.add(dep);
+          let addMask = 0;
+          if (kind === 1) {
+            if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.RGB_BG;
+            if (curMask & ROLE.TEXT) addMask |= ROLE.RGB_TEXT;
+            if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.RGB_BORDER;
+          } else if (kind === 2) {
+            if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.HSL_BG;
+            if (curMask & ROLE.TEXT) addMask |= ROLE.HSL_TEXT;
+            if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.HSL_BORDER;
+          } else if (kind === 3) {
+            if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.OKLCH_BG;
+            if (curMask & ROLE.TEXT) addMask |= ROLE.OKLCH_TEXT;
+            if (curMask & (ROLE.BORDER | ROLE.SHADOW)) addMask |= ROLE.OKLCH_BORDER;
           }
-        }
-
-        const depSet = this.deps.get(cur);
-        if (depSet) {
-          for (const dep of depSet) {
-            if (wrappedDeps && wrappedDeps.has(dep)) continue;
+          if (addMask) {
             const prev = this.roles.get(dep) || 0;
-            if ((prev & curMask) !== curMask) {
-              this.roles.set(dep, prev | curMask);
+            if ((prev & addMask) !== addMask) {
+              this.roles.set(dep, prev | addMask);
               if (this.deps.has(dep)) queue.push(dep);
             }
           }
         }
       }
+
+      const depSet = this.deps.get(cur);
+      if (depSet) {
+        for (const dep of depSet) {
+          if (wrappedSet && wrappedSet.has(dep)) continue;
+          const prev = this.roles.get(dep) || 0;
+          if ((prev & curMask) !== curMask) {
+            this.roles.set(dep, prev | curMask);
+            if (this.deps.has(dep)) queue.push(dep);
+          }
+        }
+      }
     }
+    this._propagated = true;
   }
 
   /**
@@ -170,6 +193,7 @@ export class VarGraph {
         // Fast path (~95% of CSS custom properties have a single definition): zero intermediate row arrays!
         const def = list[0];
         let declStr = '';
+        let lr = null;
         let rem = mask;
         while (rem) {
           const bit = rem & -rem;
@@ -179,7 +203,7 @@ export class VarGraph {
             declStr += `${shadowVarName(name, bit)}:${outVal}${def.important ? '!important' : ''};`;
             count++;
           } else if (bit <= ROLE.SHADOW) {
-            const lr = def.raw.trim().toLowerCase();
+            if (lr === null) lr = def.raw.trim().toLowerCase();
             if (lr === 'transparent' || lr === 'currentcolor') {
               declStr += `${shadowVarName(name, bit)}:${lr}${def.important ? '!important' : ''};`;
               count++;
@@ -187,12 +211,10 @@ export class VarGraph {
           }
         }
         if (declStr) {
-          const wKey = def.wrappers.length ? def.wrappers.join('\x01') : '';
-          const gKey = `${def.sheetId}\x02${wKey}\x02${def.selector}`;
-          let entry = groups.get(gKey);
+          let entry = groups.get(def.gKey);
           if (!entry) {
-            entry = { sheetId: def.sheetId, seq: def.seq, wrappers: def.wrappers, selector: def.selector, body: declStr };
-            groups.set(gKey, entry);
+            entry = { sheetId: def.sheetId, seq: def.seq, wrappers: def.wrappers, wKey: def.wKey, selector: def.selector, body: declStr };
+            groups.set(def.gKey, entry);
           } else {
             if (def.seq < entry.seq) entry.seq = def.seq;
             entry.body += declStr;
@@ -208,6 +230,7 @@ export class VarGraph {
       for (let i = 0; i < list.length; i++) {
         const def = list[i];
         const row = [];
+        let lr = null;
         let rem = mask;
         while (rem) {
           const bit = rem & -rem;
@@ -217,7 +240,7 @@ export class VarGraph {
             realMask |= bit;
             row.push([bit, outVal, false]);
           } else if (bit <= ROLE.SHADOW) {
-            const lr = def.raw.trim().toLowerCase();
+            if (lr === null) lr = def.raw.trim().toLowerCase();
             if (lr === 'transparent' || lr === 'currentcolor') {
               row.push([bit, lr, false]);
             } else if (lr === 'none' || lr === 'inherit' || lr === 'initial' || lr === 'unset') {
@@ -239,12 +262,10 @@ export class VarGraph {
           count++;
         }
         if (!declStr) continue;
-        const wKey = def.wrappers.length ? def.wrappers.join('\x01') : '';
-        const gKey = `${def.sheetId}\x02${wKey}\x02${def.selector}`;
-        let entry = groups.get(gKey);
+        let entry = groups.get(def.gKey);
         if (!entry) {
-          entry = { sheetId: def.sheetId, seq: def.seq, wrappers: def.wrappers, selector: def.selector, body: declStr };
-          groups.set(gKey, entry);
+          entry = { sheetId: def.sheetId, seq: def.seq, wrappers: def.wrappers, wKey: def.wKey, selector: def.selector, body: declStr };
+          groups.set(def.gKey, entry);
         } else {
           if (def.seq < entry.seq) entry.seq = def.seq;
           entry.body += declStr;
@@ -257,14 +278,27 @@ export class VarGraph {
     if (groups.size === 0) return '';
 
     const ordered = Array.from(groups.values()).sort((a, b) => (a.sheetId - b.sheetId) || (a.seq - b.seq));
-    const parts = new Array(ordered.length);
-    for (let i = 0; i < ordered.length; i++) {
+    const parts = [];
+    for (let i = 0; i < ordered.length; ) {
       const entry = ordered[i];
-      let rule = `${entry.selector}{${entry.body}}`;
-      for (let w = entry.wrappers.length - 1; w >= 0; w--) {
-        rule = `${entry.wrappers[w]}{${rule}}`;
+      if (entry.wrappers.length === 0) {
+        parts.push(`${entry.selector}{${entry.body}}`);
+        i++;
+      } else {
+        // Merge strictly adjacent rules sharing identical wrapper stack (100% cascade-preserving)
+        const wk = entry.wKey;
+        let inner = `${entry.selector}{${entry.body}}`;
+        let j = i + 1;
+        while (j < ordered.length && ordered[j].wKey === wk) {
+          inner += `\n${ordered[j].selector}{${ordered[j].body}}`;
+          j++;
+        }
+        for (let w = entry.wrappers.length - 1; w >= 0; w--) {
+          inner = `${entry.wrappers[w]}{${inner}}`;
+        }
+        parts.push(inner);
+        i = j;
       }
-      parts[i] = rule;
     }
     return parts.join('\n');
   }
@@ -275,6 +309,7 @@ export class VarGraph {
     this.defs.clear();
     this.sheetDefNames.clear();
     this.dirty = false;
+    this._propagated = false;
     this.varCount = 0;
     this._seq = 0;
   }

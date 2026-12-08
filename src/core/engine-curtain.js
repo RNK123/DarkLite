@@ -1,7 +1,7 @@
 // Zero-FOUC early curtain, host dark hints, native-dark probing, and `_withoutOwnSheets`
 // attached to DarkLiteEngine.prototype.
 
-import { mergeConfig } from './constants.js';
+import { mergeConfig } from './config.js';
 import { isPageNativelyDark, hasEarlyDarkHint } from './dark-detect.js';
 import { resolveSiteState } from './site-rules.js';
 import {
@@ -85,53 +85,54 @@ export const curtainMethods = {
 
   _tryResolveProbe(force) {
     if (this.status !== 'probing') return;
-    // 1. Instant early dark hint (e.g. inline <script> added .dark or <meta name="color-scheme" content="dark">)
-    // Lift our own curtain/owned sheets first so getComputedStyle(root) never reads DarkLite's own curtain!
-    const early = this._probeEarlyDarkHint();
-    if (early.isDark) {
-      clearTimeout(this.probeTimer);
-      this.probeTimer = 0;
-      this._writeHostHint('d');
-      this.nativeDarkChecked = true;
-      this.disable('paused-native-dark', early.reason, true);
-      return;
-    }
+    // Fuse early dark hint + explicit bg check + full native-dark probe into ONE single `_withoutOwnSheets()` call!
+    const verdict = this._withoutOwnSheets(() => {
+      const early = hasEarlyDarkHint(this.doc, this.win);
+      if (early.isDark) return { kind: 'dark', reason: early.reason };
 
-    // 2. While still loading, wait until <body> exists AND render-blocking <head> non-font stylesheets loaded
-    if (!force) {
-      if (!this.doc.body) return;
-      if (this._hasPendingHeadStylesheets()) return;
-      const hasAnyStyles = (this.doc.styleSheets && this.doc.styleSheets.length > 0) ||
-        !!this.doc.body.getAttribute('style') ||
-        !!(this.doc.documentElement && this.doc.documentElement.getAttribute('style'));
-      if (!hasAnyStyles) return;
-      // Don't wait for a huge streaming <body> if <body> already has children OR an explicit background color from <head> CSS!
-      if (this.doc.body.childElementCount === 0) {
-        const hasExplicitBg = this._withoutOwnSheets(() => {
+      if (!force) {
+        if (!this.doc.body) return { kind: 'wait' };
+        if (this._hasPendingHeadStylesheets()) return { kind: 'wait' };
+        const hasAnyStyles = (this.doc.styleSheets && this.doc.styleSheets.length > 0) ||
+          !!this.doc.body.getAttribute('style') ||
+          !!(this.doc.documentElement && this.doc.documentElement.getAttribute('style'));
+        if (!hasAnyStyles) return { kind: 'wait' };
+        if (this.doc.body.childElementCount === 0) {
+          let hasExplicitBg = false;
           try {
             const bbg = this.win.getComputedStyle(this.doc.body).backgroundColor;
             const rbg = this.win.getComputedStyle(this.doc.documentElement).backgroundColor;
-            return (!!bbg && bbg !== 'rgba(0, 0, 0, 0)' && bbg !== 'transparent') ||
+            hasExplicitBg = (!!bbg && bbg !== 'rgba(0, 0, 0, 0)' && bbg !== 'transparent') ||
               (!!rbg && rbg !== 'rgba(0, 0, 0, 0)' && rbg !== 'transparent');
-          } catch {
-            return false;
-          }
-        });
-        if (!hasExplicitBg) return;
+          } catch {}
+          if (!hasExplicitBg) return { kind: 'wait' };
+        }
       }
-    }
+
+      if (this.doc.body) {
+        const darkCheck = this.inlineEngine
+          ? this.inlineEngine.withOriginalRoot(this.doc, () => isPageNativelyDark(this.doc, this.win))
+          : isPageNativelyDark(this.doc, this.win);
+        if (darkCheck.isDark) return { kind: 'dark', reason: darkCheck.reason };
+        return { kind: 'light', checked: true };
+      }
+      return { kind: 'light', checked: false };
+    });
+
+    if (verdict.kind === 'wait') return;
 
     clearTimeout(this.probeTimer);
     this.probeTimer = 0;
 
-    if (this.doc.body) {
-      const darkCheck = this._probeNativeDark();
+    if (verdict.kind === 'dark') {
+      this._writeHostHint('d');
       this.nativeDarkChecked = true;
-      if (darkCheck.isDark) {
-        this._writeHostHint('d');
-        this.disable('paused-native-dark', darkCheck.reason, true);
-        return;
-      }
+      this.disable('paused-native-dark', verdict.reason, true);
+      return;
+    }
+
+    if (verdict.checked) {
+      this.nativeDarkChecked = true;
       this._writeHostHint('l');
     }
 
@@ -252,6 +253,8 @@ export const curtainMethods = {
       return;
     }
 
+    const bootState = this.win.__dlBootState || null;
+    const sameBootColors = !!(boot && bootState && bootState.bg === resolved.theme.bgColor && bootState.fg === resolved.theme.textColor);
     const autoDetect = resolved.theme.autoDetectDark && resolved.reason !== 'site-forced';
     if (autoDetect) {
       if (this._readHostHint() === 'd') {
@@ -263,13 +266,20 @@ export const curtainMethods = {
         else if (boot.nodeType === 1) this.curtainEl = boot;
         this.curtainRemoved = false;
       }
-      if (this._probeEarlyDarkHint().isDark) {
+      // If early-curtain.js JUST verified there is no early dark hint on this exact navigation, skip redundant forced recalc!
+      if (!sameBootColors && this._probeEarlyDarkHint().isDark) {
         this.curtainSheet = null;
         this.curtainEl = null;
         this.curtainRemoved = true;
         this._dropBootCurtain(boot);
         return;
       }
+    }
+
+    if (sameBootColors && this.useAdopted && typeof boot.replaceSync === 'function') {
+      this.curtainSheet = boot;
+      this._armCurtainTimer();
+      return;
     }
 
     const css = buildVeilCss(resolved.theme.bgColor, resolved.theme.textColor);
@@ -420,7 +430,10 @@ export const curtainMethods = {
         if (noTrans && this.useAdopted) {
           this._attachDocumentSheets([...restore, noTrans]);
           try {
-            if (this.doc.documentElement) void this.doc.documentElement.offsetWidth;
+            // Flush computed style (NOT layout!) so `transition: none` takes effect without triggering full document reflow!
+            if (this.doc.documentElement && this.win.getComputedStyle) {
+              void this.win.getComputedStyle(this.doc.documentElement).transitionDuration;
+            }
           } catch {}
           this._attachDocumentSheets(restore);
         } else {

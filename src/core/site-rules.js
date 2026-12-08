@@ -58,27 +58,43 @@ const SITE_FIXES = [
   },
 ];
 
+const CANVAS_APP_SET = new Set(CANVAS_APP_HOSTS);
+const SITE_FIX_MAP = new Map();
+for (let i = 0; i < SITE_FIXES.length; i++) {
+  const entry = SITE_FIXES[i];
+  for (let j = 0; j < entry.hosts.length; j++) {
+    SITE_FIX_MAP.set(entry.hosts[j], entry.css);
+  }
+}
+
 export function isCanvasApp(host) {
-  const h = normalizeHost(host);
+  let h = normalizeHost(host);
   if (!h) return false;
-  for (let i = 0; i < CANVAS_APP_HOSTS.length; i++) {
-    if (hostMatchesPattern(h, CANVAS_APP_HOSTS[i])) return true;
+  while (h) {
+    if (CANVAS_APP_SET.has(h)) return true;
+    const dot = h.indexOf('.');
+    if (dot === -1) break;
+    h = h.slice(dot + 1);
   }
   return false;
 }
 
 export function getSiteFixCss(host) {
-  const h = normalizeHost(host);
+  let h = normalizeHost(host);
   if (!h) return '';
   let out = '';
-  for (let i = 0; i < SITE_FIXES.length; i++) {
-    const entry = SITE_FIXES[i];
-    for (let j = 0; j < entry.hosts.length; j++) {
-      if (hostMatchesPattern(h, entry.hosts[j])) {
-        out += entry.css + '\n';
-        break;
-      }
-    }
+  // Walk from most-specific host up to root domain in O(labels) with zero regexes!
+  const matched = [];
+  while (h) {
+    const css = SITE_FIX_MAP.get(h);
+    if (css) matched.push(css);
+    const dot = h.indexOf('.');
+    if (dot === -1) break;
+    h = h.slice(dot + 1);
+  }
+  // Preserve outer-to-inner rule order matching SITE_FIXES (e.g. google.com before docs.google.com)
+  for (let i = matched.length - 1; i >= 0; i--) {
+    out += matched[i] + '\n';
   }
   return out;
 }
@@ -101,7 +117,6 @@ export function getCustomCssForHost(config, host) {
  */
 export function resolveSiteState(config, host, opts = {}) {
   const h = normalizeHost(host);
-  const now = opts.now || new Date();
   const prefersDark = !!opts.prefersDark;
 
   // Match most-specific site override (longest matching pattern wins)
@@ -137,9 +152,12 @@ export function resolveSiteState(config, host, opts = {}) {
     return { active: false, reason: 'global-off', theme, override };
   }
 
-  // Check schedule (unless explicitly forced on by per-site override)
-  if (!(override && override.enabled === true) && !isScheduleActive(config.schedule, now, prefersDark)) {
-    return { active: false, reason: 'schedule-off', theme, override };
+  // Check schedule (unless explicitly forced on by per-site override); allocate `new Date()` only for time mode!
+  if (!(override && override.enabled === true) && config.schedule && config.schedule.mode !== 'manual') {
+    const now = config.schedule.mode === 'time' ? (opts.now || new Date()) : null;
+    if (!isScheduleActive(config.schedule, now, prefersDark)) {
+      return { active: false, reason: 'schedule-off', theme, override };
+    }
   }
 
   // Explicit per-site override enabled flag takes precedence over lists & canvas skip

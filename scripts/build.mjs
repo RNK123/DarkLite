@@ -19,11 +19,20 @@ const SRC = path.join(ROOT, 'src');
 const DIST = path.join(ROOT, 'dist');
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
+const ROLE_VALUES = {
+  BG: '1', TEXT: '2', BORDER: '4', BG_IMG: '8', SHADOW: '16',
+  RGB_BG: '32', RGB_TEXT: '64', RGB_BORDER: '128',
+  HSL_BG: '256', HSL_TEXT: '512', HSL_BORDER: '1024',
+  OKLCH_BG: '2048', OKLCH_TEXT: '4096', OKLCH_BORDER: '8192',
+};
+
 /**
  * Zero-dependency ASI-safe JS minifier: strips comments, excess whitespace around operators/delimiters,
- * and safe line breaks while preserving strings, template literals, and regex literals verbatim.
+ * folds `ROLE.*` constants, rewrites `/*@lazy*\/` boundary imports, and preserves strings/templates/regexes.
  */
-function compactJs(src) {
+function compactJs(src, transformOpts = null) {
+  const lazyMap = transformOpts && transformOpts.lazyMap && transformOpts.lazyMap.size > 0 ? transformOpts.lazyMap : null;
+  const foldRole = !!(transformOpts && transformOpts.foldRole);
   const n = src.length;
   let i = 0;
   let out = '';
@@ -178,10 +187,14 @@ function compactJs(src) {
       continue;
     }
 
-    // Template literal
+    // Template literal (compact `${...}` expressions too when lazyMap/foldRole active!)
     if (c === '`') {
       const j = readTemplate(i);
-      emitToken(src.slice(i, j), 'str');
+      let tpl = src.slice(i, j);
+      if ((lazyMap || foldRole) && tpl.includes('${')) {
+        tpl = rewriteTemplateExprs(tpl, (expr) => compactJs(expr, transformOpts));
+      }
+      emitToken(tpl, 'str');
       i = j;
       continue;
     }
@@ -208,7 +221,28 @@ function compactJs(src) {
     if (isIdStart(cc)) {
       let j = i + 1;
       while (j < n && isIdPart(src.charCodeAt(j))) j++;
-      emitToken(src.slice(i, j), 'id');
+      const tok = src.slice(i, j);
+      if (foldRole && tok === 'ROLE' && lastTok !== '.' && lastTok !== '?.' && j < n && src[j] === '.') {
+        let k = j + 1;
+        while (k < n && isIdPart(src.charCodeAt(k))) k++;
+        const mem = src.slice(j + 1, k);
+        if (Object.prototype.hasOwnProperty.call(ROLE_VALUES, mem)) {
+          emitToken(ROLE_VALUES[mem], 'num');
+          i = k;
+          continue;
+        }
+      }
+      if (lazyMap && lazyMap.has(tok) && lastTok !== '.' && lastTok !== '?.') {
+        let pk = j;
+        while (pk < n && (src.charCodeAt(pk) === 32 || src.charCodeAt(pk) === 9)) pk++;
+        const isObjKey = src[pk] === ':' && lastTok !== '?';
+        if (!isObjKey) {
+          emitToken(lazyMap.get(tok), 'p');
+          i = j;
+          continue;
+        }
+      }
+      emitToken(tok, 'id');
       i = j;
       continue;
     }
@@ -261,6 +295,53 @@ function compactJs(src) {
   return out;
 }
 
+function rewriteTemplateExprs(tpl, fn) {
+  let out = '';
+  let i = 0;
+  const n = tpl.length;
+  while (i < n) {
+    if (tpl[i] === '\\') { out += tpl.slice(i, i + 2); i += 2; continue; }
+    if (i > 0 && tpl[i] === '$' && tpl[i + 1] === '{') {
+      let j = i + 2;
+      let depth = 1;
+      while (j < n && depth > 0) {
+        const ch = tpl[j];
+        if (ch === '\\') { j += 2; continue; }
+        if (ch === '"' || ch === "'") {
+          const q = ch; j++;
+          while (j < n) {
+            if (tpl[j] === '\\') j += 2;
+            else if (tpl[j] === q) { j++; break; }
+            else j++;
+          }
+          continue;
+        }
+        if (ch === '`') {
+          j++;
+          let td = 0;
+          while (j < n) {
+            if (tpl[j] === '\\') { j += 2; continue; }
+            if (td === 0 && tpl[j] === '`') { j++; break; }
+            if (td === 0 && tpl[j] === '$' && tpl[j + 1] === '{') { td = 1; j += 2; continue; }
+            if (td > 0) { if (tpl[j] === '{') td++; else if (tpl[j] === '}') td--; }
+            j++;
+          }
+          continue;
+        }
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        j++;
+      }
+      const expr = tpl.slice(i + 2, j - 1);
+      out += '${' + fn(expr) + '}';
+      i = j;
+      continue;
+    }
+    out += tpl[i++];
+  }
+  return out;
+}
+
 function compactCss(src) {
   return src
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -280,21 +361,28 @@ function bundleIife(entryPath, opts = {}) {
 
   function parseModule(filePath) {
     if (visited.has(filePath)) return visited.get(filePath);
-    const rec = { id: '', filePath, body: '', exports: [] };
+    const rec = { id: '', filePath, body: '', exports: [], lazyMap: new Map() };
     visited.set(filePath, rec);
 
     let src = fs.readFileSync(filePath, 'utf8');
     const dir = path.dirname(filePath);
-    const importRe = /^import\s+\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"]\s*;?/gm;
+    const importRe = /^import\s+(\/\*@lazy\*\/\s+)?\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"]\s*;?/gm;
 
     const deps = [];
-    src = src.replace(importRe, (_m, spec, rel) => {
+    src = src.replace(importRe, (_m, lazyMark, spec, rel) => {
       const target = path.resolve(dir, rel);
       const depRec = parseModule(target);
-      const bindings = spec
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
+      const items = spec.split(',').map((s) => s.trim()).filter(Boolean);
+      if (lazyMark) {
+        for (const item of items) {
+          const parts = item.split(/\s+as\s+/);
+          const expName = parts[0].trim();
+          const localName = (parts[1] || parts[0]).trim();
+          rec.lazyMap.set(localName, { depRec, expName });
+        }
+        return '';
+      }
+      const bindings = items
         .map((s) => s.replace(/\s+as\s+/, ': '))
         .join(', ');
       deps.push({ depRec, bindings });
@@ -338,13 +426,21 @@ function bundleIife(entryPath, opts = {}) {
     let body = rec.body;
     for (let d = 0; d < rec.deps.length; d++) {
       const { depRec, bindings } = rec.deps[d];
-      body = body.replace(`__IMPORT_PLACEHOLDER_${d}__`, `const{${bindings.replace(/:\s+/g, ':').replace(/,\s+/g, ',')}}=${depRec.id};`);
+      body = body.replace(`__IMPORT_PLACEHOLDER_${d}__`, `const{${bindings.replace(/:\s+/g, ':').replace(/,\s+/g, ',')}}=${depRec.id}();`);
     }
-    const compact = opts.compact !== false ? compactJs(body) : body.trim();
+    const resolvedLazy = new Map();
+    for (const [localName, info] of rec.lazyMap) {
+      resolvedLazy.set(localName, `(${info.depRec.id}().${info.expName})`);
+    }
+    const isConstantsFile = path.basename(rec.filePath) === 'constants.js';
+    const compact = opts.compact !== false
+      ? compactJs(body, { lazyMap: resolvedLazy, foldRole: !isConstantsFile })
+      : body.trim();
     if (i === order.length - 1 && rec.exports.length === 0) {
       chunks.push(compact);
     } else {
-      chunks.push(`const ${rec.id}=(()=>{${compact}\nreturn{${rec.exports.map((e) => e.replace(/:\s+/, ':')).join(',')}};})();`);
+      // Lazy memoized module thunk: uncalled modules stay in V8 PreParser (zero bytecode, zero heap alloc!)
+      chunks.push(`let _c${i};function ${rec.id}(){return _c${i}||(_c${i}=(()=>{${compact}\nreturn{${rec.exports.map((e) => e.replace(/:\s+/, ':')).join(',')}};})());}`);
     }
   }
 
@@ -393,6 +489,7 @@ function buildEarlyCurtainSnippet() {
 if(window.__dlBootDone||window.__darkliteStarted)return;
 window.__dlBootDone=1;
 const d=document;
+if(d.readyState==='complete')return;
 if(d.contentType&&!/html|xhtml/i.test(d.contentType))return;
 const h=(location.hostname||'').toLowerCase().replace(/^www\\./,'');
 const lb=!h||h==='localhost'||h==='127.0.0.1'||h==='[::1]'||h==='::1'||h==='0.0.0.0';
@@ -401,11 +498,11 @@ const hm=(host,pat)=>{
   const p=String(pat||'').trim().toLowerCase().replace(/^https?:\\/\\//,'').replace(/\\/.*$/,'').replace(/^\\*\\./,'').replace(/^www\\./,'');
   return !!p&&(host===p||host.endsWith('.'+p));
 };
-let cfg=null;
+let cfg=null,rawCfg='';
 try{
   let raw=null;
   if(window.sessionStorage)raw=sessionStorage.getItem('__dl_cfg_v1__');
-  if(raw)cfg=typeof raw==='string'?JSON.parse(raw):raw;
+  if(raw){rawCfg=typeof raw==='string'?raw:'';cfg=typeof raw==='string'?JSON.parse(raw):raw;}
 }catch{}
 let bg='#181a1b',fg='#e8e6e3',forced=false,autoDetect=true;
 if(cfg&&typeof cfg==='object'){
@@ -543,6 +640,7 @@ if(!boot){
 }
 if(boot){
   window.__dlBootCurtain=boot;
+  window.__dlBootState={bg,fg,rawCfg,cfg};
   window.__dlBootTimer=setTimeout(()=>{
     const b=window.__dlBootCurtain;
     if(!b)return;
@@ -581,6 +679,7 @@ function build() {
   const bgBundle = bundleIife(path.join(SRC, 'extension', 'background.js'));
   const popupBundle = bundleIife(path.join(SRC, 'extension', 'popup.js'));
   const optionsBundle = bundleIife(path.join(SRC, 'extension', 'options.js'));
+  const auditOverlayBundle = bundleIife(path.join(SRC, 'extension', 'audit-overlay.js'));
   const pageHookBundle = compactJs(fs.readFileSync(path.join(SRC, 'extension', 'page-hook.js'), 'utf8')) + '\n';
 
   const popupCss = compactCss(fs.readFileSync(path.join(SRC, 'extension', 'popup.css'), 'utf8'));
@@ -599,6 +698,7 @@ function build() {
     fs.writeFileSync(path.join(targetDir, 'background.js'), bgBundle);
     fs.writeFileSync(path.join(targetDir, 'popup.js'), popupBundle);
     fs.writeFileSync(path.join(targetDir, 'options.js'), optionsBundle);
+    fs.writeFileSync(path.join(targetDir, 'audit-overlay.js'), auditOverlayBundle);
     fs.writeFileSync(path.join(targetDir, 'popup.css'), popupCss);
     fs.writeFileSync(path.join(targetDir, 'options.css'), optionsCss);
     fs.writeFileSync(path.join(targetDir, 'popup.html'), popupHtml);
@@ -615,6 +715,7 @@ function build() {
     path.join(chrDir, 'background.js'),
     path.join(chrDir, 'popup.js'),
     path.join(chrDir, 'options.js'),
+    path.join(chrDir, 'audit-overlay.js'),
   ]) {
     checkSyntax(f);
   }
@@ -641,6 +742,7 @@ function build() {
   console.log(`  background.js       : ${fmtSize(bgBundle)}`);
   console.log(`  popup.js            : ${fmtSize(popupBundle)}`);
   console.log(`  options.js          : ${fmtSize(optionsBundle)}`);
+  console.log(`  audit-overlay.js    : ${fmtSize(auditOverlayBundle)}`);
   console.log(`  darklite-chromium.zip : ${(fs.statSync(chrZip).size / 1024).toFixed(1)} KB`);
   console.log(`  darklite-firefox.xpi  : ${(fs.statSync(ffXpi).size / 1024).toFixed(1)} KB\n`);
 }

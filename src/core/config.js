@@ -156,7 +156,18 @@ export function isScheduleActive(schedule, now = new Date(), prefersDark = false
 
 export function normalizeHost(hostOrUrl) {
   if (!hostOrUrl) return '';
-  let s = String(hostOrUrl).trim().toLowerCase();
+  const raw = typeof hostOrUrl === 'string' ? hostOrUrl : String(hostOrUrl);
+  const len = raw.length;
+  // Fast zero-regex path for already-clean lowercase hostnames (99% of `location.hostname` calls!)
+  if (len > 0 && raw.charCodeAt(0) > 32 && raw.charCodeAt(len - 1) > 32) {
+    let clean = true;
+    for (let i = 0; i < len; i++) {
+      const c = raw.charCodeAt(i);
+      if ((c >= 65 && c <= 90) || c === 47 || c === 58 || c === 42) { clean = false; break; }
+    }
+    if (clean) return raw;
+  }
+  let s = raw.trim().toLowerCase();
   if (s.includes('://')) {
     try { s = new URL(s).hostname.toLowerCase(); } catch { return ''; }
   }
@@ -172,7 +183,7 @@ export function hostMatchesPattern(host, pattern) {
 
 export function computeThemeHash(theme) {
   return [
-    'c2',
+    'c4',
     theme.mode || 'dynamic',
     theme.bgColor || '#181a1b',
     theme.textColor || '#e8e6e3',

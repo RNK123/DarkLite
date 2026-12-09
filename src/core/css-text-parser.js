@@ -366,15 +366,6 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
   return { decls, dFlags, gFlags, hasVarDef };
 }
 
-export function isCleanFlatCss(css) {
-  return css.indexOf('"') === -1 &&
-    css.indexOf("'") === -1 &&
-    css.indexOf('/*') === -1 &&
-    css.indexOf('@') === -1 &&
-    css.indexOf('data:') === -1 &&
-    css.indexOf('DATA:') === -1;
-}
-
 export function scanCssText(css, streamHooks = null) {
   const imports = [];
   const layerStatements = [];
@@ -670,11 +661,6 @@ export function scanCssText(css, streamHooks = null) {
           }
           const h = prelude ? `@${name} ${prelude}` : `@${name}`;
           if (streamHooks) {
-            if (name === 'media' && streamHooks.shouldDeferMedia && streamHooks.shouldDeferMedia(prelude)) {
-              streamHooks.onDeferMedia(h, wrappers, k + 1, blockEnd - 1);
-              i = blockEnd;
-              continue;
-            }
             const innerOut = [];
             parseBlock(k + 1, blockEnd - 1, [...wrappers, h], innerOut);
             if (innerOut.length > 0) {

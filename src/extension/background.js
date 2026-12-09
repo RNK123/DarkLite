@@ -12,7 +12,6 @@ import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js
 import { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
 import { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
-import { getHostDeltas, putHostDelta, clearHostDeltas, hostDeltaCount } from './bg-host-cache.js';
 
 try {
   if (typeof globalThis.addEventListener === 'function') {
@@ -200,7 +199,7 @@ function putImgCache(key, verdict, writePersist = true) {
 
 // ---- Remote CSS fetch (L1 -> L2 -> Network) ----
 
-async function fetchRemoteCss(url) {
+async function fetchRemoteCss(url, skipPersist = false) {
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null;
   const cached = getRawCache(url);
   if (cached !== null) return cached;
@@ -208,10 +207,12 @@ async function fetchRemoteCss(url) {
 
   const p = (async () => {
     try {
-      const persisted = await persistGet('raw', url);
-      if (persisted !== null) {
-        putRawCache(url, persisted, false);
-        return persisted;
+      if (!skipPersist) {
+        const persisted = await persistGet('raw', url);
+        if (persisted !== null) {
+          putRawCache(url, persisted, false);
+          return persisted;
+        }
       }
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 6000);
@@ -263,7 +264,7 @@ async function resolveCssRequest(url, themeHash) {
     if (rawL1 === undefined) putRawCache(url, rawL2, false);
     return { css: rawL2 };
   }
-  const css = await fetchRemoteCss(url);
+  const css = await fetchRemoteCss(url, true);
   return css !== null ? { css } : null;
 }
 
@@ -793,17 +794,6 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
-  if (msg.type === 'GET_HOST_DELTAS') {
-    getHostDeltas(msg.host, persistGet).then((entries) => sendResponse({ entries: entries || null }));
-    return true;
-  }
-
-  if (msg.type === 'PUT_HOST_DELTA') {
-    putHostDelta(msg.host, msg.key, msg.css, msg.meta, persistPut);
-    sendResponse({ ok: true });
-    return false;
-  }
-
   if (msg.type === 'PROBE_IMAGE') {
     probeRemoteImage(msg).then((res) => sendResponse(res));
     return true; // async response
@@ -839,7 +829,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({
         rawEntries: rawCache.size,
         rawBytes: rawCacheBytes,
-        compiledEntries: compiledCache.size + hostDeltaCount(),
+        compiledEntries: compiledCache.size,
         imgEntries: imgProbeCache.size,
         persistEntries,
       });
@@ -851,7 +841,6 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     rawCache.clear();
     rawCacheBytes = 0;
     compiledCache.clear();
-    clearHostDeltas();
     imgProbeCache.clear();
     persistClear().then(() => sendResponse({ ok: true }));
     return true;

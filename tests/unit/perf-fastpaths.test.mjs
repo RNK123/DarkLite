@@ -3,15 +3,13 @@ import assert from 'node:assert/strict';
 import { ROLE } from '../../src/core/constants.js';
 import { ThemeTransformer } from '../../src/core/color-math.js';
 import { VarGraph } from '../../src/core/var-graph.js';
-import { compileCssText, compileCssomSheet, compileDeferredCssomMedia } from '../../src/core/sheet-engine.js';
+import { compileCssText, compileCssomSheet } from '../../src/core/sheet-engine.js';
 import { isForcedColorsOnlyMedia } from '../../src/core/sheet-decl.js';
 import { scanCssText } from '../../src/core/css-text-parser.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
-import { remoteMethods } from '../../src/core/engine-remote.js';
-import { getHostDeltas, putHostDelta, clearHostDeltas, hostDeltaCount } from '../../src/extension/bg-host-cache.js';
 
 describe('Performance fast-path parity (zero compromise)', () => {
-  it('flat streaming compiler + flatTemplate re-theme match full scanCssText output exactly', () => {
+  it('streaming compiler matches full scanCssText AST output byte-for-byte', () => {
     const rules = [':root { --bg: #ffffff; --fg: #1f2937; --sp: 8px; }'];
     for (let i = 0; i < 120; i++) {
       if (i % 4 === 0) {
@@ -25,26 +23,15 @@ describe('Performance fast-path parity (zero compromise)', () => {
       }
     }
     const css = rules.join('\n');
-    assert.ok(css.length >= 2048, 'Test stylesheet must trigger flat streaming path');
 
     const tr1 = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
-    const vgFlat = new VarGraph();
-    const resFlat = compileCssText(css, 1, tr1, vgFlat, { smartIcons: true });
-    assert.ok(resFlat.scanned && resFlat.scanned.flat === true, 'Should produce flatTemplate');
+    const vgStream = new VarGraph();
+    const resStream = compileCssText(css, 1, tr1, vgStream, { smartIcons: true });
 
     const vgAst = new VarGraph();
     const resAst = compileCssText(css, 1, tr1, vgAst, { smartIcons: true }, '', scanCssText(css));
-    assert.equal(resFlat.css, resAst.css, 'Cold flat streaming output must match full AST output byte-for-byte');
-    assert.equal(vgFlat.emitCss(tr1), vgAst.emitCss(tr1), 'Cold VarGraph emission must match byte-for-byte');
-
-    // Live theme slider re-theme via flatTemplate
-    const tr2 = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3', brightness: 108, contrast: 106, sepia: 10 });
-    const vgFlat2 = new VarGraph();
-    const resFlat2 = compileCssText('', 1, tr2, vgFlat2, { smartIcons: true }, '', resFlat.scanned);
-    const vgAst2 = new VarGraph();
-    const resAst2 = compileCssText('', 1, tr2, vgAst2, { smartIcons: true }, '', resAst.scanned);
-    assert.equal(resFlat2.css, resAst2.css, 'flatTemplate re-theme CSS must match full AST re-theme byte-for-byte');
-    assert.equal(vgFlat2.emitCss(tr2), vgAst2.emitCss(tr2), 'flatTemplate re-theme VarGraph must match byte-for-byte');
+    assert.equal(resStream.css, resAst.css, 'Cold streaming output must match full AST output byte-for-byte');
+    assert.equal(vgStream.emitCss(tr1), vgAst.emitCss(tr1), 'Cold VarGraph emission must match byte-for-byte');
   });
 
   it('narrows static border/background shorthands to minimal color longhands without clobbering var()/resets', () => {
@@ -94,25 +81,6 @@ describe('Performance fast-path parity (zero compromise)', () => {
       `Narrowed background:<color> after gradient must reset background-image:none, got: ${res.css}`);
     assert.match(res.css, /\.translucent-grad\{background-image:linear-gradient\([^;]+\);background-color:transparent;\}/,
       `Narrowed translucent background gradient after background must reset background-color:transparent, got: ${res.css}`);
-  });
-
-  it('default ThemeTransformer fast path matches non-default constructor math exactly', () => {
-    const fast = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3', brightness: 100, contrast: 100, sepia: 0, grayscale: 0 });
-    // Force full constructor path using uppercase hex (same exact RGB!)
-    const full = new ThemeTransformer({ bgColor: '#181A1B', textColor: '#E8E6E3', brightness: 100, contrast: 100, sepia: 0, grayscale: 0 });
-    assert.equal(fast.bgCss, full.bgCss);
-    assert.equal(fast.textCss, full.textCss);
-    assert.equal(fast.surfaceCss, full.surfaceCss);
-    assert.equal(fast.elevatedCss, full.elevatedCss);
-    assert.equal(fast.borderCss, full.borderCss);
-    assert.equal(fast.linkCss, full.linkCss);
-    assert.equal(fast.visitedCss, full.visitedCss);
-    assert.equal(fast.invertedBgCss, full.invertedBgCss);
-    assert.equal(fast.invertedTextCss, full.invertedTextCss);
-    assert.equal(fast.mutedCss, full.transformCss('#767676', ROLE.TEXT));
-    assert.equal(fast.placeholderCss, full.transformCss('#888888', ROLE.TEXT));
-    assert.equal(fast.markBgCss, full.transformCss('#fef08a', ROLE.BG));
-    assert.equal(fast.selBgCss, full.transformCss('#1d4ed8', ROLE.BG));
   });
 
   it('InlineEngine lazily hydrates mixins on demand without breaking public API', () => {
@@ -400,93 +368,5 @@ describe('Performance fast-path parity (zero compromise)', () => {
     vg2.addUse('--fg', ROLE.TEXT);
 
     assert.equal(vg2.emitCss(tr), vg1.emitCss(tr), 'Imported defs must reproduce exact VarGraph CSS');
-  });
-
-  it('per-key sessionStorage + memSheetCache validates seen mask, ruleCount, media, and pre-extracted uses', async () => {
-    const ssMap = new Map();
-    const ss = {
-      getItem: (k) => (ssMap.has(k) ? ssMap.get(k) : null),
-      setItem: (k, v) => ssMap.set(k, String(v)),
-      removeItem: (k) => ssMap.delete(k),
-    };
-    const fakeEng = {
-      win: { sessionStorage: ss },
-      host: 'www.apple.com',
-      memSheetCache: new Map(),
-      _pendingSheetCacheWrites: null,
-      _sheetCacheFlushQueued: false,
-      putHostDelta: null,
-      ...remoteMethods,
-    };
-
-    const key = 'L|th1|https://www.apple.com/main.css|0|0';
-    const css = '.hero{color:var(--_dl-t-ink, var(--ink));background-color:#181a1b;}';
-    fakeEng._writeSessionSheetDelta(key, css, { rc: 120, sm: 3, om: 15, m: '', d: [[':root', '', '--ink', '#1d1d1f']] });
-    await new Promise((r) => queueMicrotask(r));
-
-    // Read back from fresh engine (sessionStorage only, empty memSheetCache)
-    const freshEng = { ...fakeEng, memSheetCache: new Map() };
-    const hit = freshEng._readSessionSheetDelta(key, 120, 1, ''); // curSeen=1 is subset of sm=3 -> HIT!
-    assert.ok(hit, 'Subset seenMask must hit sessionStorage delta cache');
-    assert.equal(hit.css, css);
-    assert.deepEqual(hit.u, ['--ink', ROLE.TEXT], 'Should pre-extract shadow var uses without runtime regex scan');
-    assert.equal(hit.d.length, 1);
-
-    // Reject if curSeenMask has a bit not present in meta.sm (e.g. bit 4 = shadow)
-    assert.equal(freshEng._readSessionSheetDelta(key, 120, 4, ''), null, 'Superset seenMask must miss');
-    // Reject if ruleCount changed
-    assert.equal(freshEng._readSessionSheetDelta(key, 121, 1, ''), null, 'Mismatched ruleCount must miss');
-    // Reject if media changed
-    assert.equal(freshEng._readSessionSheetDelta(key, 120, 1, 'screen'), null, 'Mismatched media must miss');
-  });
-
-  it('bg-host-cache stores, retrieves, and clears cross-tab host deltas with L2 persistence', async () => {
-    clearHostDeltas();
-    const l2 = new Map();
-    const persistGet = async (kind, k) => l2.get(`${kind}:${k}`) || null;
-    const persistPut = async (kind, k, v) => l2.set(`${kind}:${k}`, v);
-
-    putHostDelta('mail.google.com', 'S|h1|abc', '.a{color:#eee;}', { rc: 50, sm: 0, om: 1 }, persistPut);
-    assert.equal(hostDeltaCount(), 1);
-    const l1Hit = await getHostDeltas('mail.google.com', persistGet);
-    assert.equal(l1Hit.length, 1);
-    assert.equal(l1Hit[0][1], '.a{color:#eee;}');
-
-    // Wait for debounced L2 persist, clear L1, and verify L2 rehydration
-    await new Promise((r) => setTimeout(r, 180));
-    clearHostDeltas();
-    assert.equal(hostDeltaCount(), 0);
-    const l2Hit = await getHostDeltas('mail.google.com', persistGet);
-    assert.equal(l2Hit.length, 1);
-    assert.equal(l2Hit[0][0], 'S|h1|abc');
-    clearHostDeltas();
-  });
-
-  it('deferred non-matching @media rules skip on initial compile and compile accurately on flush', () => {
-    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
-    const vg = new VarGraph();
-    const css = `
-      .desktop { color: #111111; }
-      @media (max-width: 734px) {
-        :root { --mobile-bg: #ffffff; }
-        .mobile { background-color: var(--mobile-bg); color: #222222; }
-      }
-    `;
-    const res = compileCssText(css, 1, tr, vg, {
-      smartIcons: true,
-      shouldDeferMedia: (cond) => cond.includes('734px'),
-    });
-    assert.ok(res.css.includes('.desktop{'), 'Matching rules must compile immediately');
-    assert.ok(!res.css.includes('.mobile{'), 'Non-matching @media must be deferred off critical path');
-    assert.equal(res.deferredMedia.length, 1);
-
-    // Flush deferred media block
-    const it = res.deferredMedia[0];
-    const defRes = compileCssText(`${it.h}{${it.css}}`, 1, tr, vg, { smartIcons: true });
-    assert.ok(defRes.css.includes('@media (max-width: 734px)'), 'Flushed deferred @media must keep its wrapper');
-    assert.ok(defRes.css.includes('.mobile{'), 'Flushed deferred @media must emit inner rules');
-    const varCss = vg.emitCss(tr);
-    assert.ok(varCss.includes('@media (max-width: 734px)') && varCss.includes('--_dl-b-mobile-bg'),
-      'Deferred @media custom property defs must preserve @media wrapper in VarGraph');
   });
 });

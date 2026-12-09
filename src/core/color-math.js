@@ -129,55 +129,6 @@ export class ThemeTransformer {
     this.svgUriCache = new Map();
     this._rawBodyCache = new Map();
 
-    // Zero-math fast path for the default preset (95%+ of page loads — bit-for-bit identical!)
-    if (
-      (theme.bgColor || '#181a1b') === '#181a1b' &&
-      (theme.textColor || '#e8e6e3') === '#e8e6e3' &&
-      (theme.brightness ?? 100) === 100 &&
-      (theme.contrast ?? 100) === 100 &&
-      (theme.sepia ?? 0) === 0 &&
-      (theme.grayscale ?? 0) === 0
-    ) {
-      this.sepia = 0;
-      this.grayscale = 0;
-      this.hasPostFilter = false;
-      this.contrastScale = 1;
-      this.isOled = false;
-      this.bgL = 0.21604480696852466;
-      this.bgA = -0.002395818712113279;
-      this.bgB = -0.0027539570580336348;
-      this.textL = 0.9256481047760469;
-      this.textA = 0.0009298245659971061;
-      this.textB = 0.004488831038533703;
-      this.bgRgb = [24.00000122960776, 25.999999697861227, 26.99999574275228];
-      this.textRgb = [232.00000701966084, 229.9999979396766, 226.9999732486222];
-      this.bgCss = '#181a1b';
-      this.textCss = '#e8e6e3';
-      this.bgLum = 0.010121108917930933;
-      this.minTextContrast = 4.85;
-      this.minElevatedContrast = 4.6;
-      this.hoverLiftRgb = [240, 244, 248];
-      this.hairlineLiftRgb = [212, 218, 224];
-      this.surfaceCss = '#1e2022';
-      this.elevatedCss = '#22262a';
-      this.elevatedRgb = [34, 38, 42, 1];
-      this.elevatedLum = 0.01893474956396735;
-      this.surfaceHoverCss = '#222427';
-      this.borderCss = '#2e3439';
-      this.elevatedRimCss = 'rgba(255,255,255,0.07)';
-      this.linkCss = '#8fbcff';
-      this.visitedCss = '#c9a6ff';
-      this.invertedBgRgb = [213.83878798696952, 214.82300095068678, 215.31915767179123];
-      this.invertedBgCss = '#d6d7d7';
-      this.invertedTextRgb = [18.159788174799296, 18.732886939340208, 19.02113551821117];
-      this.invertedTextCss = '#121313';
-      this.mutedCss = '#a3a29f';
-      this.placeholderCss = '#9d9b98';
-      this.markBgCss = '#392d00';
-      this.selBgCss = '#0f38b3';
-      return;
-    }
-
     const parsedBg = parseColor(theme.bgColor || '#181a1b') || [24, 26, 27, 1];
     const parsedText = parseColor(theme.textColor || '#e8e6e3') || [232, 230, 227, 1];
 

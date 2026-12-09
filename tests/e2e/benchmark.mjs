@@ -249,8 +249,9 @@ async function main() {
       await evalIn(cdp, sid, EXT_BUNDLE);
 
       for (let i = 0; i < RUNS; i++) {
-        // DarkLite run (measures BOTH total script eval+init+recalc AND pure engine initMs like pre-loaded content script!)
+        // Honest cold DarkLite run: clear sessionStorage before every run so no cross-run cache hits occur!
         await waitPage(cdp, sid, url);
+        await evalIn(cdp, sid, `try { sessionStorage.clear(); } catch {}`);
         const h0 = await cdp.send('Runtime.getHeapUsage', {}, sid);
         const dlRes = await evalIn(cdp, sid, `(async () => {
           const t0 = performance.now();

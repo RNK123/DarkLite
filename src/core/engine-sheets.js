@@ -1,7 +1,7 @@
 // Document stylesheet management, Xray-safe adoptedStyleSheets attachment, entry compilation,
 // variable sheet flushing, and lazy shadow base stylesheet creation attached to DarkLiteEngine.prototype.
 
-import /*@lazy*/ { compileCssomSheet, compileDeferredCssomMedia } from './sheet-engine.js';
+import /*@lazy*/ { compileCssomSheet } from './sheet-engine.js';
 import /*@lazy*/ { compileCssText } from './sheet-text.js';
 import /*@lazy*/ { buildOverlayCss, hashString } from './sheet-base-css.js';
 import /*@lazy*/ { readSeenMask, applySeenMask } from './sheet-decl.js';
@@ -195,22 +195,11 @@ export const sheetMethods = {
 
     const nextOrdered = [];
     const docSeen = { bg: false, bgImg: false, bgUrl: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
-    const mediaCache = this.win && typeof this.win.matchMedia === 'function' ? new Map() : null;
-    const shouldDeferMedia = mediaCache ? (cond) => {
-      if (!cond || cond === 'all' || cond === 'screen') return false;
-      let hit = mediaCache.get(cond);
-      if (hit === undefined) {
-        try { hit = !this.win.matchMedia(cond).matches; } catch { hit = false; }
-        mediaCache.set(cond, hit);
-      }
-      return hit;
-    } : null;
     const opts = {
       smartIcons: this.transformer.theme.smartIcons,
       seen: docSeen,
       isSubframe: this.isSubframe,
       forcedColors: this._forcedColors,
-      _deferMediaFn: shouldDeferMedia,
     };
     let hasUnloadedCrossOrigin = false;
 
@@ -263,13 +252,6 @@ export const sheetMethods = {
           } catch {}
           // CSSOM `insertRule()` changed ruleCount without mutating `<style>.textContent`:
           // fall straight through to `_compileEntry` incremental append fast path with zero `textContent` read!
-        } else if (!isStyleTextDirty && !entry.textHash && entry._reusedHash && !this.dirtyCssomSheets.has(src)) {
-          // Live theme slider re-theme: reuse cached scan hash directly if ruleCount matches!
-          try {
-            if (src.cssRules.length === entry._reusedRuleCount && this.scannedCache.has(entry._reusedHash)) {
-              entry.textHash = entry._reusedHash;
-            }
-          } catch {}
         }
 
         if (!entry.textHash || isStyleTextDirty || this.dirtyCssomSheets.has(src)) {
@@ -380,88 +362,21 @@ export const sheetMethods = {
       const owner = src.ownerNode;
       const isStyleOwner = !!(owner && owner.tagName === 'STYLE');
       const sheetMedia = src.media ? src.media.mediaText : '';
-      const prevSeenMask = readSeenMask(opts && opts.seen);
-      let sheetCacheKey = '';
-      if (!forceFull && this.themeHash) {
-        if (!isStyleOwner && src.href && newLen >= 20 && (src.href.startsWith('http://') || src.href.startsWith('https://'))) {
-          sheetCacheKey = `L|${this.themeHash}|${src.href}|${this._forcedColors ? 1 : 0}|${this.isSubframe ? 1 : 0}`;
-        } else if (isStyleOwner && entry.textHash && newLen >= 40 && (!preReadStyleText || preReadStyleText.length >= 8192)) {
-          sheetCacheKey = `S|${this.themeHash}|${entry.textHash}|${this._forcedColors ? 1 : 0}|${this.isSubframe ? 1 : 0}`;
-        }
-      }
-
-      // Fast path 0: synchronous sessionStorage delta hit for same-origin <link> & large <style> sheets!
-      if (sheetCacheKey && typeof this._readSessionSheetDelta === 'function') {
-        const hit = this._readSessionSheetDelta(sheetCacheKey, newLen, prevSeenMask, sheetMedia);
-        if (hit) {
-          if (hit.d) this.varGraph.importSheetDefs(entry.id, hit.d);
-          if (hit.u) {
-            for (let ui = 0; ui < hit.u.length; ui += 2) this.varGraph.addUse(hit.u[ui], hit.u[ui + 1]);
-          } else if (hit.css) {
-            this._registerCachedShadowUses(hit.css);
-          }
-          applySeenMask(opts && opts.seen, hit.om);
-          if (hit.b && opts && opts.seen) opts.seen.bgUrl = true;
-          entry.ruleCount = newLen;
-          if (isStyleOwner) entry._baseRuleCount = newLen;
-          entry.crossOrigin = false;
-          entry.cached = true;
-          entry.stats = { totalRules: hit.tr || newLen, rewrittenRules: hit.rr || 0, skippedRules: hit.sr || 0 };
-          entry.cssBytes = hit.css.length;
-          entry.css = (this.useAdopted && hit.css.length > 16384) ? '' : hit.css;
-          if (hit.css) {
-            if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(hit.css, 's' + entry.id);
-            else updateStyleSheet(entry.deltaSheet, hit.css);
-          } else if (entry.deltaSheet) {
-            updateStyleSheet(entry.deltaSheet, '');
-          }
-          if (entry.appendSheet) {
-            updateStyleSheet(entry.appendSheet, '');
-            entry.appendCss = '';
-            entry.appendBytes = 0;
-            entry.appendRuleCount = 0;
-          }
-          if (hit.imp && hit.imp.length > 0) this._queueCrossOriginImports(entry, hit.imp);
-          return true;
-        }
-      }
 
       // High-speed pure-JS streaming path for medium/large inline <style> sheets (>= 40 rules & >= 4 KB)
       // Small sheets (< 40 rules or < 4 KB) compile via direct CSSOM without even initializing css-text-parser!
       let res;
-      let tailRes = null;
-      if (isStyleOwner && !forceFull) {
+      if (isStyleOwner && !forceFull && newLen >= 40) {
         if (!sheetMedia || sheetMedia === 'all' || sheetMedia === 'screen') {
-          const cachedScan = entry.textHash ? (this.scannedCache.get(entry.textHash) || null) : null;
-          if (cachedScan) {
-            res = compileCssText('', entry.id, this.transformer, this.varGraph, opts, this.win.location.href, cachedScan);
-            // Preserve any dynamic CSSOM `insertRule()` rules appended after `<style>` text on live re-theme!
-            if (entry._baseRuleCount > 0 && newLen > entry._baseRuleCount) {
-              tailRes = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, entry._baseRuleCount);
-            }
-          } else if (newLen >= 40) {
-            const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
-            if (rawText.length >= 4096) {
-              const key = entry.textHash || hashString(rawText);
-              const hitScan = this.scannedCache.get(key) || null;
-              const textOpts = (!hitScan && rawText.length >= 65536 && opts && opts._deferMediaFn)
-                ? { ...opts, shouldDeferMedia: opts._deferMediaFn }
-                : opts;
-              res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, textOpts, this.win.location.href, hitScan);
-              entry._baseRuleCount = newLen;
-              if (!hitScan && res.scanned) {
-                if (this.scannedCache.size >= 24) this.scannedCache.delete(this.scannedCache.keys().next().value);
-                this.scannedCache.set(key, res.scanned);
-              }
-            }
+          const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
+          if (rawText.length >= 4096) {
+            res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, opts, this.win.location.href, null);
+            entry._baseRuleCount = newLen;
           }
         }
       }
       if (!res) {
-        const cssomOpts = (newLen >= 150 && opts && opts._deferMediaFn)
-          ? { ...opts, shouldDeferMedia: opts._deferMediaFn }
-          : opts;
-        res = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, cssomOpts, 0);
+        res = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, 0);
         // Blink CSSOM drops pending-substitution shorthands when a longhand overrides them (e.g. Wikipedia `background: linear-gradient(..., var(--bg)); background-repeat: no-repeat;`).
         // Recompile from lossless CSS text (sync for <style>, cached non-veiled fetch for <link>).
         if (res.stats && res.stats.hasLossyShorthand) {
@@ -489,48 +404,6 @@ export const sheetMethods = {
       entry.crossOrigin = false;
       entry.cached = false;
       entry.stats = res.stats;
-      if (tailRes) {
-        entry.stats.totalRules += tailRes.stats.totalRules;
-        entry.stats.rewrittenRules += tailRes.stats.rewrittenRules;
-        entry.stats.skippedRules += tailRes.stats.skippedRules;
-      }
-      if (res.deferredMedia && res.deferredMedia.length > 0 && !tailRes) {
-        entry._deferredMedia = {
-          kind: isStyleOwner && !res.rules ? 'text' : 'cssom',
-          items: res.deferredMedia,
-          primaryCss: res.css,
-          cacheKey: sheetCacheKey,
-          rc: newLen,
-          media: sheetMedia,
-          prevSeenMask,
-          nextSeenMask: readSeenMask(opts && opts.seen),
-          bgUrl: !!(opts && opts.seen && opts.seen.bgUrl),
-          imp: res.crossOriginImports,
-          tr: res.stats.totalRules,
-          rr: res.stats.rewrittenRules,
-          sr: res.stats.skippedRules,
-        };
-        this._scheduleDeferredMediaFlush();
-      } else {
-        entry._deferredMedia = null;
-        if (sheetCacheKey && !tailRes && !(res.stats && res.stats.hasLossyShorthand) && typeof this._writeSessionSheetDelta === 'function') {
-          const defs = this.varGraph ? this.varGraph.exportSheetDefs(entry.id) : null;
-          const nextSeenMask = readSeenMask(opts && opts.seen);
-          const meta = {
-            rc: newLen,
-            sm: prevSeenMask,
-            om: nextSeenMask,
-            tr: res.stats.totalRules,
-            rr: res.stats.rewrittenRules,
-            sr: res.stats.skippedRules,
-          };
-          if (sheetMedia) meta.m = sheetMedia;
-          if (opts && opts.seen && opts.seen.bgUrl) meta.b = 1;
-          if (defs) meta.d = defs;
-          if (res.crossOriginImports.length > 0) meta.imp = res.crossOriginImports;
-          this._writeSessionSheetDelta(sheetCacheKey, res.css, meta);
-        }
-      }
       entry.cssBytes = res.css.length;
       // Avoid retaining huge delta CSS strings in JS heap when Constructable Stylesheets + appendSheet handle incremental inserts
       entry.css = (this.useAdopted && res.css.length > 16384) ? '' : res.css;
@@ -540,19 +413,7 @@ export const sheetMethods = {
       } else if (entry.deltaSheet) {
         updateStyleSheet(entry.deltaSheet, '');
       }
-      if (tailRes && tailRes.css) {
-        if (this.useAdopted) {
-          if (!entry.appendSheet) entry.appendSheet = this._makeSheet(tailRes.css, 'a' + entry.id);
-          else updateStyleSheet(entry.appendSheet, tailRes.css);
-          entry.appendCss = tailRes.css;
-          entry.appendBytes = tailRes.css.length;
-          entry.appendRuleCount = 0;
-        } else {
-          entry.css = entry.css ? entry.css + '\n' + tailRes.css : tailRes.css;
-          entry.cssBytes = entry.css.length;
-          updateStyleSheet(entry.deltaSheet, entry.css);
-        }
-      } else if (entry.appendSheet) {
+      if (entry.appendSheet) {
         updateStyleSheet(entry.appendSheet, '');
         entry.appendCss = '';
         entry.appendBytes = 0;
@@ -605,93 +466,6 @@ export const sheetMethods = {
       }
     }
     return false;
-  },
-
-  _scheduleDeferredMediaFlush() {
-    if (this._deferredMediaTimer) return;
-    const run = () => this._flushDeferredMedia();
-    if (!this._deferredResizeBound && this.win && typeof this.win.addEventListener === 'function') {
-      this._deferredResizeBound = true;
-      this._onDeferredResize = () => {
-        this._deferredResizeBound = false;
-        this._flushDeferredMedia();
-      };
-      this.win.addEventListener('resize', this._onDeferredResize, { once: true, passive: true });
-    }
-    this._deferredMediaTimer = setTimeout(run, 35);
-  },
-
-  _flushDeferredMedia() {
-    if (this._deferredMediaTimer) {
-      clearTimeout(this._deferredMediaTimer);
-      this._deferredMediaTimer = 0;
-    }
-    if (this._deferredResizeBound && this._onDeferredResize && this.win) {
-      this.win.removeEventListener('resize', this._onDeferredResize);
-      this._deferredResizeBound = false;
-    }
-    if (!this.active || this.mode !== 'dynamic' || !this.transformer) return;
-    let anyEmitted = false;
-    const baseOpts = {
-      smartIcons: this.transformer.theme.smartIcons,
-      isSubframe: this.isSubframe,
-      forcedColors: this._forcedColors,
-      seen: { bg: true, bgImg: true, shadow: true, textShadow: true, border: true, fill: true, stroke: true },
-    };
-    for (let i = 0; i < this.orderedEntries.length; i++) {
-      const entry = this.orderedEntries[i];
-      const dm = entry._deferredMedia;
-      if (!dm) continue;
-      entry._deferredMedia = null;
-      let defCss = '';
-      if (dm.kind === 'cssom') {
-        defCss = compileDeferredCssomMedia(dm.items, entry.id, this.transformer, this.varGraph, baseOpts);
-      } else {
-        const parts = [];
-        for (let j = 0; j < dm.items.length; j++) {
-          const it = dm.items[j];
-          const r = compileCssText(`${it.h}{${it.css}}`, entry.id, this.transformer, this.varGraph, baseOpts, this.win.location.href, null);
-          if (r.css) {
-            let blk = r.css;
-            for (let w = it.wrappers.length - 1; w >= 0; w--) blk = `${it.wrappers[w]}{${blk}}`;
-            parts.push(blk);
-          }
-        }
-        defCss = parts.join('');
-      }
-      if (defCss) {
-        anyEmitted = true;
-        if (this.useAdopted) {
-          if (!entry.appendSheet) entry.appendSheet = this._makeSheet(defCss, 'a' + entry.id);
-          else {
-            entry.appendCss = entry.appendCss ? entry.appendCss + '\n' + defCss : defCss;
-            updateStyleSheet(entry.appendSheet, entry.appendCss);
-          }
-          if (!entry.appendCss) entry.appendCss = defCss;
-          entry.appendBytes = entry.appendCss.length;
-          entry.appendRuleCount = 0;
-        } else {
-          entry.css = entry.css ? entry.css + '\n' + defCss : defCss;
-          entry.cssBytes = entry.css.length;
-          if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(entry.css, 's' + entry.id);
-          else updateStyleSheet(entry.deltaSheet, entry.css);
-        }
-      }
-      if (dm.cacheKey && typeof this._writeSessionSheetDelta === 'function') {
-        const fullCss = defCss ? (dm.primaryCss ? dm.primaryCss + '\n' + defCss : defCss) : dm.primaryCss;
-        const defs = this.varGraph ? this.varGraph.exportSheetDefs(entry.id) : null;
-        const meta = { rc: dm.rc, sm: dm.prevSeenMask, om: dm.nextSeenMask, tr: dm.tr, rr: dm.rr, sr: dm.sr };
-        if (dm.media) meta.m = dm.media;
-        if (dm.bgUrl) meta.b = 1;
-        if (defs) meta.d = defs;
-        if (dm.imp && dm.imp.length > 0) meta.imp = dm.imp;
-        this._writeSessionSheetDelta(dm.cacheKey, fullCss, meta);
-      }
-    }
-    if (anyEmitted) {
-      this._flushVarSheet(true);
-      this._commitAdoptedOrder();
-    }
   },
 
   _setEntryDelta(entry, css, tag) {

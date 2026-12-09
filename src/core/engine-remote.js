@@ -33,14 +33,9 @@ const SHADOW_PREFIX_TO_ROLE = Object.freeze({
 const CACHED_SHADOW_USE_RE = /var\(\s*--_dl-(rb|rt|rr|rs|hb|ht|hr|hs|ob|ot|or|os|[btris])-([a-zA-Z0-9_-]+)/g;
 
 const SESSION_XCSS_KEY = '__dl_xc_v2__';
-const SESSION_XCSS_MAX_ITEM = 300000;
-const SESSION_XCSS_MAX_TOTAL = 1200000;
-const SESSION_XCSS_MAX_ENTRIES = 16;
-const SHEET_CACHE_IDX_KEY = '__dl_xc_i3__';
-const SHEET_CACHE_PREFIX = '__dl_x3_';
-const SHEET_CACHE_MAX_ITEM = 1500000;
-const SHEET_CACHE_MAX_TOTAL = 3500000;
-const SHEET_CACHE_MAX_ENTRIES = 28;
+const SESSION_XCSS_MAX_ITEM = 200000;
+const SESSION_XCSS_MAX_TOTAL = 500000;
+const SESSION_XCSS_MAX_ENTRIES = 8;
 const VEIL_TIMEOUT_MS = 2000;
 
 export const remoteMethods = {
@@ -260,20 +255,6 @@ export const remoteMethods = {
     } catch {}
   },
 
-  _readRawSessionEntry(fullKey) {
-    const ss = this.win && this.win.sessionStorage;
-    if (!ss) return null;
-    try {
-      const raw = ss.getItem(SHEET_CACHE_PREFIX + hashString(fullKey));
-      if (!raw) return null;
-      const nl = raw.indexOf('\n');
-      if (nl <= 0) return null;
-      const meta = JSON.parse(raw.slice(0, nl));
-      if (!meta || meta.k !== fullKey) return null;
-      return { meta, css: raw.slice(nl + 1) };
-    } catch { return null; }
-  },
-
   _readSessionRemoteDelta(url, themeHash) {
     const key = themeHash + '|' + url;
     try {
@@ -282,12 +263,6 @@ export const remoteMethods = {
       if (rec && typeof rec.css === 'string') {
         if (!rec.css && rec.hv && !rec.v) return null;
         return { css: rec.css, v: rec.v || '', hv: !!rec.hv, stale: false };
-      }
-      const rawHit = this._readRawSessionEntry('R|' + key);
-      if (rawHit) {
-        const { meta, css } = rawHit;
-        if (!css && meta.hv && !meta.v) return null;
-        return { css, v: meta.v || '', hv: !!meta.hv, stale: false };
       }
     } catch {}
     return null;
@@ -309,143 +284,7 @@ export const remoteMethods = {
       const key = themeHash + '|' + url;
       const rec = { css: css || '', v: varCss || '', hv: !!hasVars, t: Date.now() };
       this._writeStorageDeltaStore(this.win.sessionStorage, key, rec, SESSION_XCSS_MAX_TOTAL, SESSION_XCSS_MAX_ENTRIES);
-      return;
     }
-    if (totalItem <= SHEET_CACHE_MAX_ITEM) {
-      this._writeSessionSheetDelta('R|' + themeHash + '|' + url, css || '', { hv: hasVars ? 1 : 0, v: varCss || '' });
-    }
-  },
-
-  hydrateSheetCache(entries) {
-    if (!Array.isArray(entries) || entries.length === 0) return;
-    if (!this.memSheetCache) this.memSheetCache = new Map();
-    for (let i = 0; i < entries.length; i++) {
-      const it = entries[i];
-      if (Array.isArray(it) && it.length >= 3 && typeof it[0] === 'string' && typeof it[1] === 'string' && it[2]) {
-        this.memSheetCache.set(it[0], { css: it[1], meta: it[2] });
-      }
-    }
-  },
-
-  // Fast in-memory + per-key raw-string sessionStorage delta cache (zero JSON escaping of CSS payloads!).
-  // Used for same-origin <link>, large inline <style>, and oversized (> 300 KB) remote sheets.
-  _readSessionSheetDelta(cacheKey, expectedRc, curSeenMask, sheetMedia) {
-    const matchMeta = (meta, css) => {
-      if (!meta) return null;
-      if (expectedRc >= 0 && meta.rc !== expectedRc) return null;
-      if ((meta.m || '') !== (sheetMedia || '')) return null;
-      if ((curSeenMask & ~(meta.sm || 0)) !== 0) return null;
-      return {
-        css,
-        om: meta.om || 0,
-        b: !!meta.b,
-        d: meta.d || null,
-        u: meta.u || null,
-        imp: meta.imp || null,
-        tr: meta.tr || 0,
-        rr: meta.rr || 0,
-        sr: meta.sr || 0,
-      };
-    };
-    const memHit = this.memSheetCache && this.memSheetCache.get(cacheKey);
-    if (memHit) {
-      const matched = matchMeta(memHit.meta, memHit.css);
-      if (matched) return matched;
-    }
-    const rawHit = this._readRawSessionEntry(cacheKey);
-    return rawHit ? matchMeta(rawHit.meta, rawHit.css) : null;
-  },
-
-  _writeSessionSheetDelta(cacheKey, css, meta) {
-    const payloadLen = (css ? css.length : 0) + (meta && meta.v ? meta.v.length : 0);
-    if (payloadLen > SHEET_CACHE_MAX_ITEM) return;
-    if (this.memSheetCache) {
-      if (this.memSheetCache.size >= SHEET_CACHE_MAX_ENTRIES) {
-        this.memSheetCache.delete(this.memSheetCache.keys().next().value);
-      }
-      this.memSheetCache.set(cacheKey, { css: css || '', meta });
-    }
-    if (!this._pendingSheetCacheWrites) this._pendingSheetCacheWrites = new Map();
-    const slot = SHEET_CACHE_PREFIX + hashString(cacheKey);
-    this._pendingSheetCacheWrites.set(slot, { key: cacheKey, css: css || '', meta });
-    if (!this._sheetCacheFlushQueued) {
-      this._sheetCacheFlushQueued = true;
-      queueMicrotask(() => this._flushSheetCacheWrites());
-    }
-  },
-
-  _flushSheetCacheWrites() {
-    this._sheetCacheFlushQueued = false;
-    const pending = this._pendingSheetCacheWrites;
-    if (!pending || pending.size === 0) return;
-    this._pendingSheetCacheWrites = null;
-    const ss = this.win && this.win.sessionStorage;
-    try {
-      let idx = [];
-      if (ss) {
-        try {
-          const rawIdx = ss.getItem(SHEET_CACHE_IDX_KEY);
-          if (rawIdx) {
-            const parsed = JSON.parse(rawIdx);
-            if (Array.isArray(parsed)) idx = parsed;
-          }
-        } catch {}
-      }
-
-      let total = 0;
-      for (let i = 0; i < idx.length; i++) total += idx[i][1] || 0;
-
-      for (const [slot, rec] of pending) {
-        const hdrObj = { ...rec.meta, k: rec.key };
-        if (hdrObj.u === undefined && rec.css && rec.css.indexOf('--_dl-') !== -1) {
-          const uses = this._extractShadowUses(rec.css);
-          if (uses) hdrObj.u = uses;
-        }
-        if (this.memSheetCache && this.memSheetCache.has(rec.key)) {
-          this.memSheetCache.set(rec.key, { css: rec.css, meta: hdrObj });
-        }
-        // Mirror to cross-tab background host delta cache for instant new-tab startup!
-        if (this.putHostDelta && this.host && !rec.key.startsWith('R|')) {
-          try { this.putHostDelta(this.host, rec.key, rec.css, hdrObj); } catch {}
-        }
-        if (!ss) continue;
-        const value = JSON.stringify(hdrObj) + '\n' + rec.css;
-        const sz = value.length;
-        if (sz > SHEET_CACHE_MAX_ITEM + 65536) continue;
-        // Remove existing entry for slot
-        for (let i = idx.length - 1; i >= 0; i--) {
-          if (idx[i][0] === slot) {
-            total -= idx[i][1] || 0;
-            idx.splice(i, 1);
-            break;
-          }
-        }
-        // Evict oldest until within budget
-        while (idx.length > 0 && (total + sz > SHEET_CACHE_MAX_TOTAL || idx.length >= SHEET_CACHE_MAX_ENTRIES)) {
-          const [oldSlot, oldSz] = idx.shift();
-          total -= oldSz || 0;
-          try { ss.removeItem(oldSlot); } catch {}
-        }
-        let stored = false;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          try {
-            ss.setItem(slot, value);
-            stored = true;
-            break;
-          } catch {
-            if (idx.length === 0) break;
-            const [oldSlot, oldSz] = idx.shift();
-            total -= oldSz || 0;
-            try { ss.removeItem(oldSlot); } catch {}
-          }
-        }
-        if (stored) {
-          idx.push([slot, sz]);
-          total += sz;
-        }
-      }
-      try { ss.setItem(SHEET_CACHE_IDX_KEY, JSON.stringify(idx)); } catch {}
-    } catch {}
   },
 
   _engageRemoteVeil() {
@@ -537,24 +376,6 @@ export const remoteMethods = {
     };
   },
 
-  _extractShadowUses(css) {
-    if (!css || css.indexOf('--_dl-') === -1) return null;
-    CACHED_SHADOW_USE_RE.lastIndex = 0;
-    const seen = new Map();
-    let m;
-    while ((m = CACHED_SHADOW_USE_RE.exec(css)) !== null) {
-      const role = SHADOW_PREFIX_TO_ROLE[m[1]];
-      if (role) {
-        const vn = '--' + m[2];
-        seen.set(vn, (seen.get(vn) || 0) | role);
-      }
-    }
-    if (seen.size === 0) return null;
-    const out = [];
-    for (const [vn, mask] of seen) out.push(vn, mask);
-    return out;
-  },
-
   _registerCachedShadowUses(css) {
     if (!css || !css.includes('--_dl-')) return;
     CACHED_SHADOW_USE_RE.lastIndex = 0;
@@ -567,14 +388,8 @@ export const remoteMethods = {
 
   _compileRemoteRawIntoEntry(entry, url, raw, expectedHash) {
     const { hasPriorDelta, opts } = this._makeRemoteCompileOpts(entry);
-    const rKey = 'r:' + hashString(raw);
-    const cachedScan = this.scannedCache.get(rKey) || null;
     const prevVarSeq = this.varGraph._seq;
-    const res = compileCssText(raw, entry.id, this.transformer, this.varGraph, opts, url, cachedScan);
-    if (!cachedScan && res.scanned && raw.length >= 2048) {
-      if (this.scannedCache.size >= 24) this.scannedCache.delete(this.scannedCache.keys().next().value);
-      this.scannedCache.set(rKey, res.scanned);
-    }
+    const res = compileCssText(raw, entry.id, this.transformer, this.varGraph, opts, url, null);
     if (this.inlineEngine && (raw.indexOf('url(') !== -1 || raw.indexOf('URL(') !== -1)) {
       this.inlineEngine.hasCssBgUrl = true;
     }

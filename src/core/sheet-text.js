@@ -7,9 +7,7 @@ import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
 import {
   scanCssText,
   scanFlatBodySlice,
-  isCleanFlatCss,
   stripInlineComments,
-  COLOR_JUMP_RE,
   DF_BG_CLIP,
   DF_MASK,
   DF_SHADOW,
@@ -352,171 +350,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     return parts.join('');
   }
 
-  if (preScanned && preScanned.flat) {
-    const { uniqueBodies, ruleRefs, complexRules } = preScanned;
-    const emptyWrappers = [];
-    const nUniq = uniqueBodies.length;
-    const compiledBodies = new Array(nUniq);
-    for (let u = 0; u < nUniq; u++) {
-      const ub = uniqueBodies[u];
-      compiledBodies[u] = emitDecls(ub.decls, '', emptyWrappers, 0, ub.dFlags);
-    }
-    const parts = [];
-    for (let i = 0; i < ruleRefs.length; i += 2) {
-      const sel = ruleRefs[i];
-      const idx = ruleRefs[i + 1];
-      stats.totalRules++;
-      let body;
-      if (idx >= 0) {
-        body = compiledBodies[idx];
-      } else {
-        const cr = complexRules[~idx];
-        body = emitDecls(cr.decls, sel, emptyWrappers, cr.gFlags, cr.dFlags);
-      }
-      if (body) {
-        stats.rewrittenRules++;
-        parts.push(`${sel}{${body}}`);
-      } else {
-        stats.skippedRules++;
-      }
-    }
-    return { css: parts.join(''), scanned: preScanned, layerStatements: [], crossOriginImports: [], stats };
-  }
-
-  // Single-pass zero-AST direct streaming compiler for large clean flat stylesheets (>= 2 KB):
-  // Uses C++ Irregexp jump scan + whole-block `bodyCache` AND builds a deduplicated flatTemplate
-  // for instant O(uniqueBodies) live theme slider re-theming!
-  if (!preScanned && cssText && cssText.length >= 2048 && isCleanFlatCss(cssText)) {
-    const parts = [];
-    const bodyCache = new Map();
-    const uniqueBodies = [];
-    const complexRules = [];
-    const ruleRefs = [];
-    const emptyWrappers = [];
-    let prevClose = 0;
-    let hitNested = false;
-    COLOR_JUMP_RE.lastIndex = 0;
-    let m;
-    while ((m = COLOR_JUMP_RE.exec(cssText)) !== null) {
-      const open = cssText.lastIndexOf('{', m.index);
-      if (open < prevClose) continue;
-      const prevBraceClose = cssText.lastIndexOf('}', m.index);
-      if (prevBraceClose > open) continue;
-      const close = cssText.indexOf('}', m.index);
-      if (close === -1) { hitNested = true; break; }
-      const nestedOpen = cssText.indexOf('{', open + 1);
-      if (nestedOpen !== -1 && nestedOpen < close) { hitNested = true; break; }
-
-      let selStart = cssText.lastIndexOf('}', open - 1);
-      selStart = selStart < prevClose ? prevClose : selStart + 1;
-      for (let p = open - 1; p >= selStart; p--) {
-        if (cssText.charCodeAt(p) === 59) { selStart = p + 1; break; }
-      }
-
-      const bodyLen = close - open - 1;
-      let rawBody = null;
-      if (bodyLen > 0 && bodyLen <= 280) {
-        rawBody = cssText.slice(open + 1, close);
-        const hit = bodyCache.get(rawBody);
-        if (hit !== undefined) {
-          stats.totalRules++;
-          if (hit) {
-            const sel = cssText.slice(selStart, open).trim();
-            if (sel) {
-              if (hit.u && onVarUse) {
-                for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
-              }
-              if (hit.m) applySeenMask(seen, hit.m);
-              stats.rewrittenRules++;
-              parts.push(`${sel}{${hit.b}}`);
-              ruleRefs.push(sel, hit.idx);
-            }
-          } else {
-            stats.skippedRules++;
-          }
-          prevClose = close + 1;
-          COLOR_JUMP_RE.lastIndex = prevClose;
-          continue;
-        }
-      }
-
-      const flatRes = scanFlatBodySlice(cssText, open + 1, close, null, null);
-      if (flatRes) {
-        stats.totalRules++;
-        const sel = cssText.slice(selStart, open).trim();
-        if (sel) {
-          const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
-          const canCacheBody = rawBody !== null &&
-            !flatRes.hasVarDef &&
-            flatRes.gFlags === 0 &&
-            (flatRes.dFlags & (DF_STROKE | DF_FILL)) === 0 &&
-            (!hasShadowOnly || !isNonCardShadowSelector(sel)) &&
-            rawBody.indexOf('color-scheme') === -1 && rawBody.indexOf('COLOR-SCHEME') === -1 &&
-            rawBody.indexOf('url(') === -1 && rawBody.indexOf('URL(') === -1;
-
-          let body;
-          let storedIdx = -1;
-          if (canCacheBody) {
-            if (bodyCache.size >= 4096) bodyCache.delete(bodyCache.keys().next().value);
-            const prevSeenMask = readSeenMask(seen);
-            let capUses = null;
-            const cb = (vn, vr) => {
-              if (!capUses) capUses = [];
-              capUses.push(vn, vr);
-              if (onVarUse) onVarUse(vn, vr);
-            };
-            body = emitDecls(flatRes.decls, sel, emptyWrappers, 0, flatRes.dFlags, cb);
-            if (body) {
-              const addedMask = readSeenMask(seen) & ~prevSeenMask;
-              if (body.indexOf('transparent') === -1 && body.indexOf(':none') === -1 && body.indexOf(':initial') === -1 && body.indexOf('currentcolor') === -1 && body.indexOf('filter:') === -1) {
-                storedIdx = uniqueBodies.length;
-                uniqueBodies.push({ decls: flatRes.decls, dFlags: flatRes.dFlags });
-                bodyCache.set(rawBody, { b: body, u: capUses, m: addedMask, idx: storedIdx });
-              }
-            }
-          } else {
-            body = emitDecls(flatRes.decls, sel, emptyWrappers, flatRes.gFlags, flatRes.dFlags);
-          }
-
-          if (body) {
-            stats.rewrittenRules++;
-            parts.push(`${sel}{${body}}`);
-            if (storedIdx >= 0) {
-              ruleRefs.push(sel, storedIdx);
-            } else {
-              const cIdx = complexRules.length;
-              complexRules.push({ decls: flatRes.decls, dFlags: flatRes.dFlags, gFlags: flatRes.gFlags });
-              ruleRefs.push(sel, ~cIdx);
-            }
-          } else {
-            if (flatRes.hasVarDef) {
-              const cIdx = complexRules.length;
-              complexRules.push({ decls: flatRes.decls, dFlags: flatRes.dFlags, gFlags: flatRes.gFlags });
-              ruleRefs.push(sel, ~cIdx);
-            }
-            stats.skippedRules++;
-          }
-        }
-      }
-      prevClose = close + 1;
-      COLOR_JUMP_RE.lastIndex = prevClose;
-    }
-
-    if (!hitNested) {
-      return {
-        css: parts.join(''),
-        scanned: { flat: true, uniqueBodies, ruleRefs, complexRules },
-        layerStatements: [],
-        crossOriginImports: [],
-        stats,
-      };
-    }
-    if (varGraph) varGraph.clearSheet(sheetId);
-    stats.totalRules = 0;
-    stats.rewrittenRules = 0;
-    stats.skippedRules = 0;
-  }
-
   function emitKeyframesList(header, frames) {
     let anyChanged = false;
     const frameParts = [];
@@ -578,15 +411,12 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     return crossOriginImports;
   }
 
-  // Single-pass zero-AST direct streaming compiler for ALL non-flat stylesheets (handles @media, quotes, comments, nesting):
+  // Single-pass zero-AST direct streaming compiler for stylesheets (handles @media, quotes, comments, nesting):
   // Uses C++ Irregexp next-color O(1) skipping + cross-sheet `transformer._rawBodyCache` deduplication!
   if (!preScanned && cssText) {
     const sharedBodyCache = transformer._rawBodyCache || null;
-    const deferMedia = opts && opts.shouldDeferMedia ? [] : null;
     const streamRes = scanCssText(cssText, {
       skipForcedColors: !(opts && opts.forcedColors),
-      shouldDeferMedia: deferMedia ? opts.shouldDeferMedia : null,
-      onDeferMedia: deferMedia ? (h, wrappers, s, e) => { deferMedia.push({ h, wrappers, css: cssText.slice(s, e) }); } : null,
       onProperty(name, initVal, wrappers) {
         if (varGraph && !isShadowVar(name)) varGraph.addDef(sheetId, ':root', wrappers, name, initVal, false);
       },
@@ -691,7 +521,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       scanned: null,
       layerStatements: streamRes.layerStatements,
       crossOriginImports: resolveImports(streamRes.imports),
-      deferredMedia: deferMedia && deferMedia.length > 0 ? deferMedia : null,
       stats,
     };
   }

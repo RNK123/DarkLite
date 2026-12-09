@@ -618,7 +618,6 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
   const rules = sheet.cssRules;
   const crossOriginImports = [];
   const layerStatements = [];
-  const deferredMedia = opts && opts.shouldDeferMedia ? [] : null;
   const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0, ruleCount: rules.length };
   const onVarUse = varGraph ? (name, role) => varGraph.addUse(name, role) : null;
   const seen = (opts && opts.seen) || {
@@ -674,11 +673,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
   function walkMediaRule(rule, wrappers, parentSel) {
     const cond = rule.conditionText || (rule.media ? rule.media.mediaText : '');
     if (!isPrintOnlyMedia(cond) && !isPrefersDarkMedia(cond) && ((opts && opts.forcedColors) || !isForcedColorsOnlyMedia(cond))) {
-      if (deferredMedia && opts.shouldDeferMedia(cond)) {
-        deferredMedia.push({ hdr: `@media ${cond}`, wrappers, parentSel, rule });
-      } else {
-        walkWrapped(rule.cssRules, `@media ${cond}`, wrappers, parentSel);
-      }
+      walkWrapped(rule.cssRules, `@media ${cond}`, wrappers, parentSel);
     }
   }
 
@@ -813,28 +808,6 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
     rules: out,
     layerStatements,
     crossOriginImports,
-    deferredMedia: deferredMedia && deferredMedia.length > 0 ? deferredMedia : null,
     stats,
   };
-}
-
-/**
- * Compile deferred non-matching CSSMediaRule blocks collected during cold critical-path compilation.
- */
-export function compileDeferredCssomMedia(deferredList, sheetId, transformer, varGraph, opts = null) {
-  if (!deferredList || deferredList.length === 0) return '';
-  const noDeferOpts = opts && opts.shouldDeferMedia ? { ...opts, shouldDeferMedia: null } : opts;
-  const parts = [];
-  for (let i = 0; i < deferredList.length; i++) {
-    const item = deferredList[i];
-    try {
-      const subRes = compileCssomSheet({ cssRules: [item.rule], media: null, href: '' }, sheetId, transformer, varGraph, noDeferOpts, 0);
-      if (subRes.css) {
-        let block = subRes.css;
-        for (let w = item.wrappers.length - 1; w >= 0; w--) block = `${item.wrappers[w]}{${block}}`;
-        parts.push(block);
-      }
-    } catch {}
-  }
-  return parts.join('');
 }

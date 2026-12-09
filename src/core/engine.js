@@ -38,7 +38,6 @@ export class DarkLiteEngine {
     this.win = opts.win || window;
     this.fetchCss = opts.fetchCss || null;
     this.cacheCompiledCss = opts.cacheCompiledCss || null;
-    this.putHostDelta = opts.putHostDelta || null;
     this.probeImage = opts.probeImage || null;
     this.onStateChange = opts.onStateChange || null;
     this.getHostDarkHint = opts.getHostDarkHint || null;
@@ -88,20 +87,13 @@ export class DarkLiteEngine {
     this._teardownGen = 0;
     this.prefetchedVeilUrls = new Set();
 
-    // Cross-origin CSS raw text cache (per-tab) + in-flight dedup + parsed color-only cache
+    // Cross-origin CSS raw text cache (per-tab) + in-flight dedup
     this.remoteRawCache = new Map();
     this.remoteInFlight = new Map();
-    this.scannedCache = new Map();
     this._reusableSheets = null;
     this.dirtyStyleNodes = new WeakSet();
     this._sessionDeltaStore = null;
     this._sessionFlushQueued = false;
-    this._pendingSheetCacheWrites = null;
-    this._sheetCacheFlushQueued = false;
-    this.memSheetCache = new Map();
-    this._deferredMediaTimer = 0;
-    this._deferredResizeBound = false;
-    this._onDeferredResize = null;
     let forcedColors = false;
     try { forcedColors = !!(this.win.matchMedia && this.win.matchMedia('(forced-colors: active)').matches); } catch {}
     this._forcedColors = forcedColors;
@@ -557,14 +549,6 @@ export class DarkLiteEngine {
     if (this.batchRaf) {
       cancelAnimationFrame(this.batchRaf);
       this.batchRaf = 0;
-    }
-    if (this._deferredMediaTimer) {
-      clearTimeout(this._deferredMediaTimer);
-      this._deferredMediaTimer = 0;
-    }
-    if (this._deferredResizeBound && this._onDeferredResize && this.win) {
-      this.win.removeEventListener('resize', this._onDeferredResize);
-      this._deferredResizeBound = false;
     }
     this._teardownGen++;
     this.prefetchedVeilUrls.clear();

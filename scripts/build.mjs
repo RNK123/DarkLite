@@ -127,7 +127,7 @@ function bundleIife(entryPath, opts = {}) {
 
     let src = fs.readFileSync(filePath, 'utf8');
     if (opts.stripUiLabels && path.basename(filePath) === 'config.js') {
-      src = src.replace(/\blabel(?:Fr|En)\s*:\s*'[^']*'\s*,?\s*/g, '');
+      src = src.replace(/(mkPreset\('[^']+',\s*)'[^']*'\s*,\s*'[^']*'/g, "$1'',''");
     }
     const dir = path.dirname(filePath);
     const importRe = /^import\s+(\/\*@lazy\*\/\s+)?\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"]\s*;?/gm;

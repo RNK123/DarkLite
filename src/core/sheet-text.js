@@ -10,9 +10,24 @@ import {
   isCleanFlatCss,
   stripInlineComments,
   COLOR_JUMP_RE,
+  DF_BG_CLIP,
+  DF_MASK,
+  DF_SHADOW,
+  DF_PAINT_ORDER,
+  DF_STROKE,
+  DF_FILL,
+  DF_BORDER_SIDE,
+  DF_BORDER_FULL,
+  DF_BORDER_COLOR,
+  DF_BG,
+  DF_BORDER_SIDE_MULTI,
 } from './css-text-parser.js';
 import {
   BORDER_SIDE_ALL_PROPS,
+  BORDER_SIDE_IDX,
+  flushBorderSides,
+  readSeenMask,
+  applySeenMask,
   SVG_TEXT_HALO_SEL_RE,
   SVG_BG_FILL_SEL_RE,
   G_ZERO,
@@ -35,17 +50,6 @@ import {
   doesBorderMatchBg,
 } from './sheet-decl.js';
 
-const DF_BG_CLIP = 1;
-const DF_MASK = 2;
-const DF_SHADOW = 4;
-const DF_PAINT_ORDER = 8;
-const DF_STROKE = 16;
-const DF_FILL = 32;
-const DF_BORDER_SIDE = 64;
-const DF_BORDER_FULL = 128;
-const DF_BORDER_COLOR = 256;
-const DF_BG = 512;
-const DF_BORDER_SIDE_MULTI = 1024;
 const NOOP_RESET_RE = /transparent|none|initial|currentcolor/i;
 
 function computeBodySeenMask(body, dFlags) {
@@ -57,17 +61,6 @@ function computeBodySeenMask(body, dFlags) {
   if (body.indexOf('text-shadow:') !== -1) m |= 16;
   if (body.indexOf('outline') !== -1) m |= 8;
   return m;
-}
-
-function applySeenMask(seen, m) {
-  if (m & 1) seen.bg = true;
-  if (m & 2) seen.bgImg = true;
-  if (m & 4) seen.shadow = true;
-  if (m & 8) seen.border = true;
-  if (m & 16) seen.textShadow = true;
-  if (m & 32) seen.fill = true;
-  if (m & 64) seen.stroke = true;
-  if (m & 128) seen.bgUrl = true;
 }
 
 
@@ -220,7 +213,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       : opts;
 
     let body = '';
-    let btc = null, brc = null, bbc = null, blc = null;
+    const b = [null, null, null, null];
     for (let i = 0; i < nDecls; i++) {
       const [prop, val, imp] = decls[i];
       if (prop === 'background-clip' || prop === '-webkit-background-clip' || prop === 'paint-order' || prop === '_mask-icon') continue;
@@ -257,10 +250,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         if (triVal) {
           seen.border = true;
           const declVal = `${triVal}${imp ? '!important' : ''};`;
-          if (prop === 'border-top-color') btc = declVal;
-          else if (prop === 'border-right-color') brc = declVal;
-          else if (prop === 'border-bottom-color') bbc = declVal;
-          else if (prop === 'border-left-color') blc = declVal;
+          const si = BORDER_SIDE_IDX[prop];
+          if (si !== undefined) b[si] = declVal;
           else body += `${prop}:${declVal}`;
           continue;
         }
@@ -271,10 +262,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           seen.border = true;
           const targetProp = prop === 'border' ? 'border-color' : (prop.endsWith('-color') ? prop : prop + '-color');
           const declVal = `${transformer.elevatedCss}${imp ? '!important' : ''};`;
-          if (targetProp === 'border-top-color') btc = declVal;
-          else if (targetProp === 'border-right-color') brc = declVal;
-          else if (targetProp === 'border-bottom-color') bbc = declVal;
-          else if (targetProp === 'border-left-color') blc = declVal;
+          const si = BORDER_SIDE_IDX[targetProp];
+          if (si !== undefined) b[si] = declVal;
           else body += `${targetProp}:${declVal}`;
           continue;
         }
@@ -287,30 +276,19 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           : opts;
       const decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
       if (!decl) continue;
-      if (prop === 'border-top-color') btc = decl.slice(17);
-      else if (prop === 'border-right-color') brc = decl.slice(19);
-      else if (prop === 'border-bottom-color') bbc = decl.slice(20);
-      else if (prop === 'border-left-color') blc = decl.slice(18);
+      const si = BORDER_SIDE_IDX[prop];
+      if (si !== undefined) b[si] = decl.slice(prop.length + 1);
       else {
-        // Preserve declaration order when a later `border`/`border-color`/`border-<side>` overrides earlier side colors!
         if (prop === 'border' || prop === 'border-color') {
-          btc = brc = bbc = blc = null;
-        } else if (prop === 'border-top') btc = null;
-        else if (prop === 'border-right') brc = null;
-        else if (prop === 'border-bottom') bbc = null;
-        else if (prop === 'border-left') blc = null;
+          b[0] = b[1] = b[2] = b[3] = null;
+        } else {
+          const rsi = BORDER_SIDE_IDX[prop + '-color'];
+          if (rsi !== undefined) b[rsi] = null;
+        }
         body += decl;
       }
     }
-    if (btc !== null && btc === brc && btc === bbc && btc === blc) {
-      body += 'border-color:' + btc;
-    } else {
-      if (btc !== null) body += 'border-top-color:' + btc;
-      if (brc !== null) body += 'border-right-color:' + brc;
-      if (bbc !== null) body += 'border-bottom-color:' + bbc;
-      if (blc !== null) body += 'border-left-color:' + blc;
-    }
-    return body;
+    return body + flushBorderSides(b);
   }
 
   function emitNodes(nodes, wrappers, parentSel) {
@@ -345,33 +323,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         continue;
       }
       if (node.t === 'k') {
-        let anyChanged = false;
-        const frameParts = [];
-        for (let f = 0; f < node.c.length; f++) {
-          const fr = node.c[f];
-          let fBody = '';
-          for (let k = 0; k < fr.d.length; k++) {
-            const [prop, val, imp] = fr.d[k];
-            if (PROP_ROLE.has(prop) || prop === 'text-emphasis') {
-              const rew = rewriteDeclaration(prop, val, imp, transformer, onVarUse, opts, 0, seen);
-              if (rew) {
-                anyChanged = true;
-                if (!rew.startsWith(prop + ':')) {
-                  fBody += `${prop}:${val}${imp ? '!important' : ''};`;
-                }
-                fBody += rew;
-                continue;
-              }
-            }
-            fBody += `${prop}:${val}${imp ? '!important' : ''};`;
-          }
-          frameParts.push(`${fr.s}{${fBody}}`);
-        }
-        if (anyChanged) {
-          stats.totalRules++;
-          stats.rewrittenRules++;
-          parts.push(`${node.h}{${frameParts.join('')}}`);
-        }
+        const kfCss = emitKeyframesList(node.h, node.c);
+        if (kfCss) parts.push(kfCss);
         i++;
         continue;
       }
@@ -473,16 +426,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
               if (hit.u && onVarUse) {
                 for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
               }
-              if (hit.m) {
-                if (hit.m & 1) seen.bg = true;
-                if (hit.m & 2) seen.bgImg = true;
-                if (hit.m & 4) seen.shadow = true;
-                if (hit.m & 8) seen.border = true;
-                if (hit.m & 16) seen.textShadow = true;
-                if (hit.m & 32) seen.fill = true;
-                if (hit.m & 64) seen.stroke = true;
-                if (hit.m & 128) seen.bgUrl = true;
-              }
+              if (hit.m) applySeenMask(seen, hit.m);
               stats.rewrittenRules++;
               parts.push(`${sel}{${hit.b}}`);
               ruleRefs.push(sel, hit.idx);
@@ -514,8 +458,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           let storedIdx = -1;
           if (canCacheBody) {
             if (bodyCache.size >= 4096) bodyCache.delete(bodyCache.keys().next().value);
-            const prevSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
-              (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0) | (seen.bgUrl ? 128 : 0);
+            const prevSeenMask = readSeenMask(seen);
             let capUses = null;
             const cb = (vn, vr) => {
               if (!capUses) capUses = [];
@@ -524,9 +467,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             };
             body = emitDecls(flatRes.decls, sel, emptyWrappers, 0, flatRes.dFlags, cb);
             if (body) {
-              const nextSeenMask = (seen.bg ? 1 : 0) | (seen.bgImg ? 2 : 0) | (seen.shadow ? 4 : 0) |
-                (seen.border ? 8 : 0) | (seen.textShadow ? 16 : 0) | (seen.fill ? 32 : 0) | (seen.stroke ? 64 : 0) | (seen.bgUrl ? 128 : 0);
-              const addedMask = nextSeenMask & ~prevSeenMask;
+              const addedMask = readSeenMask(seen) & ~prevSeenMask;
               if (body.indexOf('transparent') === -1 && body.indexOf(':none') === -1 && body.indexOf(':initial') === -1 && body.indexOf('currentcolor') === -1 && body.indexOf('filter:') === -1) {
                 storedIdx = uniqueBodies.length;
                 uniqueBodies.push({ decls: flatRes.decls, dFlags: flatRes.dFlags });

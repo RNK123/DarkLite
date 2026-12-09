@@ -549,106 +549,67 @@ export function parseColor(input) {
   const fn = s.slice(0, paren).toLowerCase();
   const body = s.slice(paren + 1, len - 1);
 
-  if (fn === 'rgb' || fn === 'rgba') {
-    const args = splitFnArgs(body);
-    if (!args) return null;
-    const r = parseNumberOrPercent(args[0], 255, 0);
-    const g = parseNumberOrPercent(args[1], 255, 0);
-    const b = parseNumberOrPercent(args[2], 255, 0);
-    const a = parseAlpha(args[3]);
-    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a)) return null;
-    return [clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255), a];
-  }
-
-  if (fn === 'hsl' || fn === 'hsla') {
-    const args = splitFnArgs(body);
-    if (!args) return null;
-    const h = parseAngleDeg(args[0]);
-    const sat = parseNumberOrPercent(args[1], 100, 0);
-    const lig = parseNumberOrPercent(args[2], 100, 0);
-    const a = parseAlpha(args[3]);
-    if (!Number.isFinite(h) || !Number.isFinite(sat) || !Number.isFinite(lig) || !Number.isFinite(a)) return null;
-    const rgb = hslToRgb255(h, clamp(sat, 0, 100) / 100, clamp(lig, 0, 100) / 100);
-    return [rgb[0], rgb[1], rgb[2], a];
-  }
-
-  if (fn === 'hwb') {
-    const args = splitFnArgs(body);
-    if (!args) return null;
-    const h = parseAngleDeg(args[0]);
-    let w = parseNumberOrPercent(args[1], 100, 0) / 100;
-    let bk = parseNumberOrPercent(args[2], 100, 0) / 100;
-    const a = parseAlpha(args[3]);
-    if (!Number.isFinite(h) || !Number.isFinite(w) || !Number.isFinite(bk) || !Number.isFinite(a)) return null;
-    w = clamp(w, 0, 1);
-    bk = clamp(bk, 0, 1);
-    if (w + bk >= 1) {
-      const gray = (w / (w + bk)) * 255;
-      return [gray, gray, gray, a];
-    }
-    const rgb0 = hslToRgb255(h, 1, 0.5);
-    const f = 1 - w - bk;
-    return [rgb0[0] * f + w * 255, rgb0[1] * f + w * 255, rgb0[2] * f + w * 255, a];
-  }
-
-  if (fn === 'oklab') {
-    const args = splitFnArgs(body);
-    if (!args) return null;
-    const L = clamp(parseNumberOrPercent(args[0], 1, 0), 0, 1);
-    const ca = parseNumberOrPercent(args[1], 0.4, 0);
-    const cb = parseNumberOrPercent(args[2], 0.4, 0);
-    const a = parseAlpha(args[3]);
-    if (!Number.isFinite(L) || !Number.isFinite(ca) || !Number.isFinite(cb) || !Number.isFinite(a)) return null;
-    const rgb = oklabToRgb255(L, ca, cb);
-    return [rgb[0], rgb[1], rgb[2], a];
-  }
-
-  if (fn === 'oklch') {
-    const args = splitFnArgs(body);
-    if (!args) return null;
-    const L = clamp(parseNumberOrPercent(args[0], 1, 0), 0, 1);
-    const C = Math.max(0, parseNumberOrPercent(args[1], 0.4, 0));
-    const h = parseAngleDeg(args[2]);
-    const a = parseAlpha(args[3]);
-    if (!Number.isFinite(L) || !Number.isFinite(C) || !Number.isFinite(h) || !Number.isFinite(a)) return null;
-    const rad = (h * Math.PI) / 180;
-    const rgb = oklabToRgb255(L, C * Math.cos(rad), C * Math.sin(rad));
-    return [rgb[0], rgb[1], rgb[2], a];
-  }
-
-  if (fn === 'lab') {
-    const args = splitFnArgs(body);
-    if (!args) return null;
-    const L = clamp(parseNumberOrPercent(args[0], 100, 0), 0, 100);
-    const ca = parseNumberOrPercent(args[1], 125, 0);
-    const cb = parseNumberOrPercent(args[2], 125, 0);
-    const a = parseAlpha(args[3]);
-    if (!Number.isFinite(L) || !Number.isFinite(ca) || !Number.isFinite(cb) || !Number.isFinite(a)) return null;
-    const rgb = labToRgb255(L, ca, cb);
-    return [rgb[0], rgb[1], rgb[2], a];
-  }
-
-  if (fn === 'lch') {
-    const args = splitFnArgs(body);
-    if (!args) return null;
-    const L = clamp(parseNumberOrPercent(args[0], 100, 0), 0, 100);
-    const C = Math.max(0, parseNumberOrPercent(args[1], 150, 0));
-    const h = parseAngleDeg(args[2]);
-    const a = parseAlpha(args[3]);
-    if (!Number.isFinite(L) || !Number.isFinite(C) || !Number.isFinite(h) || !Number.isFinite(a)) return null;
-    const rad = (h * Math.PI) / 180;
-    const rgb = labToRgb255(L, C * Math.cos(rad), C * Math.sin(rad));
-    return [rgb[0], rgb[1], rgb[2], a];
-  }
-
   if (fn === 'color') return parseColorFunction(body);
   if (fn === 'color-mix') return parseColorMix(body);
   if (fn === 'light-dark') {
     const args = splitTopLevel(body, ',');
-    if (args.length === 2) return parseColor(args[1]);
-    return null;
+    return args.length === 2 ? parseColor(args[1]) : null;
   }
 
+  const args = splitFnArgs(body);
+  if (!args) return null;
+  const a = parseAlpha(args[3]);
+  if (!Number.isFinite(a)) return null;
+
+  if (fn === 'rgb' || fn === 'rgba') {
+    const r = parseNumberOrPercent(args[0], 255, 0);
+    const g = parseNumberOrPercent(args[1], 255, 0);
+    const b = parseNumberOrPercent(args[2], 255, 0);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
+    return [clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255), a];
+  }
+  if (fn === 'hsl' || fn === 'hsla') {
+    const h = parseAngleDeg(args[0]);
+    const sat = parseNumberOrPercent(args[1], 100, 0);
+    const lig = parseNumberOrPercent(args[2], 100, 0);
+    if (!Number.isFinite(h) || !Number.isFinite(sat) || !Number.isFinite(lig)) return null;
+    const rgb = hslToRgb255(h, clamp(sat, 0, 100) / 100, clamp(lig, 0, 100) / 100);
+    return [rgb[0], rgb[1], rgb[2], a];
+  }
+  if (fn === 'hwb') {
+    const h = parseAngleDeg(args[0]);
+    let w = parseNumberOrPercent(args[1], 100, 0) / 100;
+    let bk = parseNumberOrPercent(args[2], 100, 0) / 100;
+    if (!Number.isFinite(h) || !Number.isFinite(w) || !Number.isFinite(bk)) return null;
+    w = clamp(w, 0, 1); bk = clamp(bk, 0, 1);
+    if (w + bk >= 1) { const gray = (w / (w + bk)) * 255; return [gray, gray, gray, a]; }
+    const rgb0 = hslToRgb255(h, 1, 0.5), f = 1 - w - bk;
+    return [rgb0[0] * f + w * 255, rgb0[1] * f + w * 255, rgb0[2] * f + w * 255, a];
+  }
+  if (fn === 'oklab' || fn === 'oklch') {
+    const L = clamp(parseNumberOrPercent(args[0], 1, 0), 0, 1);
+    let ca, cb;
+    if (fn === 'oklab') { ca = parseNumberOrPercent(args[1], 0.4, 0); cb = parseNumberOrPercent(args[2], 0.4, 0); }
+    else {
+      const C = Math.max(0, parseNumberOrPercent(args[1], 0.4, 0)), rad = (parseAngleDeg(args[2]) * Math.PI) / 180;
+      ca = C * Math.cos(rad); cb = C * Math.sin(rad);
+    }
+    if (!Number.isFinite(L) || !Number.isFinite(ca) || !Number.isFinite(cb)) return null;
+    const rgb = oklabToRgb255(L, ca, cb);
+    return [rgb[0], rgb[1], rgb[2], a];
+  }
+  if (fn === 'lab' || fn === 'lch') {
+    const L = clamp(parseNumberOrPercent(args[0], 100, 0), 0, 100);
+    let ca, cb;
+    if (fn === 'lab') { ca = parseNumberOrPercent(args[1], 125, 0); cb = parseNumberOrPercent(args[2], 125, 0); }
+    else {
+      const C = Math.max(0, parseNumberOrPercent(args[1], 150, 0)), rad = (parseAngleDeg(args[2]) * Math.PI) / 180;
+      ca = C * Math.cos(rad); cb = C * Math.sin(rad);
+    }
+    if (!Number.isFinite(L) || !Number.isFinite(ca) || !Number.isFinite(cb)) return null;
+    const rgb = labToRgb255(L, ca, cb);
+    return [rgb[0], rgb[1], rgb[2], a];
+  }
   return null;
 }
 

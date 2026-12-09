@@ -222,6 +222,16 @@ function pushMetaDecl(decls, prop, val, imp) {
 export const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
 const NESTED_BRACE_RE = /\{[^{}]*\{/g;
 
+function stripImportant(val) {
+  if (val.length >= 10) {
+    const bang = val.lastIndexOf('!');
+    if (bang !== -1 && val.slice(bang + 1).trim().toLowerCase() === 'important') {
+      return [val.slice(0, bang).trim(), true];
+    }
+  }
+  return [val, false];
+}
+
 function trimImpEnd(css, vs, ve) {
   if (ve - vs >= 10 && ((css.charCodeAt(ve - 1) | 32) === 116)) {
     const rawVal = css.slice(vs, ve);
@@ -279,7 +289,32 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
       while (pe > ps && css.charCodeAt(pe - 1) <= 32) pe--;
       if (pe > ps) {
         const c0 = css.charCodeAt(ps);
-        if (c0 === 45 && ps + 1 < pe && css.charCodeAt(ps + 1) === 45) {
+        const isCustom = c0 === 45 && ps + 1 < pe && css.charCodeAt(ps + 1) === 45;
+        let kind = 0;
+        let prop = '';
+        if (isCustom) {
+          prop = css.slice(ps, pe);
+        } else if (maybeScanProp(css, ps, pe)) {
+          const rawProp = css.slice(ps, pe);
+          kind = SCAN_PROP.get(rawProp);
+          prop = rawProp;
+          if (kind === undefined) {
+            for (let u = ps; u < pe; u++) {
+              const uc = css.charCodeAt(u);
+              if (uc >= 65 && uc <= 90) { prop = rawProp.toLowerCase(); kind = SCAN_PROP.get(prop); break; }
+            }
+          }
+          if (kind === -1) {
+            if (wStart === -1) { wStart = colon + 1; wEnd = semi; }
+            else { if (!extraDims) extraDims = []; extraDims.push(1, colon + 1, semi); }
+          } else if (kind === -2) {
+            if (hStart === -1) { hStart = colon + 1; hEnd = semi; }
+            else { if (!extraDims) extraDims = []; extraDims.push(0, colon + 1, semi); }
+          }
+        } else {
+          kind = undefined;
+        }
+        if (isCustom || (kind !== undefined && kind !== -1 && kind !== -2)) {
           let vs = colon + 1;
           let ve = semi;
           while (vs < ve && css.charCodeAt(vs) <= 32) vs++;
@@ -290,59 +325,21 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
             if (imp) ve = nve;
             if (ve > vs) {
               const val = css.slice(vs, ve);
-              if (mightBeColorVarValue(val)) {
-                if (!decls) decls = [];
-                hasVarDef = true;
-                const prop = css.slice(ps, pe);
-                decls.push(makeDecl ? makeDecl(prop, val, imp) : [prop, val, imp]);
-              }
-            }
-          }
-        } else if (maybeScanProp(css, ps, pe)) {
-          const rawProp = css.slice(ps, pe);
-          let kind = SCAN_PROP.get(rawProp);
-          let prop = rawProp;
-          if (kind === undefined) {
-            for (let u = ps; u < pe; u++) {
-              const uc = css.charCodeAt(u);
-              if (uc >= 65 && uc <= 90) {
-                prop = rawProp.toLowerCase();
-                kind = SCAN_PROP.get(prop);
-                break;
-              }
-            }
-          }
-          if (kind !== undefined) {
-            if (kind === -1) {
-              if (wStart === -1) { wStart = colon + 1; wEnd = semi; }
-              else { if (!extraDims) extraDims = []; extraDims.push(1, colon + 1, semi); }
-            } else if (kind === -2) {
-              if (hStart === -1) { hStart = colon + 1; hEnd = semi; }
-              else { if (!extraDims) extraDims = []; extraDims.push(0, colon + 1, semi); }
-            } else {
-              let vs = colon + 1;
-              let ve = semi;
-              while (vs < ve && css.charCodeAt(vs) <= 32) vs++;
-              while (ve > vs && css.charCodeAt(ve - 1) <= 32) ve--;
-              if (ve > vs) {
-                const nve = trimImpEnd(css, vs, ve);
-                const imp = nve !== -1;
-                if (imp) ve = nve;
-                if (ve > vs) {
-                  const val = css.slice(vs, ve);
-                  if (kind > 0) {
-                    if (!decls) decls = [];
-                    decls.push(makeDecl ? makeDecl(prop, val, imp) : [prop, val, imp]);
-                    const df = kind >> 4;
-                    if (df === DF_BORDER_SIDE) {
-                      if (++borderSideCount >= 2) dFlags |= DF_BORDER_SIDE_MULTI;
-                    }
-                    dFlags |= df;
-                  } else {
-                    if (!decls) decls = [];
-                    dFlags |= pushMetaDecl(decls, CANON_PROP.get(prop) || prop, flatVal ? flatVal(val) : val, imp);
-                  }
+              if (isCustom) {
+                if (mightBeColorVarValue(val)) {
+                  if (!decls) decls = [];
+                  hasVarDef = true;
+                  decls.push(makeDecl ? makeDecl(prop, val, imp) : [prop, val, imp]);
                 }
+              } else if (kind > 0) {
+                if (!decls) decls = [];
+                decls.push(makeDecl ? makeDecl(prop, val, imp) : [prop, val, imp]);
+                const df = kind >> 4;
+                if (df === DF_BORDER_SIDE && ++borderSideCount >= 2) dFlags |= DF_BORDER_SIDE_MULTI;
+                dFlags |= df;
+              } else {
+                if (!decls) decls = [];
+                dFlags |= pushMetaDecl(decls, CANON_PROP.get(prop) || prop, flatVal ? flatVal(val) : val, imp);
               }
             }
           }
@@ -543,13 +540,7 @@ export function scanCssText(css, streamHooks = null) {
             let prop = sliceClean(p, colon);
             if (prop) {
               if (!prop.startsWith('--')) prop = prop.toLowerCase();
-              let val = sliceClean(colon + 1, q);
-              let imp = false;
-              const bang = val.lastIndexOf('!');
-              if (bang !== -1 && val.slice(bang + 1).trim().toLowerCase() === 'important') {
-                imp = true;
-                val = val.slice(0, bang).trim();
-              }
+              let [val, imp] = stripImportant(sliceClean(colon + 1, q));
               if (val) {
                 if (PROP_ROLE.has(prop) || prop === 'text-emphasis') anyColorProp = true;
                 decls.push(makeDecl(prop, val, imp));
@@ -601,7 +592,6 @@ export function scanCssText(css, streamHooks = null) {
         let j = i + 1;
         while (j < end && isAtIdent(css.charCodeAt(j))) j++;
         const name = css.slice(i + 1, j).toLowerCase();
-
         let k = j;
         let paren = 0;
         while (k < end) {
@@ -713,7 +703,9 @@ export function scanCssText(css, streamHooks = null) {
       const bodyStart = k + 1;
       const bodyEnd = blockEnd - 1;
       if (bodyEnd > bodyStart) {
-        if (_lastBlockFlat) {
+        const isFlat = _lastBlockFlat ||
+          (((css.indexOf('{', bodyStart) === -1 || css.indexOf('{', bodyStart) >= bodyEnd)) && !hasCommentBefore(k, bodyEnd));
+        if (isFlat) {
           if (peekColorHit(k) >= bodyEnd) {
             i = blockEnd;
             continue;
@@ -736,33 +728,6 @@ export function scanCssText(css, streamHooks = null) {
             }
             i = blockEnd;
             continue;
-          }
-        } else {
-          const firstInnerOpen = css.indexOf('{', bodyStart);
-          if ((firstInnerOpen === -1 || firstInnerOpen >= bodyEnd) && !hasCommentBefore(k, bodyEnd)) {
-            if (peekColorHit(k) >= bodyEnd) {
-              i = blockEnd;
-              continue;
-            }
-            if (!hasAtBefore(bodyStart, bodyEnd)) {
-              if (streamHooks) {
-                const rCss = streamHooks.emitFlatRule(css, i, k, nextCm >= k, bodyStart, bodyEnd, wrappers);
-                if (rCss) { flushAt(); out.push(rCss); }
-              } else {
-                const flatRes = scanFlatBodyDirect(bodyStart, bodyEnd);
-                if (flatRes) {
-                  const selector = flatSel(sliceClean(i, k));
-                  if (selector) {
-                    const node = { t: 'r', s: selector, d: flatRes.decls };
-                    if (flatRes.dFlags) node.f = flatRes.dFlags;
-                    if (flatRes.gFlags) node.g = flatRes.gFlags;
-                    nodes.push(node);
-                  }
-                }
-              }
-              i = blockEnd;
-              continue;
-            }
           }
         }
         const parsed = parseStyleBody(bodyStart, bodyEnd);
@@ -881,12 +846,7 @@ export function scanCssText(css, streamHooks = null) {
         const kind = isCustom ? 0 : SCAN_PROP.get(prop);
 
         if (isCustom || (kind !== undefined && kind !== -1 && kind !== -2)) {
-          let val = stripInlineComments(css.slice(colon + 1, k)).trim();
-          let imp = false;
-          if (val.length >= 10 && /!\s*important$/i.test(val)) {
-            imp = true;
-            val = val.replace(/!\s*important$/i, '').trim();
-          }
+          let [val, imp] = stripImportant(stripInlineComments(css.slice(colon + 1, k)).trim());
           if (kind === -3) {
             dFlags |= pushMetaDecl(decls, CANON_PROP.get(prop) || prop, flatVal(val), imp);
           } else if (val && (!isCustom || mightBeColorVarValue(val))) {

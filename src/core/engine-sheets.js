@@ -4,6 +4,7 @@
 import /*@lazy*/ { compileCssomSheet, compileDeferredCssomMedia } from './sheet-engine.js';
 import /*@lazy*/ { compileCssText } from './sheet-text.js';
 import /*@lazy*/ { buildOverlayCss, hashString } from './sheet-base-css.js';
+import /*@lazy*/ { readSeenMask, applySeenMask } from './sheet-decl.js';
 import {
   CURTAIN_ID,
   FONT_ONLY_CSS_RE,
@@ -14,25 +15,6 @@ import {
   makeStyleSheet,
   updateStyleSheet,
 } from './engine-sheet-utils.js';
-
-function readSeenMask(s) {
-  if (!s) return 0;
-  return (s.bg ? 1 : 0) | (s.bgImg ? 2 : 0) | (s.shadow ? 4 : 0) |
-    (s.border ? 8 : 0) | (s.textShadow ? 16 : 0) | (s.fill ? 32 : 0) |
-    (s.stroke ? 64 : 0) | (s.bgUrl ? 128 : 0);
-}
-
-function applySeenMask(s, m) {
-  if (!s || !m) return;
-  if (m & 1) s.bg = true;
-  if (m & 2) s.bgImg = true;
-  if (m & 4) s.shadow = true;
-  if (m & 8) s.border = true;
-  if (m & 16) s.textShadow = true;
-  if (m & 32) s.fill = true;
-  if (m & 64) s.stroke = true;
-  if (m & 128) s.bgUrl = true;
-}
 
 export const sheetMethods = {
   _makeSheet(css, tag = '') {

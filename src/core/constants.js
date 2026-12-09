@@ -70,12 +70,7 @@ export function isShadowVar(varName) {
   return varName.startsWith('--_dl-') && SHADOW_VAR_RE.test(varName);
 }
 
-export const ALL_ROLE_BITS = [
-  ROLE.BG, ROLE.TEXT, ROLE.BORDER, ROLE.BG_IMG, ROLE.SHADOW,
-  ROLE.RGB_BG, ROLE.RGB_TEXT, ROLE.RGB_BORDER, ROLE.RGB_SHADOW,
-  ROLE.HSL_BG, ROLE.HSL_TEXT, ROLE.HSL_BORDER, ROLE.HSL_SHADOW,
-  ROLE.OKLCH_BG, ROLE.OKLCH_TEXT, ROLE.OKLCH_BORDER, ROLE.OKLCH_SHADOW,
-];
+export const ALL_ROLE_BITS = Object.values(ROLE);
 
 // All 148 standard CSS Color Level 4 named colors + system light-mode fallback equivalents.
 // Packed as "name:RRGGBB" for minimal bundle size and instant one-time Map creation.

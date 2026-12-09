@@ -149,22 +149,20 @@ export class VarGraph {
           const dep = wDeps[k + 1];
           if (!wrappedSet) wrappedSet = new Set();
           wrappedSet.add(dep);
+const WRAPPED_ROLES = [
+  null,
+  [ROLE.RGB_BG, ROLE.RGB_TEXT, ROLE.RGB_BORDER, ROLE.RGB_SHADOW],
+  [ROLE.HSL_BG, ROLE.HSL_TEXT, ROLE.HSL_BORDER, ROLE.HSL_SHADOW],
+  [ROLE.OKLCH_BG, ROLE.OKLCH_TEXT, ROLE.OKLCH_BORDER, ROLE.OKLCH_SHADOW],
+];
+
+          const wr = WRAPPED_ROLES[kind];
           let addMask = 0;
-          if (kind === 1) {
-            if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.RGB_BG;
-            if (curMask & ROLE.TEXT) addMask |= ROLE.RGB_TEXT;
-            if (curMask & ROLE.BORDER) addMask |= ROLE.RGB_BORDER;
-            if (curMask & ROLE.SHADOW) addMask |= ROLE.RGB_SHADOW;
-          } else if (kind === 2) {
-            if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.HSL_BG;
-            if (curMask & ROLE.TEXT) addMask |= ROLE.HSL_TEXT;
-            if (curMask & ROLE.BORDER) addMask |= ROLE.HSL_BORDER;
-            if (curMask & ROLE.SHADOW) addMask |= ROLE.HSL_SHADOW;
-          } else if (kind === 3) {
-            if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= ROLE.OKLCH_BG;
-            if (curMask & ROLE.TEXT) addMask |= ROLE.OKLCH_TEXT;
-            if (curMask & ROLE.BORDER) addMask |= ROLE.OKLCH_BORDER;
-            if (curMask & ROLE.SHADOW) addMask |= ROLE.OKLCH_SHADOW;
+          if (wr) {
+            if (curMask & (ROLE.BG | ROLE.BG_IMG)) addMask |= wr[0];
+            if (curMask & ROLE.TEXT) addMask |= wr[1];
+            if (curMask & ROLE.BORDER) addMask |= wr[2];
+            if (curMask & ROLE.SHADOW) addMask |= wr[3];
           }
           if (addMask) {
             const prev = this.roles.get(dep) || 0;
@@ -198,6 +196,15 @@ export class VarGraph {
     this.propagate();
 
     const groups = new Map();
+    const pushGroup = (def, declStr) => {
+      let entry = groups.get(def.gKey);
+      if (!entry) {
+        groups.set(def.gKey, { sheetId: def.sheetId, seq: def.seq, wrappers: def.wrappers, wKey: def.wKey, selector: def.selector, body: declStr });
+      } else {
+        if (def.seq < entry.seq) entry.seq = def.seq;
+        entry.body += declStr;
+      }
+    };
     let count = 0;
 
     for (const [name, list] of this.defs) {
@@ -225,16 +232,7 @@ export class VarGraph {
             }
           }
         }
-        if (declStr) {
-          let entry = groups.get(def.gKey);
-          if (!entry) {
-            entry = { sheetId: def.sheetId, seq: def.seq, wrappers: def.wrappers, wKey: def.wKey, selector: def.selector, body: declStr };
-            groups.set(def.gKey, entry);
-          } else {
-            if (def.seq < entry.seq) entry.seq = def.seq;
-            entry.body += declStr;
-          }
-        }
+        if (declStr) pushGroup(def, declStr);
         continue;
       }
 
@@ -276,15 +274,7 @@ export class VarGraph {
           declStr += `${shadowVarName(name, item[0])}:${item[1]}${def.important ? '!important' : ''};`;
           count++;
         }
-        if (!declStr) continue;
-        let entry = groups.get(def.gKey);
-        if (!entry) {
-          entry = { sheetId: def.sheetId, seq: def.seq, wrappers: def.wrappers, wKey: def.wKey, selector: def.selector, body: declStr };
-          groups.set(def.gKey, entry);
-        } else {
-          if (def.seq < entry.seq) entry.seq = def.seq;
-          entry.body += declStr;
-        }
+        if (declStr) pushGroup(def, declStr);
       }
     }
 

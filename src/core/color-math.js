@@ -51,54 +51,33 @@ function oklabToLinearGamutInto(L, a, b) {
   if (L <= 0.0005) { _glr = 0; _glg = 0; _glb = 0; return; }
   if (L >= 0.9995) { _glr = 1; _glg = 1; _glb = 1; return; }
 
-  let l_ = L + 0.3963377774 * a + 0.2158037573 * b;
-  let m_ = L - 0.1055613458 * a - 0.0638541728 * b;
-  let s_ = L - 0.0894841775 * a - 1.2914855480 * b;
-  let l = l_ * l_ * l_;
-  let m = m_ * m_ * m_;
-  let s = s_ * s_ * s_;
-  let lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  let lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  let lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
-
-  if (lr >= -0.0005 && lr <= 1.0005 && lg >= -0.0005 && lg <= 1.0005 && lb >= -0.0005 && lb <= 1.0005) {
-    _glr = lr < 0 ? 0 : lr > 1 ? 1 : lr;
-    _glg = lg < 0 ? 0 : lg > 1 ? 1 : lg;
-    _glb = lb < 0 ? 0 : lb > 1 ? 1 : lb;
-    return;
-  }
-
-  const L3 = L * L * L;
-  lr = L3;
-  lg = L3;
-  lb = L3;
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 10; i++) {
-    const mid = (lo + hi) * 0.5;
-    const am = a * mid;
-    const bm = b * mid;
-    l_ = L + 0.3963377774 * am + 0.2158037573 * bm;
-    m_ = L - 0.1055613458 * am - 0.0638541728 * bm;
-    s_ = L - 0.0894841775 * am - 1.2914855480 * bm;
-    l = l_ * l_ * l_;
-    m = m_ * m_ * m_;
-    s = s_ * s_ * s_;
-    const tr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-    const tg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-    const tb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+  const evalChroma = (s) => {
+    const am = a * s, bm = b * s;
+    const l_ = L + 0.3963377774 * am + 0.2158037573 * bm;
+    const m_ = L - 0.1055613458 * am - 0.0638541728 * bm;
+    const s_ = L - 0.0894841775 * am - 1.2914855480 * bm;
+    const l = l_ * l_ * l_, m = m_ * m_ * m_, k = s_ * s_ * s_;
+    const tr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * k;
+    const tg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * k;
+    const tb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * k;
     if (tr >= -0.0005 && tr <= 1.0005 && tg >= -0.0005 && tg <= 1.0005 && tb >= -0.0005 && tb <= 1.0005) {
-      lo = mid;
-      lr = tr;
-      lg = tg;
-      lb = tb;
-    } else {
-      hi = mid;
+      _glr = tr; _glg = tg; _glb = tb;
+      return true;
+    }
+    return false;
+  };
+  if (!evalChroma(1)) {
+    const L3 = L * L * L;
+    _glr = L3; _glg = L3; _glb = L3;
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 10; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (evalChroma(mid)) lo = mid; else hi = mid;
     }
   }
-  _glr = lr < 0 ? 0 : lr > 1 ? 1 : lr;
-  _glg = lg < 0 ? 0 : lg > 1 ? 1 : lg;
-  _glb = lb < 0 ? 0 : lb > 1 ? 1 : lb;
+  _glr = _glr < 0 ? 0 : _glr > 1 ? 1 : _glr;
+  _glg = _glg < 0 ? 0 : _glg > 1 ? 1 : _glg;
+  _glb = _glb < 0 ? 0 : _glb > 1 ? 1 : _glb;
 }
 
 /**
@@ -109,15 +88,19 @@ export function oklabToRgb255Gamut(L, a, b) {
   return [linearToSrgb255(_glr), linearToSrgb255(_glg), linearToSrgb255(_glb)];
 }
 
+const ROLE_RGB = ROLE.RGB_BG | ROLE.RGB_TEXT | ROLE.RGB_BORDER | ROLE.RGB_SHADOW;
+const ROLE_HSL = ROLE.HSL_BG | ROLE.HSL_TEXT | ROLE.HSL_BORDER | ROLE.HSL_SHADOW;
+const ROLE_OKLCH = ROLE.OKLCH_BG | ROLE.OKLCH_TEXT | ROLE.OKLCH_BORDER | ROLE.OKLCH_SHADOW;
+
 export function formatTriplet(r, g, b, role) {
-  if (role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER || role === ROLE.RGB_SHADOW) {
+  if (role & ROLE_RGB) {
     return `${Math.round(clamp(r, 0, 255))} ${Math.round(clamp(g, 0, 255))} ${Math.round(clamp(b, 0, 255))}`;
   }
-  if (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER || role === ROLE.HSL_SHADOW) {
+  if (role & ROLE_HSL) {
     const [h, s, l] = rgb255ToHsl(r, g, b);
     return `${Math.round(h * 10) / 10} ${Math.round(s * 10) / 10}% ${Math.round(l * 10) / 10}%`;
   }
-  if (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER || role === ROLE.OKLCH_SHADOW) {
+  if (role & ROLE_OKLCH) {
     const [L, a, ob] = rgb255ToOklab(r, g, b);
     const C = Math.sqrt(a * a + ob * ob);
     let h = Math.atan2(ob, a) * RAD_TO_DEG;
@@ -444,16 +427,17 @@ export class ThemeTransformer {
           }
           return [linearToSrgb255(_glr), linearToSrgb255(_glg), linearToSrgb255(_glb), outAlpha];
         }
+        const lumRatio = (x, y) => (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
         let rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
         let lum = relativeLuminance(rgb[0], rgb[1], rgb[2]);
-        let ratioBg = (Math.max(lum, this.bgLum) + 0.05) / (Math.min(lum, this.bgLum) + 0.05);
-        let ratioElev = (Math.max(lum, elevLum) + 0.05) / (Math.min(lum, elevLum) + 0.05);
+        let ratioBg = lumRatio(lum, this.bgLum);
+        let ratioElev = lumRatio(lum, elevLum);
         for (let iter = 0; iter < 7 && (ratioBg < this.minTextContrast || ratioElev < minElev) && outL < 0.97; iter++) {
           outL = Math.min(0.97, outL + 0.04);
           rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
           lum = relativeLuminance(rgb[0], rgb[1], rgb[2]);
-          ratioBg = (Math.max(lum, this.bgLum) + 0.05) / (Math.min(lum, this.bgLum) + 0.05);
-          ratioElev = (Math.max(lum, elevLum) + 0.05) / (Math.min(lum, elevLum) + 0.05);
+          ratioBg = lumRatio(lum, this.bgLum);
+          ratioElev = lumRatio(lum, elevLum);
         }
         return [rgb[0], rgb[1], rgb[2], outAlpha];
       }
@@ -559,11 +543,7 @@ export class ThemeTransformer {
    * Returns transformed string, or null if input is not a parseable static color.
    */
   transformCss(rawColor, role) {
-    const rMap = role === ROLE.BG ? this._cBg
-      : role === ROLE.TEXT ? this._cText
-      : role === ROLE.BORDER ? this._cBorder
-      : role === ROLE.SHADOW ? this._cShadow
-      : this._getRoleCache(role);
+    const rMap = this._getRoleCache(role);
     const hit = rMap.get(rawColor);
     if (hit !== undefined) return hit;
 

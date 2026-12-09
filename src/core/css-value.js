@@ -33,6 +33,12 @@ function isIdentChar(cc) {
   return (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || (cc >= 48 && cc <= 57) || cc === 45 || cc === 95;
 }
 
+function getValCacheBucket(transformer, key) {
+  let b = transformer.valCache.get(key);
+  if (!b) { b = new Map(); transformer.valCache.set(key, b); }
+  return b;
+}
+
 function tripletRoleFor(fn, role) {
   const base =
     role === ROLE.TEXT || role === ROLE.RGB_TEXT || role === ROLE.HSL_TEXT || role === ROLE.OKLCH_TEXT ? 'T' :
@@ -269,14 +275,9 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   let memoBucket = null;
   if (canMemo) {
     const bKey = isTextShadow ? -1 : thinBarShadow ? -2 : (role === ROLE.SHADOW && hasSolidBorder ? -3 : role);
-    memoBucket = transformer.valCache.get(bKey);
-    if (memoBucket) {
-      const hit = memoBucket.get(trimmed);
-      if (hit !== undefined) return hit;
-    } else {
-      memoBucket = new Map();
-      transformer.valCache.set(bKey, memoBucket);
-    }
+    memoBucket = getValCacheBucket(transformer, bKey);
+    const hit = memoBucket.get(trimmed);
+    if (hit !== undefined) return hit;
   }
 
   // Smart box-shadow layer analyzer
@@ -676,14 +677,9 @@ export function rewriteTextShadow(raw, transformer, onVarUse = null, opts = null
   const canMemo = trimmed.length <= 384 && trimmed.indexOf('var(') === -1 && transformer.valCache;
   let tsBucket = null;
   if (canMemo) {
-    tsBucket = transformer.valCache.get(-1);
-    if (tsBucket) {
-      const hit = tsBucket.get(trimmed);
-      if (hit !== undefined) return hit;
-    } else {
-      tsBucket = new Map();
-      transformer.valCache.set(-1, tsBucket);
-    }
+    tsBucket = getValCacheBucket(transformer, -1);
+    const hit = tsBucket.get(trimmed);
+    if (hit !== undefined) return hit;
   }
   const tsOpts = opts
     ? { ...opts, _isTextShadow: true, _shadowColorTransform: transformTextShadowColor }
@@ -735,22 +731,17 @@ function rewriteTripletVarInsideFn(body, tripletRole, transformer, onVarUse) {
 }
 
 function rewriteStaticChannelsDynamicAlpha(fn, body, role, transformer, shadowColorTransform = null) {
+  const resolveBaseRgb = (baseStr) => {
+    if (shadowColorTransform) return shadowColorTransform(baseStr, transformer, true);
+    const parsed = parseColor(baseStr);
+    return parsed ? transformer.transformRgba(parsed[0], parsed[1], parsed[2], 1, role) : null;
+  };
   const slashParts = splitTopLevel(body, '/');
   if (slashParts.length === 2) {
-    const channels = slashParts[0].trim();
-    const alphaExpr = slashParts[1].trim();
+    const channels = slashParts[0].trim(), alphaExpr = slashParts[1].trim();
     if (!channels || !alphaExpr || channels.indexOf('var(') !== -1) return null;
-    const baseStr = `${fn}(${channels})`;
-    let rgb;
-    if (shadowColorTransform) {
-      rgb = shadowColorTransform(baseStr, transformer, true);
-      if (!rgb) return null;
-    } else {
-      const parsed = parseColor(baseStr);
-      if (!parsed) return null;
-      rgb = transformer.transformRgba(parsed[0], parsed[1], parsed[2], 1, role);
-    }
-    return `rgb(${Math.round(rgb[0])} ${Math.round(rgb[1])} ${Math.round(rgb[2])} / ${alphaExpr})`;
+    const rgb = resolveBaseRgb(`${fn}(${channels})`);
+    return rgb ? `rgb(${Math.round(rgb[0])} ${Math.round(rgb[1])} ${Math.round(rgb[2])} / ${alphaExpr})` : null;
   }
   if (fn === 'rgb' || fn === 'rgba' || fn === 'hsl' || fn === 'hsla') {
     const commaParts = splitTopLevel(body, ',');
@@ -758,18 +749,8 @@ function rewriteStaticChannelsDynamicAlpha(fn, body, role, transformer, shadowCo
       const ch = `${commaParts[0].trim()}, ${commaParts[1].trim()}, ${commaParts[2].trim()}`;
       const alphaExpr = commaParts[3].trim();
       if (!alphaExpr || ch.indexOf('var(') !== -1) return null;
-      const baseFn = fn.startsWith('hsl') ? 'hsl' : 'rgb';
-      const baseStr = `${baseFn}(${ch})`;
-      let rgb;
-      if (shadowColorTransform) {
-        rgb = shadowColorTransform(baseStr, transformer, true);
-        if (!rgb) return null;
-      } else {
-        const parsed = parseColor(baseStr);
-        if (!parsed) return null;
-        rgb = transformer.transformRgba(parsed[0], parsed[1], parsed[2], 1, role);
-      }
-      return `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${alphaExpr})`;
+      const rgb = resolveBaseRgb(`${fn.startsWith('hsl') ? 'hsl' : 'rgb'}(${ch})`);
+      return rgb ? `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${alphaExpr})` : null;
     }
   }
   return null;

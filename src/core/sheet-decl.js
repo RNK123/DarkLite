@@ -83,6 +83,60 @@ export function isNonCardShadowSelector(sel) {
   return parts.length > 0;
 }
 
+export const BORDER_SIDE_IDX = {
+  'border-top-color': 0,
+  'border-right-color': 1,
+  'border-bottom-color': 2,
+  'border-left-color': 3,
+};
+const BORDER_SIDE_PROPS_LIST = ['border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color'];
+
+export function flushBorderSides(b) {
+  if (b[0] !== null && b[0] === b[1] && b[0] === b[2] && b[0] === b[3]) return 'border-color:' + b[0];
+  let out = '';
+  for (let i = 0; i < 4; i++) if (b[i] !== null) out += BORDER_SIDE_PROPS_LIST[i] + ':' + b[i];
+  return out;
+}
+
+const SEEN_KEYS = ['bg', 'bgImg', 'shadow', 'border', 'textShadow', 'fill', 'stroke', 'bgUrl'];
+export function readSeenMask(seen) {
+  let m = 0;
+  for (let i = 0; i < 8; i++) if (seen[SEEN_KEYS[i]]) m |= 1 << i;
+  return m;
+}
+export function applySeenMask(seen, m) {
+  for (let i = 0; i < 8; i++) if (m & (1 << i)) seen[SEEN_KEYS[i]] = true;
+}
+
+function shouldSuppressReset(prop, lv, seen) {
+  if (!seen) return false;
+  const isResetKw = lv === 'transparent' || lv === 'none' || lv === 'initial';
+  if (prop === 'background-color') return isResetKw && !seen.bg;
+  if (prop === 'background') return isResetKw && !seen.bg && !seen.bgImg;
+  if (prop === 'background-image') return (lv === 'none' || lv === 'initial') && !seen.bgImg;
+  if (prop === 'box-shadow' || prop === '-webkit-box-shadow') return (lv === 'none' || lv === 'initial') && !seen.shadow;
+  if (prop === 'text-shadow') return (lv === 'none' || lv === 'initial') && !seen.textShadow;
+  if (prop.startsWith('border') || prop === 'outline' || prop === 'outline-color') {
+    return (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border;
+  }
+  if (prop === 'fill') return (lv === 'none' || lv === 'initial') && !seen.fill;
+  if (prop === 'stroke') return (lv === 'none' || lv === 'initial') && !seen.stroke;
+  return false;
+}
+
+function cacheSmall(propMap, val, v) {
+  if (propMap && propMap.size < 512) propMap.set(val, v);
+}
+
+function makeVarCap(onVarUse) {
+  const uses = [];
+  const cb = (vn, vr) => {
+    uses.push(vn, vr);
+    if (onVarUse) onVarUse(vn, vr);
+  };
+  return [uses, cb];
+}
+
 function extractBorderColorToken(prop, val) {
   if (!val) return '';
   const trimmed = val.trim();
@@ -566,18 +620,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           const hc0 = hit.charCodeAt(0);
           if (hc0 === 1) {
             const lv = hit.slice(1);
-            const isResetKw = lv === 'transparent' || lv === 'none' || lv === 'initial';
-            if (seen) {
-              if (prop === 'background-color' && isResetKw && !seen.bg) return '';
-              if (prop === 'background' && isResetKw && !seen.bg && !seen.bgImg) return '';
-              if (prop === 'background-image' && (lv === 'none' || lv === 'initial') && !seen.bgImg) return '';
-              if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && (lv === 'none' || lv === 'initial') && !seen.shadow) return '';
-              if (prop === 'text-shadow' && (lv === 'none' || lv === 'initial') && !seen.textShadow) return '';
-              if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border) return '';
-              if ((prop === 'outline' || prop === 'outline-color') && (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border) return '';
-              if (prop === 'fill' && (lv === 'none' || lv === 'initial') && !seen.fill) return '';
-              if (prop === 'stroke' && (lv === 'none' || lv === 'initial') && !seen.stroke) return '';
-            }
+            if (shouldSuppressReset(prop, lv, seen)) return '';
             return `${prop}:${lv}${important ? '!important' : ''};`;
           }
           if (hc0 === 5) {
@@ -661,64 +704,44 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       }
       return important ? impStr : o;
     }
-    if (propMap && propMap.size < 512) propMap.set(val, '');
+    cacheSmall(propMap, val, '');
     return '';
   }
 
   // Fast path 3: narrow `border`/`border-*`/`outline`/`column-rule`/`text-decoration` shorthands to `*-color` longhands
-  // (including `var()` / `calc()` widths!), preventing later `border: none` / `border-width: 0` / `outline: none` / `text-decoration: none`
-  // author rules from being clobbered by adoptedStyleSheets!
   if (roleOverride === 0 || roleOverride === ROLE.BG) {
     const narrowBorderProp = BORDER_SHORTHAND_COLOR_PROP.get(prop);
     if (narrowBorderProp) {
-      let narrowUses = null;
-      const narrowVarCb = propMap && roleOverride === 0
-        ? (vn, vr) => {
-            if (!narrowUses) narrowUses = [];
-            narrowUses.push(vn, vr);
-            if (onVarUse) onVarUse(vn, vr);
-          }
-        : onVarUse;
-      const tColor = tryNarrowBorderColor(val, role, transformer, narrowVarCb, opts);
+      const cap = propMap && roleOverride === 0 ? makeVarCap(onVarUse) : null;
+      const tColor = tryNarrowBorderColor(val, role, transformer, cap ? cap[1] : onVarUse, opts);
       if (tColor !== null) {
         if (typeof tColor === 'string') {
           if (tColor.charCodeAt(0) === 2) {
             const resetDecl = `${narrowBorderProp}:${tColor.slice(1)}`;
-            if (propMap && roleOverride === 0 && propMap.size < 512) propMap.set(val, '\x02' + resetDecl);
+            if (roleOverride === 0) cacheSmall(propMap, val, '\x02' + resetDecl);
             if (seen && !seen.border) return '';
             return `${resetDecl}${important ? '!important' : ''};`;
           }
           markSeenProp(seen, prop);
           const o = `${narrowBorderProp}:${tColor};`;
           const impStr = `${narrowBorderProp}:${tColor}!important;`;
-          if (propMap && roleOverride === 0 && propMap.size < 512) propMap.set(val, o);
+          if (roleOverride === 0) cacheSmall(propMap, val, o);
           return important ? impStr : o;
         }
         markSeenProp(seen, prop);
         const o = `${narrowBorderProp}:${tColor.v};`;
         const impStr = `${narrowBorderProp}:${tColor.v}!important;`;
-        if (propMap && roleOverride === 0 && propMap.size < 512) {
-          propMap.set(val, narrowUses ? { o, i: impStr, u: narrowUses } : o);
-        }
+        if (roleOverride === 0) cacheSmall(propMap, val, cap && cap[0].length ? { o, i: impStr, u: cap[0] } : o);
         return important ? impStr : o;
       }
     } else if (prop === 'text-decoration' && roleOverride === 0) {
-      let narrowUses = null;
-      const narrowVarCb = propMap
-        ? (vn, vr) => {
-            if (!narrowUses) narrowUses = [];
-            narrowUses.push(vn, vr);
-            if (onVarUse) onVarUse(vn, vr);
-          }
-        : onVarUse;
-      const tColor = tryNarrowTextDecorationColor(val, role, transformer, narrowVarCb, opts);
+      const cap = propMap ? makeVarCap(onVarUse) : null;
+      const tColor = tryNarrowTextDecorationColor(val, role, transformer, cap ? cap[1] : onVarUse, opts);
       if (tColor !== null) {
         const cv = typeof tColor === 'string' ? tColor : tColor.v;
         const o = `text-decoration-color:${cv};`;
         const impStr = `text-decoration-color:${cv}!important;`;
-        if (propMap && propMap.size < 512) {
-          propMap.set(val, narrowUses ? { o, i: impStr, u: narrowUses } : o);
-        }
+        cacheSmall(propMap, val, cap && cap[0].length ? { o, i: impStr, u: cap[0] } : o);
         return important ? impStr : o;
       }
     }
@@ -829,19 +852,8 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
         if (!seen || seen.bgImg) out += `background-image:none${imp};`;
         return out;
       }
-      if (propMap && propMap.size < 512) propMap.set(val, '\x01' + res.value);
-      const isResetKw = lv === 'transparent' || lv === 'none' || lv === 'initial';
-      if (seen) {
-        if (prop === 'background-color' && isResetKw && !seen.bg) return '';
-        if (prop === 'background' && isResetKw && !seen.bg && !seen.bgImg) return '';
-        if (prop === 'background-image' && (lv === 'none' || lv === 'initial') && !seen.bgImg) return '';
-        if ((prop === 'box-shadow' || prop === '-webkit-box-shadow') && (lv === 'none' || lv === 'initial') && !seen.shadow) return '';
-        if (prop === 'text-shadow' && (lv === 'none' || lv === 'initial') && !seen.textShadow) return '';
-        if (prop.startsWith('border') && (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border) return '';
-        if ((prop === 'outline' || prop === 'outline-color') && (lv === 'transparent' || lv === 'currentcolor' || lv === 'initial') && !seen.border) return '';
-        if (prop === 'fill' && (lv === 'none' || lv === 'initial') && !seen.fill) return '';
-        if (prop === 'stroke' && (lv === 'none' || lv === 'initial') && !seen.stroke) return '';
-      }
+      cacheSmall(propMap, val, '\x01' + res.value);
+      if (shouldSuppressReset(prop, lv, seen)) return '';
       return `${prop}:${res.value}${important ? '!important' : ''};`;
     }
   }
@@ -881,6 +893,6 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       }
     }
   }
-  if (propMap && propMap.size < 512) propMap.set(val, '');
+  cacheSmall(propMap, val, '');
   return '';
 }

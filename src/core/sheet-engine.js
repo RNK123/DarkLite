@@ -9,6 +9,8 @@ import /*@lazy*/ { compileCssText as _compileCssText } from './sheet-text.js';
 import {
   LONGHAND_TO_SHORTHAND,
   BORDER_SIDE_COLOR_PROPS,
+  BORDER_SIDE_IDX,
+  flushBorderSides,
   SVG_TEXT_HALO_SEL_RE,
   SVG_BG_FILL_SEL_RE,
   ICON_VAR_INK_RE,
@@ -171,6 +173,37 @@ function tryCollapseShorthands(pendingShorthands, keys, shA, shB, style, transfo
   return '';
 }
 
+function isInvisibleSideColor(prop, style) {
+  if (prop.startsWith('border-') && prop.endsWith('-color')) {
+    const side = prop.slice(0, -6);
+    const st = style.getPropertyValue(side + '-style');
+    return st === 'none' || st === 'hidden' || style.getPropertyValue(side + '-width') === '0px';
+  }
+  if (prop === 'outline-color') return style.getPropertyValue('outline-style') === 'none' || style.getPropertyValue('outline-width') === '0px';
+  if (prop === 'column-rule-color') {
+    const st = style.getPropertyValue('column-rule-style');
+    return st === 'none' || st === 'hidden' || style.getPropertyValue('column-rule-width') === '0px';
+  }
+  if (prop === 'text-decoration-color') return style.getPropertyValue('text-decoration-line') === 'none';
+  return false;
+}
+
+const _cssomMatchOut = { n: 0, f: 0 };
+function collectCssomMatchedProps(style) {
+  let n = 0, f = 0;
+  for (let j = 0, len = style.length; j < len; j++) {
+    const p = style[j];
+    if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) _cssomMatchOut[n] = _cssomMatchedProps[n++] = p;
+    else {
+      const code = CSSOM_PROP_CODE.get(p);
+      if (code !== undefined) { if (code > 0) { _cssomMatchedProps[n++] = p; f |= code >> 1; } else f |= -code; }
+    }
+  }
+  _cssomMatchOut.n = n;
+  _cssomMatchOut.f = f;
+  return _cssomMatchOut;
+}
+
 function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags) {
   // Fast path (~80% of matching rules): no shadows, gradients/bg-images, SVG, borders, masks, bg-clip, or geometry!
   // Kept tiny so V8/SpiderMonkey JIT-compile it immediately on cold page load.
@@ -327,7 +360,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   let emittedBgImageNone = false;
   let bgColorImp = false;
   let bgImgImp = false;
-  let btc = null, brc = null, bbc = null, blc = null;
+  const b = [null, null, null, null];
 
   for (let i = 0; i < nMatched; i++) {
     const prop = _cssomMatchedProps[i];
@@ -389,20 +422,9 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
         if (!seen || seen.textShadow) body += `text-shadow:none${initImp ? '!important' : ''};`;
         continue;
       }
-      if (prop.startsWith('border-') && prop.endsWith('-color')) {
-        const side = prop.slice(0, -6);
-        const st = style.getPropertyValue(side + '-style');
-        if (st === 'none' || st === 'hidden' || style.getPropertyValue(side + '-width') === '0px') continue;
-      } else if (prop === 'outline-color') {
-        if (style.getPropertyValue('outline-style') === 'none' || style.getPropertyValue('outline-width') === '0px') continue;
-      } else if (prop === 'column-rule-color') {
-        const st = style.getPropertyValue('column-rule-style');
-        if (st === 'none' || st === 'hidden' || style.getPropertyValue('column-rule-width') === '0px') continue;
-      } else if (prop === 'text-decoration-color') {
-        if (style.getPropertyValue('text-decoration-line') === 'none') continue;
-      } else {
-        continue;
-      }
+      if (prop.startsWith('border-') || prop === 'outline-color' || prop === 'column-rule-color' || prop === 'text-decoration-color') {
+        if (isInvisibleSideColor(prop, style)) continue;
+      } else continue;
     }
     if (prop === 'background-image' && val === 'none') {
       sawBgImageInitial = true;
@@ -415,20 +437,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
       continue;
     }
 
-    if (val === 'currentcolor' || val === 'currentColor') {
-      if (prop.startsWith('border-') && prop.endsWith('-color')) {
-        const side = prop.slice(0, -6);
-        const st = style.getPropertyValue(side + '-style');
-        if (st === 'none' || st === 'hidden' || style.getPropertyValue(side + '-width') === '0px') continue;
-      } else if (prop === 'outline-color') {
-        if (style.getPropertyValue('outline-style') === 'none' || style.getPropertyValue('outline-width') === '0px') continue;
-      } else if (prop === 'column-rule-color') {
-        const st = style.getPropertyValue('column-rule-style');
-        if (st === 'none' || st === 'hidden' || style.getPropertyValue('column-rule-width') === '0px') continue;
-      } else if (prop === 'text-decoration-color') {
-        if (style.getPropertyValue('text-decoration-line') === 'none') continue;
-      }
-    }
+    if ((val === 'currentcolor' || val === 'currentColor') && isInvisibleSideColor(prop, style)) continue;
 
     const imp = style.getPropertyPriority(prop) === 'important';
 
@@ -442,11 +451,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
       const triVal = rewriteTriangleBorderVal(val, transformer, onVarUse, opts);
       if (triVal) {
         if (seen) seen.border = true;
-        const declVal = `${triVal}${imp ? '!important' : ''};`;
-        if (prop === 'border-top-color') btc = declVal;
-        else if (prop === 'border-right-color') brc = declVal;
-        else if (prop === 'border-bottom-color') bbc = declVal;
-        else blc = declVal;
+        b[BORDER_SIDE_IDX[prop]] = `${triVal}${imp ? '!important' : ''};`;
         continue;
       }
     }
@@ -456,10 +461,8 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
       if (elevateWhite && isPureWhiteBg(ruleBgRaw)) {
         if (seen) seen.border = true;
         const declVal = `${transformer.elevatedCss}${imp ? '!important' : ''};`;
-        if (prop === 'border-top-color') btc = declVal;
-        else if (prop === 'border-right-color') brc = declVal;
-        else if (prop === 'border-bottom-color') bbc = declVal;
-        else if (prop === 'border-left-color') blc = declVal;
+        const si = BORDER_SIDE_IDX[prop];
+        if (si !== undefined) b[si] = declVal;
         else body += `${prop}:${declVal}`;
         continue;
       }
@@ -470,21 +473,12 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
       : (prop === 'background-image' || prop === 'background') ? bgImgOpts : opts;
     const decl = rewriteDeclaration(prop, val, imp, transformer, onVarUse, declOpts, roleOverride, seen);
     if (!decl) continue;
-    if (prop === 'border-top-color') btc = decl.slice(17);
-    else if (prop === 'border-right-color') brc = decl.slice(19);
-    else if (prop === 'border-bottom-color') bbc = decl.slice(20);
-    else if (prop === 'border-left-color') blc = decl.slice(18);
+    const si = BORDER_SIDE_IDX[prop];
+    if (si !== undefined) b[si] = decl.slice(prop.length + 1);
     else body += decl;
   }
 
-  if (btc !== null && btc === brc && btc === bbc && btc === blc) {
-    body += 'border-color:' + btc;
-  } else {
-    if (btc !== null) body += 'border-top-color:' + btc;
-    if (brc !== null) body += 'border-right-color:' + brc;
-    if (bbc !== null) body += 'border-bottom-color:' + bbc;
-    if (blc !== null) body += 'border-left-color:' + blc;
-  }
+  body += flushBorderSides(b);
 
   if (sawBgColorInitial && (!seen || seen.bg)) {
     body += `background-color:transparent${bgColorImp ? '!important' : ''};`;
@@ -696,25 +690,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
       if (t === 1) {
         stats.totalRules++;
         const style = rule.style;
-        const len = style.length;
-        let nMatched = 0;
-        let flags = 0;
-        for (let j = 0; j < len; j++) {
-          const p = style[j];
-          if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) {
-            _cssomMatchedProps[nMatched++] = p;
-          } else {
-            const code = CSSOM_PROP_CODE.get(p);
-            if (code !== undefined) {
-              if (code > 0) {
-                _cssomMatchedProps[nMatched++] = p;
-                flags |= code >> 1;
-              } else {
-                flags |= -code;
-              }
-            }
-          }
-        }
+        const { n: nMatched, f: flags } = collectCssomMatchedProps(style);
 
         let sel = null;
         let fullSel = '';
@@ -759,11 +735,11 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
 
       if (t === 5 || t === 6 || t === 8 || t === 10 || t === 11) continue;
 
-      if (t === 4) { walkMediaRule(rule, wrappers, parentSel); continue; }
-      if (t === 12) { walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel); continue; }
-      if (t === 3) { walkImportRule(rule, wrappers, parentSel); continue; }
-
       const ctor = rule.constructor ? rule.constructor.name : '';
+      if (t === 4 || ctor === 'CSSMediaRule') { walkMediaRule(rule, wrappers, parentSel); continue; }
+      if (t === 12 || ctor === 'CSSSupportsRule') { walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel); continue; }
+      if (t === 3 || ctor === 'CSSImportRule') { walkImportRule(rule, wrappers, parentSel); continue; }
+
       if (ctor === 'CSSPropertyRule') {
         if (varGraph && rule.name && rule.name.startsWith('--') && !isShadowVar(rule.name) && rule.initialValue) {
           const iv = rule.initialValue.trim();
@@ -775,10 +751,6 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
       }
       if (ctor === 'CSSCounterStyleRule' ||
           ctor === 'CSSFontFeatureValuesRule' || ctor === 'CSSPositionTryRule') continue;
-
-      if (ctor === 'CSSMediaRule') { walkMediaRule(rule, wrappers, parentSel); continue; }
-      if (ctor === 'CSSSupportsRule') { walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel); continue; }
-      if (ctor === 'CSSImportRule') { walkImportRule(rule, wrappers, parentSel); continue; }
 
       if (ctor === 'CSSLayerStatementRule' || Array.isArray(rule.nameList)) {
         if (rule.nameList && rule.nameList.length > 0) {
@@ -815,15 +787,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
 
       if ((ctor === 'CSSNestedDeclarations' || (t === 0 && !rule.selectorText && !rule.cssRules && rule.style)) && rule.style && parentSel) {
         const st = rule.style;
-        let nm = 0, fl = 0;
-        for (let j = 0, sl = st.length; j < sl; j++) {
-          const p = st[j];
-          if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) _cssomMatchedProps[nm++] = p;
-          else {
-            const code = CSSOM_PROP_CODE.get(p);
-            if (code !== undefined) { if (code > 0) { _cssomMatchedProps[nm++] = p; fl |= code >> 1; } else fl |= -code; }
-          }
-        }
+        const { n: nm, f: fl } = collectCssomMatchedProps(st);
         if (nm > 0) {
           const body = compileCssomStyleDecl(st, parentSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nm, fl);
           if (body) out.push(body);

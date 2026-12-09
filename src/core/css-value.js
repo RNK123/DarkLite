@@ -1,8 +1,9 @@
 // CSS declaration value rewriter: colors, gradients, box/text shadows, shorthands,
 // var() with demand-driven role tracking, light-dark(), color-mix(), and SVG data URIs.
 
-import { ROLE, getNamedColors, KEYWORD_PASSTHROUGH, shadowVarName, isShadowVar } from './constants.js';
+import { ROLE, KEYWORD_PASSTHROUGH, shadowVarName, isShadowVar } from './constants.js';
 import {
+  getNamedColors,
   parseColor,
   findMatchingParen,
   splitTopLevel,

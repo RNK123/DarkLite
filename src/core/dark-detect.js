@@ -256,42 +256,33 @@ const SAMPLE_TEXT_TAGS = new Set(['H1', 'H2', 'H3', 'P', 'A', 'SPAN', 'LI']);
 function sampleVisibleTextLum(doc, win, candidates, viewportCanvas) {
   const found = [];
   const bgCache = new Map();
+  const sampleEl = (el, useBgCache) => {
+    if (!el || !el.textContent || !el.textContent.trim()) return;
+    const cs = win.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) return;
+    const tc = parseColor(cs.color);
+    if (!tc || tc[3] < 0.35) return;
+    const bg = (useBgCache && bgCache.get(el.parentElement)) || getEffectiveBg(el, win, viewportCanvas);
+    if (useBgCache && el.parentElement && !bgCache.has(el.parentElement)) {
+      const ownBg = parseColor(cs.backgroundColor);
+      if (!ownBg || ownBg[3] <= 0.01) bgCache.set(el.parentElement, bg);
+    }
+    if (relativeLuminance(bg[0], bg[1], bg[2]) > 0.35) return;
+    found.push(relativeLuminance(tc[0], tc[1], tc[2]));
+  };
   const rootWalk = doc.body || doc.documentElement;
   if (rootWalk && typeof doc.createTreeWalker === 'function') {
     const walker = doc.createTreeWalker(rootWalk, NodeFilter.SHOW_ELEMENT);
-    let visited = 0;
-    let el;
+    let visited = 0, el;
     while ((el = walker.nextNode()) && found.length < 6 && visited < 120) {
       if (!SAMPLE_TEXT_TAGS.has(el.tagName)) continue;
       visited++;
-      if (!el.textContent || !el.textContent.trim()) continue;
-      const cs = win.getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) continue;
-      const tc = parseColor(cs.color);
-      if (!tc || tc[3] < 0.35) continue;
-      const bg = bgCache.get(el.parentElement) || getEffectiveBg(el, win, viewportCanvas);
-      if (el.parentElement && !bgCache.has(el.parentElement)) {
-        // Cache parent bg only when current element itself is transparent
-        const ownBg = parseColor(cs.backgroundColor);
-        if (!ownBg || ownBg[3] <= 0.01) bgCache.set(el.parentElement, bg);
-      }
-      if (relativeLuminance(bg[0], bg[1], bg[2]) > 0.35) continue;
-      found.push(relativeLuminance(tc[0], tc[1], tc[2]));
+      sampleEl(el, true);
     }
   } else {
     const queryEls = doc.querySelectorAll('main h1, main h2, main p, article p, h1, h2, h3, p, a, span, li');
     const maxScan = Math.min(queryEls.length, 48);
-    for (let i = 0; i < maxScan && found.length < 6; i++) {
-      const el = queryEls[i];
-      if (!el || !el.textContent || !el.textContent.trim()) continue;
-      const cs = win.getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) continue;
-      const tc = parseColor(cs.color);
-      if (!tc || tc[3] < 0.35) continue;
-      const bg = getEffectiveBg(el, win, viewportCanvas);
-      if (relativeLuminance(bg[0], bg[1], bg[2]) > 0.35) continue;
-      found.push(relativeLuminance(tc[0], tc[1], tc[2]));
-    }
+    for (let i = 0; i < maxScan && found.length < 6; i++) sampleEl(queryEls[i], false);
   }
   // Also check candidates' direct text colors if no leaf text found yet (e.g. shadow DOM / empty SPA mount)
   if (found.length === 0) {

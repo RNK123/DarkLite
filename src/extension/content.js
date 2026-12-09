@@ -1,7 +1,7 @@
 // Extension content script glue (works identically on Chromium MV3 & Firefox MV3).
 import { DEFAULT_CONFIG, mergeConfig, normalizeHost } from '../core/config.js';
 import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
-import { api, STORAGE_KEY, ND_STORE_KEY, storageGet, storageSet, sendRuntimeMessage } from './storage.js';
+import { api, STORAGE_KEY, ND_STORE_KEY, storageGet, storageGetKeys, storageSet, sendRuntimeMessage } from './storage.js';
 
 const ND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ND_MAX_ENTRIES = 250;
@@ -11,35 +11,10 @@ let ndCache = {};
 let lastContextTarget = null;
 let lastSyncCacheRaw = '';
 
-function loadConfig() {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (val) => {
-      if (settled) return;
-      settled = true;
-      resolve(val);
-    };
-    const parse = (data) => {
-      if (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object') {
-        ndCache = data[ND_STORE_KEY];
-      }
-      return mergeConfig(data && data[STORAGE_KEY]);
-    };
-    try {
-      const maybePromise = api.storage.local.get([STORAGE_KEY, ND_STORE_KEY], (data) => {
-        if (api.runtime.lastError) finish(mergeConfig(DEFAULT_CONFIG));
-        else finish(parse(data));
-      });
-      if (maybePromise && typeof maybePromise.then === 'function') {
-        maybePromise.then(
-          (data) => finish(parse(data)),
-          () => finish(mergeConfig(DEFAULT_CONFIG))
-        );
-      }
-    } catch {
-      finish(mergeConfig(DEFAULT_CONFIG));
-    }
-  });
+async function loadConfig() {
+  const data = await storageGetKeys([STORAGE_KEY, ND_STORE_KEY]);
+  if (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object') ndCache = data[ND_STORE_KEY];
+  return mergeConfig(data && data[STORAGE_KEY]);
 }
 
 function getHostDarkHint(key) {
@@ -85,27 +60,8 @@ function serializeSyncCache(cfg, host) {
     if (cfg.customCss['*']) hostCss['*'] = cfg.customCss['*'];
     if (host && cfg.customCss[host]) hostCss[host] = cfg.customCss[host];
   }
-  return JSON.stringify({
-    enabled: cfg.enabled,
-    mode: cfg.mode,
-    preset: cfg.preset,
-    bgColor: cfg.bgColor,
-    textColor: cfg.textColor,
-    brightness: cfg.brightness,
-    contrast: cfg.contrast,
-    sepia: cfg.sepia,
-    grayscale: cfg.grayscale,
-    imageDim: cfg.imageDim,
-    smartIcons: cfg.smartIcons,
-    listMode: cfg.listMode,
-    excludedSites: cfg.excludedSites,
-    includedSites: cfg.includedSites,
-    siteOverrides: cfg.siteOverrides,
-    customCss: hostCss,
-    autoDetectDark: cfg.autoDetectDark,
-    skipCanvasApps: cfg.skipCanvasApps,
-    schedule: cfg.schedule,
-  });
+  const { customCss: _c, ...rest } = cfg;
+  return JSON.stringify({ ...rest, customCss: hostCss });
 }
 
 function writeSyncCache(cfg, host) {

@@ -10,7 +10,7 @@
 import { mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.js';
 import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
 import { isDarkMonochromeRasterData } from '../core/raster-logo.js';
-import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly } from './storage.js';
+import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
 import { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
 import { getHostDeltas, putHostDelta, clearHostDeltas, hostDeltaCount } from './bg-host-cache.js';
 
@@ -24,12 +24,6 @@ try {
     });
   }
 } catch {}
-
-function pickLang(cfgLang) {
-  if (cfgLang === 'fr' || cfgLang === 'en') return cfgLang;
-  const nav = (typeof navigator !== 'undefined' && navigator.language) ? navigator.language.toLowerCase() : 'fr';
-  return nav.startsWith('en') ? 'en' : 'fr';
-}
 
 const ALARM_NAME = 'darklite_schedule_tick';
 const PERSIST_CACHE_NAME = 'darklite-cache-v1';
@@ -185,22 +179,20 @@ function getRawCache(url) {
   return hit ? hit.css : null;
 }
 
+function lruPut(map, max, key, val) {
+  if (map.has(key)) map.delete(key);
+  while (map.size >= max) map.delete(map.keys().next().value);
+  map.set(key, val);
+}
+
 function putCompiledCache(key, css, writePersist = true) {
   if (css.length > 2 * 1024 * 1024) return;
-  if (compiledCache.has(key)) compiledCache.delete(key);
-  while (compiledCache.size >= MAX_COMPILED_ENTRIES) {
-    compiledCache.delete(compiledCache.keys().next().value);
-  }
-  compiledCache.set(key, css);
+  lruPut(compiledCache, MAX_COMPILED_ENTRIES, key, css);
   if (writePersist) persistPut('compiled', key, css);
 }
 
 function putImgCache(key, verdict, writePersist = true) {
-  if (imgProbeCache.has(key)) imgProbeCache.delete(key);
-  while (imgProbeCache.size >= MAX_IMG_ENTRIES) {
-    imgProbeCache.delete(imgProbeCache.keys().next().value);
-  }
-  imgProbeCache.set(key, verdict);
+  lruPut(imgProbeCache, MAX_IMG_ENTRIES, key, verdict);
   if (writePersist && verdict !== undefined) {
     try { persistPut('img', key, JSON.stringify(verdict)); } catch {}
   }

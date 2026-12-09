@@ -38,18 +38,19 @@ export function resolveSiteState(config, host, opts = {}) {
   // Merge preset + global + per-site override into effective theme
   const presetId = (override && override.preset) || config.preset || 'default';
   const preset = PRESETS[presetId] || PRESETS.default;
+  const pick = (k, fb) => (override && override[k] !== undefined ? override[k] : (config[k] ?? fb));
   const theme = {
     mode: (override && override.mode) || config.mode || 'dynamic',
     preset: presetId,
     bgColor: (override && override.bgColor) || config.bgColor || preset.bgColor,
     textColor: (override && override.textColor) || config.textColor || preset.textColor,
-    brightness: (override && override.brightness !== undefined) ? override.brightness : (config.brightness ?? preset.brightness),
-    contrast: (override && override.contrast !== undefined) ? override.contrast : (config.contrast ?? preset.contrast),
-    sepia: (override && override.sepia !== undefined) ? override.sepia : (config.sepia ?? preset.sepia),
-    grayscale: (override && override.grayscale !== undefined) ? override.grayscale : (config.grayscale ?? preset.grayscale),
-    imageDim: (override && override.imageDim !== undefined) ? override.imageDim : (config.imageDim ?? 100),
-    smartIcons: (override && override.smartIcons !== undefined) ? override.smartIcons : !!config.smartIcons,
-    autoDetectDark: (override && override.autoDetectDark !== undefined) ? override.autoDetectDark : !!config.autoDetectDark,
+    brightness: pick('brightness', preset.brightness),
+    contrast: pick('contrast', preset.contrast),
+    sepia: pick('sepia', preset.sepia),
+    grayscale: pick('grayscale', preset.grayscale),
+    imageDim: pick('imageDim', 100),
+    smartIcons: pick('smartIcons', !!config.smartIcons),
+    autoDetectDark: pick('autoDetectDark', !!config.autoDetectDark),
   };
 
   if (!config.enabled) {
@@ -145,44 +146,28 @@ export function buildDynamicScriptRules(config) {
     return false;
   };
 
+  const addPatterns = (list, set, skipConflicts) => {
+    for (let i = 0; i < list.length; i++) {
+      const h = normalizeHost(list[i]);
+      if (!h || (skipConflicts && hasForcedConflict(h))) continue;
+      for (const mp of hostToMatchPatterns(h)) set.add(mp);
+    }
+  };
+
   if (config.listMode === 'include') {
     const matchSet = new Set();
-    const sources = [...(config.includedSites || []), ...forcedHosts];
-    for (let i = 0; i < sources.length; i++) {
-      for (const mp of hostToMatchPatterns(sources[i])) matchSet.add(mp);
-    }
-    if (matchSet.size === 0) {
-      return { register: false, matches: [], excludeMatches: [] };
-    }
+    addPatterns([...(config.includedSites || []), ...forcedHosts], matchSet, false);
+    if (matchSet.size === 0) return { register: false, matches: [], excludeMatches: [] };
     const excludeSet = new Set();
-    for (let i = 0; i < disabledOverrideHosts.length; i++) {
-      const dh = disabledOverrideHosts[i];
-      if (!hasForcedConflict(dh)) {
-        for (const mp of hostToMatchPatterns(dh)) excludeSet.add(mp);
-      }
-    }
-    return {
-      register: true,
-      matches: [...matchSet],
-      excludeMatches: [...excludeSet],
-    };
+    addPatterns(disabledOverrideHosts, excludeSet, true);
+    return { register: true, matches: [...matchSet], excludeMatches: [...excludeSet] };
   }
 
-  // Exclude mode: match all URLs, exclude explicitly excluded sites, disabled overrides, and canvas apps
   const excludeSet = new Set();
-  const rawExcludes = [
+  addPatterns([
     ...(config.excludedSites || []),
     ...disabledOverrideHosts,
     ...(config.skipCanvasApps ? CANVAS_APP_HOSTS : []),
-  ];
-  for (let i = 0; i < rawExcludes.length; i++) {
-    const eh = normalizeHost(rawExcludes[i]);
-    if (!eh || hasForcedConflict(eh)) continue;
-    for (const mp of hostToMatchPatterns(eh)) excludeSet.add(mp);
-  }
-  return {
-    register: true,
-    matches: ['<all_urls>'],
-    excludeMatches: [...excludeSet],
-  };
+  ], excludeSet, true);
+  return { register: true, matches: ['<all_urls>'], excludeMatches: [...excludeSet] };
 }

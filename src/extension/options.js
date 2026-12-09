@@ -316,16 +316,17 @@ async function init() {
       showToast(dict.telCopied || 'Copied');
     } catch {}
   });
-  $('btnTelExport').addEventListener('click', async () => {
-    const report = lastTelemetryReport || await sendRuntimeMessage({ type: 'GET_TELEMETRY' });
-    if (!report) return;
-    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
+  const downloadJson = (data, filename) => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `darklite-telemetry-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  $('btnTelExport').addEventListener('click', async () => {
+    const report = lastTelemetryReport || await sendRuntimeMessage({ type: 'GET_TELEMETRY' });
+    if (report) downloadJson(report, `darklite-telemetry-${new Date().toISOString().slice(0, 10)}.json`);
   });
   $('btnTelClear').addEventListener('click', async () => {
     const report = await sendRuntimeMessage({ type: 'CLEAR_TELEMETRY' });
@@ -337,15 +338,7 @@ async function init() {
     refreshCacheStats();
   });
 
-  $('btnExport').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'darklite-settings.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
+  $('btnExport').addEventListener('click', () => downloadJson(config, 'darklite-settings.json'));
 
   $('btnImport').addEventListener('click', () => $('fileImport').click());
   $('fileImport').addEventListener('change', async (e) => {

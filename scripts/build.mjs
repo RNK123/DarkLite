@@ -103,6 +103,10 @@ function compactJs(src, transformOpts = null) {
   return out;
 }
 
+function compactHtml(src) {
+  return src.replace(/<!--[\s\S]*?-->/g, '').replace(/>\s+</g, '><').trim();
+}
+
 function compactCss(src) {
   return src
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -468,8 +472,8 @@ function build() {
 
   const popupCss = compactCss(fs.readFileSync(path.join(SRC, 'extension', 'popup.css'), 'utf8'));
   const optionsCss = compactCss(fs.readFileSync(path.join(SRC, 'extension', 'options.css'), 'utf8'));
-  const popupHtml = fs.readFileSync(path.join(SRC, 'extension', 'popup.html'), 'utf8');
-  const optionsHtml = fs.readFileSync(path.join(SRC, 'extension', 'options.html'), 'utf8');
+  const popupHtml = compactHtml(fs.readFileSync(path.join(SRC, 'extension', 'popup.html'), 'utf8'));
+  const optionsHtml = compactHtml(fs.readFileSync(path.join(SRC, 'extension', 'options.html'), 'utf8'));
 
   for (const [targetDir, manifestName] of [
     [chrDir, 'manifest.chromium.json'],

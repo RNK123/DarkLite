@@ -1,18 +1,14 @@
 # HANDOFF — DarkLite
 
 ## Done
-- **CSS Compiler & Color Pipeline Overhaul (`css-text-parser.js`, `sheet-text.js`, `sheet-template.js`, `sheet-decl.js`, `sheet-engine.js`, `sheet-base-css.js`, `var-graph.js`, `color-math.js`, `css-value.js`)**:
-  - Eliminated O(N²) `indexOf('(')` in `scanFlatBodySlice` (bounded single-pass charCode loop with depth/quote tracking) and O(N²) `lastIndexOf(';')` in `sheet-text.js` flat scanner; tightened `COLOR_JUMP_RE` and routed quote-only blocks through the flat fast path.
-  - Expanded `canCacheBody` (flat + streaming, 4096 FIFO cap) to cache `DF_BG + DF_BORDER_*`, `DF_BORDER_COLOR`, `DF_BORDER_SIDE_MULTI`, `DF_BG_CLIP`, and `DF_SHADOW` (with `nc` guard); extracted `src/core/sheet-template.js` (`compileFromTemplate`, `groupEmittedRules`).
-  - Fixed `seen.bgImg` poisoning on solid `background: #hex` (`cacheTag === 3`), guarded `getMaterialIconFilter` on `.png`/`.svg`, reused `_geomZeroScratch`, merged adjacent CSSOM `@media`/`@supports`/`@layer` blocks, rounded `trgb` in `buildOverlayCss`, hoisted `compRatio` in `color-math.js`, raised `svgUriCache` to 512, and cached `VarGraph` `wKey`/`gKey`.
-- **Inline, Shadow DOM, Startup & Caching (`inline-engine.js`, `inline-style.js`, `inline-logos.js`, `engine.js`, `engine-dom.js`, `engine-shadow.js`, `engine-sheets.js`, `engine-curtain.js`, `content.js`, `page-hook.js`, `background.js`, `build.mjs`)**:
-  - Fixed `background.js` `resolveCssRequest` `rawL1Entry.css` L1 RAM cache bug; folded all 17 `ROLE.*` bits in `scripts/build.mjs`.
-  - Decoupled `_ensureLogoMixin()` from `_ensurePostPaintMixins()`, deferred `_ensureDomObserver()` until after `_scanInitialDom()`, added `COLOR_STYLE_ATTR_RE` pre-filter, O(1) `getElementsByTagName` QSA gates, `page-hook.js` append-length cache + `__dlVer` stamping, `_usePageArray` caching in `_setAdopted`, `hashStyleNode` zero-copy `<style>` hashing, `performance.getEntriesByName` pre-failed `<link>` curtain release, and skipped `GET_HOST_DELTAS` stall when `startedFromCache`.
+- **Codebase & Bundle Size Reduction (4-Wave Refactoring)**:
+  - **Dead code & decoupling**: Removed unused `sheet-template.js` (134 lines), `hashStyleNode`, `_scanShadowRoots`, `processSync` fallback, `isInsideAuditUi`, and unused exports/fields; decoupled `color-parse.js` (moved `relativeLuminance`, `contrastRatio`, `formatCssColor`, `compositeOver`, `getNamedColors`) and `config.js`/`sheet-base-css.js` (`isCanvasApp`, `getSiteFixCss`) so `audit-overlay.js`, `popup.js`, and `background.js` drop unused transitive modules.
+  - **CSS compiler & color pipeline**: Unified `css-text-parser.js` flat-rule dispatch, `scanFlatBodySlice`, and `stripImportant` (eliminating >900-line lint warning); shared `BORDER_SIDE_IDX`, `flushBorderSides`, `readSeenMask`, `applySeenMask`, `shouldSuppressReset`, `makeVarCap` in `sheet-decl.js`; compacted `color-math.js`, `color-parse.js`, `css-value.js`, `var-graph.js`, `dark-detect.js`, `site-rules.js`, `config.js` (`mkPreset`), and `constants.js`.
+  - **Engine & inline mixins**: Shared `_removeAdoptedSheet`, `_applyNativeDarkRecheck`, `_setEntryDelta`, `_clearAppendSheet`, `_isActiveStyleLink`, `_readRawSessionEntry`, `_makeRemoteCompileOpts`, `_applyOpts`, `_resolveHttpUrl`, `_cachedImageProbe`, `_snapshotTempRestore`, `_buildOverlapRegion`, and `inline-ui-icons.js` helpers.
+  - **Extension & build**: Unified WebExtension callback/Promise wrappers (`callWebExt`, `storageGetKeys`, `storageSetObj`, `pickLang`) in `storage.js`; compacted `popup.js`, `options.js`, `content.js`, `background.js`, `bg-telemetry.js`, `audit-overlay.js`; unified `build.mjs` + `minify-mangle.mjs` JS tokenizer, mangled `early-curtain.js` & `page-hook.js`, and added `compactHtml`.
 
 ## Current state
-- **Build & Lint**: `dist/chromium/` & `dist/firefox/` (`352.8 KB` `content.js`, `196.6 KB` zip/xpi); `node scripts/lint.mjs` 0 errors, 1 warning (`css-text-parser.js` 916 lines).
-- **Tests**: **135/135 unit tests**, **15/15 Chromium CDP E2E**, **Chromium reload-cache & 9/9 v1.30 MV3**, **9/9 Firefox 160 E2E**, and **10/10 Pillow visual checks** (`0.000/255` diff on photos & already-dark) passing.
-- **Benchmarks (`tests/e2e/benchmark.mjs`)**: `news-portal` `2.40 ms` engine (`3.80 ms` total), `tailwind-shadcn` `1.70 ms` (`2.80 ms`), `spa-shadow-dom` `2.60 ms` (`5.40 ms`), `stress-10k` `6.90 ms` engine (`21.40 ms` total, `1.74x` vs naive clone), `rethemeMs` **`32.70 ms -> 24.90 ms`**.
-
-## Next
-- Reload `dist/firefox/` or `dist/chromium/` in browser and verify live telemetry via `node scripts/read-telemetry.mjs`.
+- **Source (`src/` + `scripts/`)**: `21,671L / 856,574B` (down from `22,892L / 901,625B`, **-1,221 lines / -45.1 KB**).
+- **Dist (`dist/chromium/` & `dist/firefox/`)**: `content.js` `336.0 KB` (was `361.5 KB`), `audit-overlay.js` `45.5 KB` (was `68.0 KB`), `background.js` `34.0 KB` (was `38.9 KB`), `popup.js` `22.3 KB` (was `30.6 KB`), `options.js` `20.7 KB` (was `21.9 KB`), `early-curtain.js` `6.0 KB` (was `6.5 KB`), `page-hook.js` `3.0 KB` (was `4.0 KB`), `zip`/`xpi` `185.6 KB` (was `201.3 KB`).
+- **Tests & Lint**: `node scripts/lint.mjs` **0 errors, 0 warnings**; **135/135 unit**, **15/15 Chromium CDP E2E**, **4/4 reload-cache**, **9/9 v1.30 MV3**, **9/9 Firefox 160 E2E**, **10/10 Pillow visual checks** passing.
+- **Benchmarks**: `news-portal` `2.30 ms`, `tailwind-shadcn` `1.70 ms`, `spa-shadow-dom` `2.30 ms`, `stress-10k` `6.20 ms` (`19.30 ms` total), `rethemeMs` `21.90 ms`.

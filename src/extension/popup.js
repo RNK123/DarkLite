@@ -1,7 +1,7 @@
 // Ultra-light zero-framework DarkLite popup controller.
 import { DEFAULT_CONFIG, PRESETS, mergeConfig, normalizeHost, hostMatchesPattern, isCanvasApp } from '../core/config.js';
 import { pickLang, applyI18n } from './i18n.js';
-import { api, storageGet, storageSet, sendRuntimeMessage } from './storage.js';
+import { api, storageGet, storageSet, sendRuntimeMessage, callWebExt } from './storage.js';
 
 let config = mergeConfig(DEFAULT_CONFIG);
 let dict = {};
@@ -23,36 +23,14 @@ const SLIDER_BINDINGS = [
 ];
 
 function queryTabState(tabId) {
-  return new Promise((resolve) => {
-    if (!tabId) return resolve(null);
-    try {
-      const p = api.tabs.sendMessage(tabId, { type: 'GET_STATE' }, (resp) => {
-        if (api.runtime.lastError) resolve(null);
-        else resolve(resp || null);
-      });
-      if (p && typeof p.then === 'function') p.then(resolve, () => resolve(null));
-    } catch {
-      resolve(null);
-    }
-  });
+  return tabId ? callWebExt(api.tabs.sendMessage, api.tabs, null, tabId, { type: 'GET_STATE' }) : Promise.resolve(null);
 }
 
 function sendPreview(cfg) {
   if (!activeTab || !activeTab.id) return;
-  try {
-    const p = api.tabs.sendMessage(activeTab.id, { type: 'PREVIEW_CONFIG', config: cfg }, (resp) => {
-      if (!api.runtime.lastError && resp) {
-        tabState = resp;
-        renderStatus();
-        renderPerf();
-      }
-    });
-    if (p && typeof p.then === 'function') {
-      p.then((resp) => {
-        if (resp) { tabState = resp; renderStatus(); renderPerf(); }
-      }, () => {});
-    }
-  } catch {}
+  callWebExt(api.tabs.sendMessage, api.tabs, null, activeTab.id, { type: 'PREVIEW_CONFIG', config: cfg }).then((resp) => {
+    if (resp) { tabState = resp; renderStatus(); renderPerf(); }
+  });
 }
 
 function scheduleSave(immediate = false) {
@@ -160,79 +138,30 @@ function renderStatus() {
   }
 
   btn.disabled = false;
+  const setSt = (d, t, b, bc = 'site-btn') => {
+    dot.className = d; txt.textContent = t; btn.textContent = b; btn.className = bc;
+  };
 
   if (tabState) {
     if (tabState.active) {
-      dot.className = 'dot ok';
       const ms = tabState.metrics ? tabState.metrics.initMs : 0;
-      txt.textContent = `${dict.statusActive} · ${ms.toFixed(1)} ms`;
-      btn.textContent = dict.btnDisableSite;
-      btn.className = 'site-btn on';
-      return;
+      return setSt('dot ok', `${dict.statusActive} · ${ms.toFixed(1)} ms`, dict.btnDisableSite, 'site-btn on');
     }
-    if (tabState.status === 'paused-native-dark') {
-      dot.className = 'dot nat';
-      txt.textContent = dict.statusNative;
-      btn.textContent = dict.btnForceSite;
-      btn.className = 'site-btn';
-      return;
-    }
-    if (tabState.reason === 'canvas-app') {
-      dot.className = 'dot warn';
-      txt.textContent = dict.statusCanvas;
-      btn.textContent = dict.btnForceSite;
-      btn.className = 'site-btn';
-      return;
-    }
-    if (tabState.reason === 'schedule-off') {
-      dot.className = 'dot warn';
-      txt.textContent = dict.statusSchedule;
-      btn.textContent = dict.btnForceSite;
-      btn.className = 'site-btn';
-      return;
-    }
-    if (tabState.reason === 'not-included') {
-      dot.className = 'dot';
-      txt.textContent = dict.statusNotIncluded;
-      btn.textContent = dict.btnEnableSite;
-      btn.className = 'site-btn';
-      return;
-    }
-    if (tabState.reason === 'site-excluded') {
-      dot.className = 'dot';
-      txt.textContent = dict.statusExcluded;
-      btn.textContent = dict.btnEnableSite;
-      btn.className = 'site-btn';
-      return;
-    }
+    if (tabState.status === 'paused-native-dark') return setSt('dot nat', dict.statusNative, dict.btnForceSite);
+    if (tabState.reason === 'canvas-app') return setSt('dot warn', dict.statusCanvas, dict.btnForceSite);
+    if (tabState.reason === 'schedule-off') return setSt('dot warn', dict.statusSchedule, dict.btnForceSite);
+    if (tabState.reason === 'not-included') return setSt('dot', dict.statusNotIncluded, dict.btnEnableSite);
+    if (tabState.reason === 'site-excluded') return setSt('dot', dict.statusExcluded, dict.btnEnableSite);
   }
 
-  // Fallback when content script is not loaded in this tab (e.g. excluded via dynamic scripting, canvas app, or pre-install tab)
   const isNotIncluded = !isForced && config.listMode === 'include' && !config.includedSites.some((p) => hostMatchesPattern(currentHost, p));
   const isExcluded = isSiteOff || (!isForced && config.listMode === 'exclude' && config.excludedSites.some((p) => hostMatchesPattern(currentHost, p)));
   const isCanvas = !isForced && config.skipCanvasApps && isCanvasApp(currentHost);
 
-  if (isCanvas) {
-    dot.className = 'dot warn';
-    txt.textContent = dict.statusCanvas;
-    btn.textContent = dict.btnForceSite;
-    btn.className = 'site-btn';
-  } else if (isNotIncluded) {
-    dot.className = 'dot';
-    txt.textContent = dict.statusNotIncluded;
-    btn.textContent = dict.btnEnableSite;
-    btn.className = 'site-btn';
-  } else if (isExcluded) {
-    dot.className = 'dot';
-    txt.textContent = dict.statusExcluded;
-    btn.textContent = dict.btnEnableSite;
-    btn.className = 'site-btn';
-  } else {
-    dot.className = 'dot warn';
-    txt.textContent = dict.statusReadyToInject;
-    btn.textContent = dict.btnApplyNow;
-    btn.className = 'site-btn on';
-  }
+  if (isCanvas) setSt('dot warn', dict.statusCanvas, dict.btnForceSite);
+  else if (isNotIncluded) setSt('dot', dict.statusNotIncluded, dict.btnEnableSite);
+  else if (isExcluded) setSt('dot', dict.statusExcluded, dict.btnEnableSite);
+  else setSt('dot warn', dict.statusReadyToInject, dict.btnApplyNow, 'site-btn on');
 }
 
 function renderControls() {
@@ -464,23 +393,16 @@ async function init() {
     });
   }
 
-  $('pColBg').addEventListener('input', (e) => {
-    const target = getTargetObj();
-    target.bgColor = e.target.value;
-    target.preset = 'custom';
-    $('pHexBg').textContent = e.target.value;
-    $('presetsGrid').querySelectorAll('.preset-chip').forEach((el) => el.classList.remove('active'));
-    scheduleSave(false);
-  });
-
-  $('pColText').addEventListener('input', (e) => {
-    const target = getTargetObj();
-    target.textColor = e.target.value;
-    target.preset = 'custom';
-    $('pHexText').textContent = e.target.value;
-    $('presetsGrid').querySelectorAll('.preset-chip').forEach((el) => el.classList.remove('active'));
-    scheduleSave(false);
-  });
+  for (const [elId, hexId, key] of [['pColBg', 'pHexBg', 'bgColor'], ['pColText', 'pHexText', 'textColor']]) {
+    $(elId).addEventListener('input', (e) => {
+      const target = getTargetObj();
+      target[key] = e.target.value;
+      target.preset = 'custom';
+      $(hexId).textContent = e.target.value;
+      $('presetsGrid').querySelectorAll('.preset-chip').forEach((el) => el.classList.remove('active'));
+      scheduleSave(false);
+    });
+  }
 
   $('btnQuickCssApply').addEventListener('click', () => {
     const key = getQuickCssKey();

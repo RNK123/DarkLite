@@ -7,7 +7,7 @@ Dynamic dark-mode browser extension for Chromium & Firefox MV3 (OKLab perceptual
 - Lint: `node scripts/lint.mjs` (syntax, JSON, relative imports, MV3-unsafe/bug patterns)
 - Unit tests: `bg-build node --test tests/unit/*.test.mjs`
 - Targeted test: `node --test tests/unit/<name>.test.mjs`
-- Benchmarks: `bg-build node tests/e2e/benchmark.mjs`
+- Benchmarks: `bench-run node tests/e2e/benchmark.mjs` (Teamwork scalar score: `bench-run node scripts/bench-teamwork.mjs`)
 - E2E / visual: `bg-build node tests/e2e/cdp-test.mjs` (verifies page/SW/options console & `GET_TELEMETRY`), `bg-build node tests/e2e/firefox-test.mjs`, `python3 tests/e2e/verify-screenshots.py`
 - Live browser telemetry (Firefox/Brave/Helium): `node scripts/read-telemetry.mjs [--browser=all|firefox|brave|helium] [--json]`
 - Multi-site live audit: `bg-build node tests/e2e/audit-crawler.mjs --compare-baseline` (report in `tests/e2e/audit-report/REPORT.md`)

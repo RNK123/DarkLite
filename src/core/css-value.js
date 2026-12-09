@@ -21,7 +21,10 @@ const COLOR_FN_SET = new Set([
 const GRADIENT_FN_SET = new Set([
   'linear-gradient', 'radial-gradient', 'conic-gradient',
   'repeating-linear-gradient', 'repeating-radial-gradient', 'repeating-conic-gradient',
-  '-webkit-linear-gradient', '-webkit-radial-gradient', '-webkit-repeating-linear-gradient', '-webkit-gradient',
+  '-webkit-linear-gradient', '-webkit-radial-gradient', '-webkit-repeating-linear-gradient', '-webkit-repeating-radial-gradient', '-webkit-gradient',
+  '-moz-linear-gradient', '-moz-radial-gradient', '-moz-repeating-linear-gradient', '-moz-repeating-radial-gradient',
+  '-o-linear-gradient', '-o-radial-gradient', '-o-repeating-linear-gradient', '-o-repeating-radial-gradient',
+  '-ms-linear-gradient', '-ms-radial-gradient', '-ms-repeating-linear-gradient', '-ms-repeating-radial-gradient',
 ]);
 
 const SHADOW_LEN_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|pt|cm|mm|in|vw|vh|%)?$/i;

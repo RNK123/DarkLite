@@ -20,6 +20,32 @@ describe('rewriteCssValue', () => {
     assert.ok(r2.value.includes('transparent 70%'));
   });
 
+  it('rewrites vendor-prefixed -moz-/-webkit-/-o-/-ms- gradients (incl. Firefox legacy 3-column layouts like blog.adafruit.com)', () => {
+    const adafruit = rewriteCssValue(
+      '-moz-linear-gradient(left, rgb(255, 255, 255) 0%, rgb(255, 255, 255) 66.6667%, rgb(0, 0, 0) 66.6667%, rgb(0, 0, 0) 95%, rgb(0, 98, 199) 95%, rgb(0, 98, 199) 100%)',
+      ROLE.BG_IMG,
+      tr,
+    );
+    assert.equal(adafruit.changed, true);
+    assert.ok(adafruit.value.startsWith('-moz-linear-gradient(left, #'), `Expected darkened -moz-linear-gradient, got: ${adafruit.value}`);
+    assert.ok(!adafruit.value.includes('255, 255, 255'), `Pure white stop leaked: ${adafruit.value}`);
+    assert.ok(adafruit.value.includes('66.6667%') && adafruit.value.includes('95%'));
+
+    for (const fn of [
+      '-moz-radial-gradient',
+      '-moz-repeating-linear-gradient',
+      '-moz-repeating-radial-gradient',
+      '-webkit-repeating-radial-gradient',
+      '-o-linear-gradient',
+      '-ms-linear-gradient',
+    ]) {
+      const r = rewriteCssValue(`${fn}(left, #ffffff 0%, #f0f0f0 100%)`, ROLE.BG_IMG, tr);
+      assert.equal(r.changed, true, `${fn} must be rewritten`);
+      assert.ok(r.value.startsWith(`${fn}(left, #`), `Unexpected ${fn} output: ${r.value}`);
+      assert.ok(!r.value.includes('#ffffff'), `White stop leaked in ${fn}: ${r.value}`);
+    }
+  });
+
   it('deepens dark drop shadows and tones white highlight ring shadows', () => {
     const r = rewriteCssValue('0 4px 12px rgba(0, 0, 0, 0.15), inset 0 1px 0 #ffffff', ROLE.SHADOW, tr);
     assert.equal(r.changed, true);

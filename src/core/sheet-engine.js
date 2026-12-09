@@ -75,7 +75,7 @@ const F_MASK = 4096;
 const F_PAINT_ORDER = 8192;
 const F_COLOR_SCHEME = 16384;
 const F_BORDER_MASK = F_BT | F_BR | F_BB | F_BL;
-const F_COMPLEX_MASK = F_BG_IMG | F_SHADOW | F_STROKE | F_FILL | F_BORDER_MASK | F_DIM | F_BG_CLIP | F_MASK | F_PAINT_ORDER;
+const F_COMPLEX_MASK = F_BG_IMG | F_SHADOW | F_STROKE | F_FILL | F_BORDER_MASK | F_BG_CLIP | F_MASK | F_PAINT_ORDER;
 
 // Positive = matched color/meta prop (flags in bits >> 1); negative = geometry/context-only prop
 const CSSOM_PROP_CODE = new Map();
@@ -205,9 +205,9 @@ function collectCssomMatchedProps(style) {
 }
 
 function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags) {
-  // Fast path (~80% of matching rules): no shadows, gradients/bg-images, SVG, borders, masks, bg-clip, or geometry!
+  // Fast path (~80% of matching rules): no shadows, gradients/bg-images, SVG, borders, masks, bg-clip, or bg+dim!
   // Kept tiny so V8/SpiderMonkey JIT-compile it immediately on cold page load.
-  if ((flags & F_COMPLEX_MASK) === 0) {
+  if ((flags & F_COMPLEX_MASK) === 0 && !((flags & F_DIM) && (flags & F_BG_COLOR))) {
     let body = '';
     for (let i = 0; i < nMatched; i++) {
       const prop = _cssomMatchedProps[i];
@@ -323,10 +323,12 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
     }
   }
 
+  let preBgColor = null;
   let ruleBgRaw = '';
   let ruleBgRgb = null;
   if (hasBgColorProp && hasBorderColor) {
-    const rawBg = (style.getPropertyValue('background-color') || '').trim().toLowerCase();
+    preBgColor = style.getPropertyValue('background-color');
+    const rawBg = (preBgColor || '').trim().toLowerCase();
     if (rawBg && rawBg !== 'initial' && rawBg !== 'transparent' && rawBg !== 'rgba(0, 0, 0, 0)') {
       ruleBgRaw = rawBg;
       if (rawBg.indexOf('var(') === -1) ruleBgRgb = parseColor(rawBg);
@@ -346,7 +348,8 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   if (hasBgImgProp && opts && opts.smartIcons) {
     let hasOwnBgOrColor = hasTextColorProp;
     if (!hasOwnBgOrColor && hasBgColorProp) {
-      const bgc = (style.getPropertyValue('background-color') || '').trim().toLowerCase();
+      if (preBgColor === null) preBgColor = style.getPropertyValue('background-color');
+      const bgc = (preBgColor || '').trim().toLowerCase();
       if (bgc && bgc !== 'initial' && bgc !== 'transparent' && bgc !== 'rgba(0, 0, 0, 0)') hasOwnBgOrColor = true;
     }
     skipIconFilter = shouldSkipMaterialIconFilter(selector, hasOwnBgOrColor);
@@ -383,7 +386,8 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
 
     // Reuse pre-scanned property values without crossing back into C++/Xray CSSOM!
     let val;
-    if (prop === 'border-top-color' && preBtc !== null) val = preBtc;
+    if (prop === 'background-color' && preBgColor !== null) val = preBgColor;
+    else if (prop === 'border-top-color' && preBtc !== null) val = preBtc;
     else if (prop === 'border-right-color' && preBrc !== null) val = preBrc;
     else if (prop === 'border-bottom-color' && preBbc !== null) val = preBbc;
     else if (prop === 'border-left-color' && preBlc !== null) val = preBlc;

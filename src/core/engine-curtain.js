@@ -116,6 +116,7 @@ export const curtainMethods = {
           ? this.inlineEngine.withOriginalRoot(this.doc, () => isPageNativelyDark(this.doc, this.win))
           : isPageNativelyDark(this.doc, this.win);
         if (darkCheck.isDark) return { kind: 'dark', reason: darkCheck.reason };
+        if (!force && darkCheck.uncertain && this.doc.readyState === 'loading') return { kind: 'wait' };
         return { kind: 'light', checked: true };
       }
       return { kind: 'light', checked: false };

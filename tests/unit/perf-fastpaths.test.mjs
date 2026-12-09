@@ -7,6 +7,7 @@ import { compileCssText, compileCssomSheet } from '../../src/core/sheet-engine.j
 import { isForcedColorsOnlyMedia } from '../../src/core/sheet-decl.js';
 import { scanCssText } from '../../src/core/css-text-parser.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
+import { isPageNativelyDark } from '../../src/core/dark-detect.js';
 
 describe('Performance fast-path parity (zero compromise)', () => {
   it('streaming compiler matches full scanCssText AST output byte-for-byte', () => {
@@ -368,5 +369,60 @@ describe('Performance fast-path parity (zero compromise)', () => {
     vg2.addUse('--fg', ROLE.TEXT);
 
     assert.equal(vg2.emitCss(tr), vg1.emitCss(tr), 'Imported defs must reproduce exact VarGraph CSS');
+  });
+
+  it('compileCssomSheet reads background-color at most once per bg+border rule and keeps color+width on fast path', () => {
+    const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const vg = new VarGraph();
+    let bgColorReads = 0;
+    const makeStyle = (entries) => {
+      const map = new Map(entries);
+      const keys = Array.from(map.keys());
+      const st = {
+        length: keys.length,
+        getPropertyValue: (p) => {
+          if (p === 'background-color') bgColorReads++;
+          return map.get(p) || '';
+        },
+        getPropertyPriority: () => '',
+      };
+      keys.forEach((k, idx) => { st[idx] = k; });
+      return st;
+    };
+    const sheet = {
+      media: null,
+      href: '',
+      cssRules: [
+        { type: 1, selectorText: '.card', style: makeStyle([['background-color', 'rgb(255, 255, 255)'], ['border-top-color', 'rgb(229, 231, 235)']]) },
+        { type: 1, selectorText: '.label', style: makeStyle([['color', 'rgb(17, 24, 39)'], ['width', '120px']]) },
+      ],
+    };
+    const res = compileCssomSheet(sheet, 1, tr, vg, { smartIcons: true });
+    assert.equal(bgColorReads, 1, 'background-color should be read only once per bg+border rule');
+    assert.match(res.css, /\.card\{background-color:#[0-9a-f]{6};border-top-color:#[0-9a-f]{6};\}/);
+    assert.match(res.css, /\.label\{color:#[0-9a-f]{6};\}/);
+  });
+
+  it('isPageNativelyDark marks unstyled empty SPA shell as uncertain so loading probe waits instead of false-starting', () => {
+    const html = { nodeType: 1, tagName: 'HTML', getAttribute: () => null, hasAttribute: () => false, className: '' };
+    const body = { nodeType: 1, tagName: 'BODY', getAttribute: () => null, hasAttribute: () => false, className: '', childElementCount: 1 };
+    const doc = {
+      documentElement: html,
+      body,
+      head: { querySelectorAll: () => [] },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      elementFromPoint: () => body,
+    };
+    const win = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      matchMedia: () => ({ matches: false }),
+      getComputedStyle: () => ({ backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', colorScheme: 'normal', color: 'rgb(0, 0, 0)' }),
+    };
+    const res = isPageNativelyDark(doc, win);
+    assert.equal(res.isDark, false);
+    assert.equal(res.uncertain, true);
+    assert.equal(res.reason, 'unstyled-empty');
   });
 });

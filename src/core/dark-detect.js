@@ -464,5 +464,9 @@ export function isPageNativelyDark(doc, win) {
     return { isDark: true, reason: 'meta-color-scheme' };
   }
 
+  if (unstyledCanvas && viewportHitCount === 0 && candidates.length <= 1) {
+    return { isDark: false, reason: 'unstyled-empty', uncertain: true };
+  }
+
   return { isDark: false, reason: 'light' };
 }

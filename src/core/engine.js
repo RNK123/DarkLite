@@ -480,14 +480,18 @@ export class DarkLiteEngine {
     const prefersDark = this._prefersDark();
     const resolved = resolveSiteState(this.config, this.host, { prefersDark });
     if (this.active && this.mode === 'dynamic') {
-      const sheetsChanged = this._syncAllDocumentSheets();
-      // Only re-probe native dark at window.load if never checked, or if new stylesheets/theme attrs arrived!
-      if (resolved.theme.autoDetectDark && resolved.reason !== 'site-forced' && this.doc.body && (!this.nativeDarkChecked || this._probeDirty || sheetsChanged)) {
+      const hasNewSheets = !!(this.doc.styleSheets && this.doc.styleSheets.length > this.sheetEntries.size);
+      // Re-probe native dark BEFORE compiling late-arriving stylesheets so dark sites never waste 20-40ms!
+      if (resolved.theme.autoDetectDark && resolved.reason !== 'site-forced' && this.doc.body && (!this.nativeDarkChecked || this._probeDirty || hasNewSheets)) {
         this.nativeDarkChecked = true;
         this._probeDirty = false;
-        if (this._applyNativeDarkRecheck(false)) return;
+        if (this._applyNativeDarkRecheck(false)) {
+          this.removeEarlyCurtain();
+          return;
+        }
         this._writeHostHint('l');
       }
+      const sheetsChanged = this._syncAllDocumentSheets();
       this._flushVarSheet();
       this._commitAdoptedOrder();
       if (this.doc.body && !this._initialDomScanned) {

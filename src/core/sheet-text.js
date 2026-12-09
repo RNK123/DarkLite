@@ -153,11 +153,13 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     let hasDoubleBorder = false;
     let hasFullBorderDecl = false;
 
+    let bgClipImp = false;
     for (let i = 0; i < nDecls; i++) {
       const p = decls[i][0];
       const v = decls[i][1];
       if ((p === 'background-clip' || p === '-webkit-background-clip') && v === 'text') {
         isTextClip = true;
+        if (decls[i][2]) bgClipImp = true;
       } else if (p === '_mask-icon') {
         isMaskIconRule = true;
       } else if ((p === 'box-shadow' || p === '-webkit-box-shadow') && hasElevatedDropShadow(v)) {
@@ -211,6 +213,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       : opts;
 
     let body = '';
+    let emittedBgShorthand = false;
     const b = [null, null, null, null];
     for (let i = 0; i < nDecls; i++) {
       const [prop, val, imp] = decls[i];
@@ -274,6 +277,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           : opts;
       const decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
       if (!decl) continue;
+      if (prop === 'background' && decl.startsWith('background:')) {
+        emittedBgShorthand = true;
+        if (imp) bgClipImp = true;
+      }
       const si = BORDER_SIDE_IDX[prop];
       if (si !== undefined) b[si] = decl.slice(prop.length + 1);
       else {
@@ -285,6 +292,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         body += decl;
       }
+    }
+    if (isTextClip && emittedBgShorthand) {
+      const cImp = bgClipImp ? '!important' : '';
+      body += `-webkit-background-clip:text${cImp};background-clip:text${cImp};`;
     }
     return body + flushBorderSides(b);
   }

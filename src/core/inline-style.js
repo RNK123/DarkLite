@@ -284,7 +284,7 @@ export const inlineStyleMethods = {
         }
       }
 
-      let effRole = isTextClip && (prop === 'background-image' || prop === 'background') ? ROLE.TEXT : role;
+      let effRole = isTextClip && (prop === 'background-image' || prop === 'background' || prop === 'background-color') ? ROLE.TEXT : role;
       if (isMaskIcon && (prop === 'background-color' || prop === 'background')) {
         effRole = ROLE.TEXT;
       } else if (isThinBar && (prop === 'background-color' || prop === 'background')) {
@@ -359,7 +359,14 @@ export const inlineStyleMethods = {
         const shPrio = style.getPropertyPriority(sh);
         const res = rewriteCssValue(shVal, effShRole, this.transformer, onVarUse, opts);
         if (res.changed && res.value !== shVal) {
+          const clipPrio = isTextClip && sh === 'background'
+            ? (style.getPropertyPriority('background-clip') || style.getPropertyPriority('-webkit-background-clip') || shPrio)
+            : '';
           this._writeInlineProp(el, sh, res.value, shPrio, shVal, shPrio, true);
+          if (isTextClip && sh === 'background') {
+            style.setProperty('-webkit-background-clip', 'text', clipPrio);
+            style.setProperty('background-clip', 'text', clipPrio);
+          }
           mutated = true;
         }
       }

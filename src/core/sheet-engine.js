@@ -528,10 +528,17 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
         const rewritten = rewriteDeclaration(sh, shVal, imp, transformer, onVarUse, shOpts, roleOverride, seen);
         if (rewritten) {
           body += rewritten;
+          const emittedBgSh = sh === 'background' && rewritten.startsWith('background:');
+          if (emittedBgSh && isTextClip) {
+            const clipImp = (imp || style.getPropertyPriority('background-clip') === 'important' ||
+              style.getPropertyPriority('-webkit-background-clip') === 'important') ? '!important' : '';
+            body += `-webkit-background-clip:text${clipImp};background-clip:text${clipImp};`;
+          }
           // Preserve non-empty overriding longhands that would otherwise be reset by emitting the shorthand
-          if (fromCssText && sh === 'background') {
+          if (fromCssText && emittedBgSh) {
             for (let li = 0; li < _bgOverrideLonghands.length; li++) {
               const lh = _bgOverrideLonghands[li];
+              if (isTextClip && lh === 'background-clip') continue;
               const lhv = style.getPropertyValue(lh);
               if (lhv && lhv !== 'initial') {
                 const lhImp = style.getPropertyPriority(lh) === 'important';

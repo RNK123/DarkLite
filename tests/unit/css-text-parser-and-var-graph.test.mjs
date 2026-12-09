@@ -159,4 +159,35 @@ describe('VarGraph — demand-driven role propagation & ordering', () => {
     const bByte = parseInt(gradMatch[1].slice(5, 7), 16);
     assert.ok(Math.max(rByte, gByte, bByte) > 170, `Gradient text should stay bright, got ${gradMatch[1]}`);
   });
+
+  it('preserves background-clip:text when background shorthand is rewritten (static, var(), composite, utility)', () => {
+    const vg = new VarGraph();
+    const css = `
+      :root { --g1: #4285f4; --g2: #9b72cb; --full-grad: linear-gradient(90deg, #4285f4, #9b72cb); }
+      .ai-pro { background: linear-gradient(90deg, #4285f4, #9b72cb); -webkit-background-clip: text; background-clip: text; color: transparent; }
+      .ai-ultra { background: linear-gradient(90deg, var(--g1), var(--g2)); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+      .ai-var { background: var(--full-grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+      .ai-anim { background: linear-gradient(90deg, #4285f4, #9b72cb) 0 0 / 200% no-repeat; -webkit-background-clip: text; background-clip: text; color: transparent; }
+      .ai-solid { background: #1a73e8; -webkit-background-clip: text; background-clip: text; color: transparent; }
+      .bg-clip-text { -webkit-background-clip: text; background-clip: text; }
+      .grad-util { background: linear-gradient(90deg, var(--g1), var(--g2)); }
+    `;
+    const res = compileCssText(css, 1, tr, vg, { smartIcons: true });
+    // 1. Static single-gradient shorthand with background-clip:text narrows to background-image: (never resets background-clip!)
+    assert.match(res.css, /\.ai-pro\{background-image:linear-gradient\(/, `Expected background-image for .ai-pro: ${res.css}`);
+    assert.doesNotMatch(res.css, /\.ai-pro\{[^}]*\bbackground:/, `Shorthand background: would reset background-clip:text in .ai-pro: ${res.css}`);
+    // 2. var()-bearing single-gradient shorthand with background-clip:text narrows to background-image: using ROLE.TEXT shadow vars
+    assert.match(res.css, /\.ai-ultra\{background-image:linear-gradient\(90deg,\s*var\(--_dl-t-g1/, `Expected background-image with ROLE.TEXT vars for .ai-ultra: ${res.css}`);
+    assert.doesNotMatch(res.css, /\.ai-ultra\{[^}]*\bbackground:/, `Shorthand background: would reset background-clip:text in .ai-ultra: ${res.css}`);
+    // 3. Opaque var(--full-grad) shorthand cannot be narrowed, so delta rule MUST re-emit background-clip:text
+    assert.match(res.css, /\.ai-var\{background:var\(--_dl-t-full-grad, var\(--full-grad\)\);[^}]*-webkit-background-clip:text;background-clip:text;/, `Expected background-clip:text restored for .ai-var: ${res.css}`);
+    // 4. Composite shorthand with position/size/repeat cannot be narrowed, so delta rule MUST re-emit background-clip:text
+    assert.match(res.css, /\.ai-anim\{background:linear-gradient\([^}]*-webkit-background-clip:text;background-clip:text;/, `Expected background-clip:text restored for .ai-anim: ${res.css}`);
+    // 5. Solid color shorthand with background-clip:text narrows to background-color: (never resets background-clip!)
+    assert.match(res.css, /\.ai-solid\{background-color:#[0-9a-f]{6};/, `Expected background-color for .ai-solid: ${res.css}`);
+    assert.doesNotMatch(res.css, /\.ai-solid\{[^}]*\bbackground:/, `Shorthand background: would reset background-clip:text in .ai-solid: ${res.css}`);
+    // 6. Utility class var()-bearing single-gradient shorthand narrows to background-image: so separate .bg-clip-text survives
+    assert.match(res.css, /\.grad-util\{background-image:linear-gradient\(/, `Expected background-image for .grad-util: ${res.css}`);
+    assert.doesNotMatch(res.css, /\.grad-util\{[^}]*\bbackground:/, `Shorthand background: would clobber sibling .bg-clip-text: ${res.css}`);
+  });
 });

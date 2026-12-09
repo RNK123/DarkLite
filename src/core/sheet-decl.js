@@ -246,18 +246,10 @@ function tryNarrowTextDecorationColor(val, role, transformer, onVarUse, opts) {
   return transformer.transformCss(colorTok, role);
 }
 
-function isSingleStaticGradient(val) {
-  const lv = val.toLowerCase();
-  let open = -1;
-  if (lv.startsWith('linear-gradient(')) open = 15;
-  else if (lv.startsWith('radial-gradient(')) open = 15;
-  else if (lv.startsWith('conic-gradient(')) open = 14;
-  else if (lv.startsWith('repeating-linear-gradient(')) open = 25;
-  else if (lv.startsWith('repeating-radial-gradient(')) open = 25;
-  else if (lv.startsWith('repeating-conic-gradient(')) open = 24;
-  else return false;
-  if (lv.indexOf('var(') !== -1) return false;
-  return findMatchingParen(val, open) === val.length - 1;
+const SINGLE_GRADIENT_RE = /^(?:(?:repeating-)?(?:linear|radial|conic)|-webkit-(?:linear|radial))-gradient\(/i;
+function isSingleGradient(val) {
+  const m = SINGLE_GRADIENT_RE.exec(val);
+  return !!m && findMatchingParen(val, m[0].length - 1) === val.length - 1;
 }
 
 export const LONGHAND_TO_SHORTHAND = new Map([
@@ -543,7 +535,7 @@ export function hasElevatedDropShadow(val) {
 
 // Shared semantic role-override resolver used by BOTH CSSOM and CSS-text compilers
 export function resolveRoleOverride(prop, val, ctx) {
-  if (ctx.isTextClip && (prop === 'background-image' || prop === 'background')) {
+  if (ctx.isTextClip && (prop === 'background-image' || prop === 'background' || prop === 'background-color')) {
     return ROLE.TEXT;
   }
   if (ctx.isMaskIconRule && (prop === 'background-color' || prop === 'background')) {
@@ -669,6 +661,12 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           const imp = important ? '!important' : '';
           return hadBgImg ? `background-color:${hit.bg3}${imp};background-image:none${imp};` : `background-color:${hit.bg3}${imp};`;
         }
+        if (hit.bg4 !== undefined) {
+          const hadBg = !!(seen && seen.bg);
+          markSeenProp(seen, 'background');
+          const imp = important ? '!important' : '';
+          return hadBg ? `background-image:${hit.bg4}${imp};background-color:transparent${imp};` : `background-image:${hit.bg4}${imp};`;
+        }
         markSeenProp(seen, prop);
         return important ? hit.i : hit.o;
       }
@@ -779,7 +777,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     // shorthand cross-layer resets when an earlier rule emitted the opposite background layer!)
     let emitProp = prop;
     let cacheTag = 0;
-    if (prop === 'background' && roleOverride === 0 && !iconFilterDecl) {
+    if (prop === 'background' && !iconFilterDecl) {
       const tv = val.trim();
       const parenIdx = tv.indexOf('(');
       const isSingleFn = parenIdx !== -1 && findMatchingParen(tv, parenIdx) === tv.length - 1;
@@ -792,10 +790,10 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       } else if (isSingleFn && COLOR_FN_PREFIX_RE.test(tv)) {
         emitProp = 'background-color';
         cacheTag = 3;
-      } else if (!capturedUses && isSingleStaticGradient(tv)) {
+      } else if (isSingleGradient(tv)) {
         emitProp = 'background-image';
         const ltv = tv.toLowerCase();
-        if (ltv.indexOf('transparent') !== -1 || ltv.indexOf('rgba(') !== -1 || ltv.indexOf('hsla(') !== -1 || ltv.indexOf('/') !== -1) {
+        if (capturedUses || roleOverride !== 0 || ltv.indexOf('transparent') !== -1 || ltv.indexOf('rgba(') !== -1 || ltv.indexOf('hsla(') !== -1 || ltv.indexOf('/') !== -1 || ltv.indexOf('var(') !== -1) {
           cacheTag = 4;
         }
       }
@@ -819,7 +817,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       if (cacheTag === 3) {
         propMap.set(val, capturedUses ? { bg3: res.value, u: capturedUses } : ('\x03' + res.value));
       } else if (cacheTag === 4) {
-        propMap.set(val, '\x04' + res.value);
+        propMap.set(val, capturedUses ? { bg4: res.value, u: capturedUses } : ('\x04' + res.value));
       } else if (capturedUses || iconFilter) {
         propMap.set(val, { o: out, i: impOut, u: capturedUses || [] });
       } else {

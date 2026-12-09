@@ -249,8 +249,38 @@ test('CSSOM pending-substitution background shorthand with overridden background
     }],
   };
   const compiled = compileCssomSheet(fakeSheet, 1, tr, vg, { smartIcons: true });
-  assert.match(compiled.css, /\.vector-sticky-pinned-container::after\{background:linear-gradient\(/);
+  assert.match(compiled.css, /\.vector-sticky-pinned-container::after\{background-image:linear-gradient\(/);
   assert.match(compiled.css, /--_dl-i-background-color-base/);
+  assert.doesNotMatch(compiled.css, /\bbackground:/);
+});
+
+test('CSSOM pending-substitution composite background shorthand preserves overridden background-repeat & background-clip:text', () => {
+  const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+  const vg = new VarGraph();
+  const fakeStyle = {
+    0: 'background-image',
+    1: 'background-color',
+    2: 'background-repeat',
+    3: 'background-clip',
+    length: 4,
+    cssText: 'background: var(--ai-grad); background-repeat: no-repeat; background-clip: text;',
+    getPropertyValue(p) {
+      if (p === 'background-repeat') return 'no-repeat';
+      if (p === 'background-clip') return 'text';
+      return '';
+    },
+    getPropertyPriority() { return ''; },
+  };
+  const fakeSheet = {
+    cssRules: [{
+      type: 1,
+      selectorText: '.ai-badge',
+      style: fakeStyle,
+    }],
+  };
+  const compiled = compileCssomSheet(fakeSheet, 1, tr, vg, { smartIcons: true });
+  assert.match(compiled.css, /\.ai-badge\{background:var\(--_dl-t-ai-grad, var\(--ai-grad\)\);/);
+  assert.match(compiled.css, /-webkit-background-clip:text;background-clip:text;/);
   assert.match(compiled.css, /background-repeat:no-repeat;/);
 });
 

@@ -31,7 +31,7 @@ describe('v1.1.4 UI Icons & Hamburger Bars — CSS Renderer', () => {
     assert.ok(stdMatch, `Expected rewritten .mask-std in: ${res.css}`);
     assert.ok(lumOf(stdMatch[1]) > 0.45, `mask-image dark bg should lift to light icon color, got ${stdMatch[1]}`);
 
-    const wkMatch = res.css.match(/\.mask-wk\{[^}]*background:\s*(#[0-9a-f]{6}|rgba?\([^)]+\))/i);
+    const wkMatch = res.css.match(/\.mask-wk\{[^}]*background(?:-color)?:\s*(#[0-9a-f]{6}|rgba?\([^)]+\))/i);
     assert.ok(wkMatch, `Expected rewritten .mask-wk in: ${res.css}`);
     assert.ok(lumOf(wkMatch[1]) > 0.45, `-webkit-mask dark bg should lift to light icon color, got ${wkMatch[1]}`);
 
@@ -55,7 +55,7 @@ describe('v1.1.4 UI Icons & Hamburger Bars — CSS Renderer', () => {
     assert.ok(barMatch, `Expected rewritten .burger span in: ${res.css}`);
     assert.ok(lumOf(barMatch[1]) > 0.45, `Thin hamburger bar should be lifted to light, got ${barMatch[1]}`);
 
-    const shBgMatch = res.css.match(/\.burger-sh\{[^}]*background:\s*(#[0-9a-f]{6}|rgba?\([^)]+\))/i);
+    const shBgMatch = res.css.match(/\.burger-sh\{[^}]*background(?:-color)?:\s*(#[0-9a-f]{6}|rgba?\([^)]+\))/i);
     assert.ok(shBgMatch, `Expected rewritten .burger-sh background in: ${res.css}`);
     assert.ok(lumOf(shBgMatch[1]) > 0.45, `Stacked-shadow bar bg should be lifted to light, got ${shBgMatch[1]}`);
 

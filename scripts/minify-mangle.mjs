@@ -39,7 +39,7 @@ const isIdStart = (cc) =>
 const isIdPart = (cc) =>
   isIdStart(cc) || (cc >= 48 && cc <= 57);
 
-function tokenize(src) {
+export function tokenize(src) {
   const tokens = [];
   const n = src.length;
   let i = 0;
@@ -71,6 +71,10 @@ function tokenize(src) {
     if (c === '/' && src[i + 1] === '*') {
       const end = src.indexOf('*/', i + 2);
       if (end === -1) break;
+      if (src.slice(i + 2, end).includes('\n')) {
+        tokens.push({ k: 'nl', t: '\n' });
+        lastKind = 'p'; lastTok = '\n';
+      }
       i = end + 2; continue;
     }
 
@@ -193,7 +197,7 @@ function tokenize(src) {
   return tokens;
 }
 
-function splitTemplateParts(tpl) {
+export function splitTemplateParts(tpl) {
   const parts = []; // { raw: string } | { expr: string }
   let i = 0;
   const n = tpl.length;
@@ -240,22 +244,23 @@ function splitTemplateParts(tpl) {
 }
 
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$';
+const ALPHA_LEN = ALPHABET.length;
 export function makeShortNameGen(usedSet) {
   let counter = 0;
   return function nextName() {
     while (true) {
       let idx = counter++;
       let name = '';
-      if (idx < 52) {
+      if (idx < ALPHA_LEN) {
         name = ALPHABET[idx];
       } else {
-        idx -= 52;
+        idx -= ALPHA_LEN;
         let v = idx;
-        name = ALPHABET[v % 52];
-        v = Math.floor(v / 52);
+        name = ALPHABET[v % ALPHA_LEN];
+        v = Math.floor(v / ALPHA_LEN);
         while (v >= 0) {
-          name = ALPHABET[v % 52] + name;
-          v = Math.floor(v / 52) - 1;
+          name = ALPHABET[v % ALPHA_LEN] + name;
+          v = Math.floor(v / ALPHA_LEN) - 1;
           if (v < 0) break;
         }
       }
@@ -394,7 +399,18 @@ function analyzeTokens(tokens, allIdents, declared, forbidden, freq) {
           declared.add(name);
         }
       } else if (encl === '(' && enclIdx >= 0) {
-        if (isParamListOpen(tokens, enclIdx)) declared.add(name);
+        if (isParamListOpen(tokens, enclIdx)) {
+          declared.add(name);
+        } else {
+          const beforeParen = prevNonNl(tokens, enclIdx);
+          if (beforeParen && beforeParen.t === 'for' && (nt === '=' || nt === ',' || nt === ';' || nt === ')' || nt === 'in' || nt === 'of')) {
+            for (let k = i - 1; k > enclIdx; k--) {
+              const kt = tokens[k].t;
+              if (kt === ';') break;
+              if (kt === 'const' || kt === 'let' || kt === 'var') { declared.add(name); break; }
+            }
+          }
+        }
       }
     } else if (pt === '(') {
       if (isParamListOpen(tokens, findPrevNonNlIdx(tokens, i))) declared.add(name);
@@ -454,7 +470,7 @@ function isParamListOpen(tokens, openIdx) {
   return false;
 }
 
-function needsSpace(a, ak, b, bk) {
+export function needsSpace(a, ak, b, bk) {
   const aWord = ak === 'id' || ak === 'num';
   const bWord = bk === 'id' || bk === 'num';
   if (aWord && bWord) return true;
@@ -530,8 +546,8 @@ export function mangleModuleBody(code, protectedNames = new Set()) {
     if (forbidden.has(name) || JS_KEYWORDS.has(name)) continue;
     if (name.startsWith('__m') || name.startsWith('_c')) continue;
     const f = freq.get(name) || 0;
-    // Only rename if it actually saves bytes (len >= 3 and freq >= 2, or len >= 5)
-    if ((name.length >= 3 && f >= 2) || name.length >= 5) {
+    // Only rename if it actually saves bytes (len >= 2 and freq >= 2, or len >= 4)
+    if ((name.length >= 2 && f >= 2) || name.length >= 4) {
       candidates.push({ name, score: f * (name.length - 1) });
     }
   }

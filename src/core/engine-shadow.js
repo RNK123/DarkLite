@@ -35,19 +35,6 @@ export const shadowMethods = {
     }
   },
 
-  _scanShadowRoots(rootEl) {
-    if (!rootEl || rootEl.nodeType !== 1) return;
-    if (rootEl.shadowRoot) this._processShadowRoot(rootEl.shadowRoot);
-
-    const walker = this.doc.createTreeWalker(rootEl, NodeFilter.SHOW_ELEMENT);
-    let node;
-    while ((node = walker.nextNode())) {
-      if (!NON_SHADOW_TAGS.has(node.tagName) && node.shadowRoot) {
-        this._processShadowRoot(node.shadowRoot);
-      }
-    }
-  },
-
   _ensureSharedShadowObserver() {
     if (this.sharedShadowObserver) return this.sharedShadowObserver;
     this.sharedShadowObserver = new MutationObserver((muts) => {

@@ -11,15 +11,13 @@ import {
   mightBeColorVarValue,
 } from './css-value.js';
 import { getMaterialIconFilter } from './sheet-decl.js';
+import { LEGACY_COLOR_TAGS } from './inline-engine.js';
 
 const LEGACY_ATTR_PROPS = [
   ['bgcolor', 'background-color', ROLE.BG],
   ['text', 'color', ROLE.TEXT],
   ['color', 'color', ROLE.TEXT],
 ];
-export const LEGACY_COLOR_TAGS = new Set([
-  'BODY', 'TABLE', 'TR', 'TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'FONT', 'HR', 'BASEFONT', 'MARQUEE',
-]);
 const INLINE_LONGHAND_TO_SH = new Map([
   ['background-color', 'background'],
   ['background-image', 'background'],

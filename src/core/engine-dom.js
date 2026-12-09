@@ -201,7 +201,6 @@ export const domMethods = {
       this.styleTextObserver = null;
     }
     this._observedStyles = new WeakSet();
-    this._domObserverMode = '';
   },
 
   _watchStyleNode(styleEl) {
@@ -293,7 +292,6 @@ export const domMethods = {
         this.styleTextObserver = null;
         this._observedStyles = new WeakSet();
       }
-      this._domObserverMode = 'root';
       return;
     }
     if (this.domObserver) return;
@@ -485,7 +483,6 @@ export const domMethods = {
       attributes: true,
       attributeFilter: SUBTREE_OBSERVE_ATTRS,
     });
-    this._domObserverMode = 'full';
   },
 
   notifyShadowRoot(sr) {
@@ -593,30 +590,10 @@ export const domMethods = {
     if (this.pendingInlineNodes.length > 0) {
       const nodes = this.pendingInlineNodes.splice(0);
       const budgetMs = isUrgent ? 2.5 : 3.5;
-      if (typeof this.inlineEngine.processSync === 'function') {
-        this.inlineEngine.processSync(nodes, budgetMs, (target, isSubtree) => {
-          if (isSubtree) this._scanShadowSubtree(target);
-          else this._processShadowRoot(target);
-        });
-      } else {
-        const seen = new Set();
-        const budgetEnd = performance.now() + budgetMs;
-        for (let i = 0; i < nodes.length; i++) {
-          const n = nodes[i];
-          if (!n || !n.isConnected || seen.has(n)) continue;
-          seen.add(n);
-          if ((isUrgent && i === 0) || performance.now() < budgetEnd) {
-            this.inlineEngine.processElement(n);
-            if (n.childElementCount > 0) {
-              this.inlineEngine.scanRoot(n);
-              this._scanShadowSubtree(n);
-            }
-          } else {
-            this.inlineEngine.enqueue(n, n.childElementCount > 0);
-            if (n.shadowRoot) this.pendingShadowRoots.push(n.shadowRoot);
-          }
-        }
-      }
+      this.inlineEngine.processSync(nodes, budgetMs, (target, isSubtree) => {
+        if (isSubtree) this._scanShadowSubtree(target);
+        else this._processShadowRoot(target);
+      });
       if (this.pendingShadowRoots.length > 0) this._scheduleBatch();
     }
 

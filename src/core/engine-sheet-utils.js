@@ -20,7 +20,7 @@ export function isLoopbackHost(h) {
 export const OWNED_SHEETS = new WeakSet();
 export const CURTAIN_SHEETS = new WeakSet();
 
-export function unwrapObj(o) {
+function unwrapObj(o) {
   if (!o) return o;
   try { return o.wrappedJSObject || o; } catch { return o; }
 }
@@ -51,7 +51,7 @@ export function sameSheet(a, b) {
   return unwrapObj(a) === unwrapObj(b);
 }
 
-export function getSheetCtor(doc, win) {
+function getSheetCtor(doc, win) {
   // Always prefer target document's realm CSSStyleSheet to avoid Firefox Xray NotAllowedError!
   try {
     if (doc && doc.defaultView && typeof doc.defaultView.CSSStyleSheet === 'function') {

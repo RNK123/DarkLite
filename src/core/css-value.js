@@ -882,5 +882,3 @@ export function mightBeColorVarValue(val) {
   }
   return false;
 }
-
-export { formatCssColor };

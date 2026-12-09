@@ -3,13 +3,12 @@
 // delta rules, preserving @media/@supports/@container/@layer/@scope & CSS nesting.
 
 import { ROLE, PROP_ROLE, isShadowVar } from './constants.js';
-import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
+import { parseColor } from './color-parse.js';
 import { mightBeColorVarValue } from './css-value.js';
 import /*@lazy*/ { compileCssText as _compileCssText } from './sheet-text.js';
 import {
   LONGHAND_TO_SHORTHAND,
   BORDER_SIDE_COLOR_PROPS,
-  BORDER_SIDE_ALL_PROPS,
   SVG_TEXT_HALO_SEL_RE,
   SVG_BG_FILL_SEL_RE,
   ICON_VAR_INK_RE,
@@ -39,9 +38,9 @@ import {
   isNonCardShadowSelector,
   doesBorderMatchBg,
 } from './sheet-decl.js';
-import { buildOverlayCss, buildBaseCss, buildFilterModeCss, hashString } from './sheet-base-css.js';
+import { buildBaseCss } from './sheet-base-css.js';
 
-export { buildOverlayCss, buildBaseCss, buildFilterModeCss, hashString };
+export { buildBaseCss };
 
 export function compileCssText(cssText, sheetId, transformer, varGraph, opts = null, baseHref = '', preScanned = null) {
   return _compileCssText(cssText, sheetId, transformer, varGraph, opts, baseHref, preScanned);

@@ -12,9 +12,10 @@ import /*@lazy*/ {
   buildOverlayCss,
   buildFilterModeCss,
   hashString,
+  getSiteFixCss,
 } from './sheet-base-css.js';
 import /*@lazy*/ { InlineEngine } from './inline-engine.js';
-import { resolveSiteState, getSiteFixCss, getCustomCssForHost } from './site-rules.js';
+import { resolveSiteState, getCustomCssForHost } from './site-rules.js';
 import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, updateStyleSheet } from './engine-sheet-utils.js';
 import { curtainMethods } from './engine-curtain.js';
 import { sheetMethods } from './engine-sheets.js';
@@ -94,7 +95,6 @@ export class DarkLiteEngine {
     this._reusableSheets = null;
     this.dirtyStyleNodes = new WeakSet();
     this._sessionDeltaStore = null;
-    this._sessionDeltaLoaded = false;
     this._sessionFlushQueued = false;
     this._pendingSheetCacheWrites = null;
     this._sheetCacheFlushQueued = false;
@@ -124,7 +124,6 @@ export class DarkLiteEngine {
     this.rootThemeObserver = null;
     this.styleTextObserver = null;
     this._observedStyles = new WeakSet();
-    this._domObserverMode = ''; // '' | 'root' | 'full'
     this._probeDirty = false;
     this._initialDomScanned = false;
     this.pendingSheetSync = false;

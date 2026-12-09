@@ -2,6 +2,73 @@
 // and fast FNV-1a stylesheet content hashing.
 
 import { ROLE } from './constants.js';
+import { normalizeHost } from './config.js';
+
+const SITE_FIXES = [
+  {
+    hosts: ['wikipedia.org', 'wikimedia.org', 'wiktionary.org', 'wikisource.org', 'wikibooks.org', 'wikiquote.org', 'wikiversity.org'],
+    css:
+      '.mwe-math-fallback-image-inline,.mwe-math-fallback-image-display,img.tex,.mw-equation img,.skin-invert-image img,img.skin-invert-image,.skin-invert{filter:invert(0.91) hue-rotate(180deg)!important}' +
+      '.mw-mmv-image img,.mw-mmv-wrapper img{filter:none!important}' +
+      '.infobox .skin-invert-image img{background:transparent!important}',
+  },
+  {
+    hosts: ['arxiv.org', 'stackexchange.com', 'stackoverflow.com', 'mathoverflow.net', 'serverfault.com', 'superuser.com'],
+    css: 'mjx-container svg,.MathJax_SVG svg{color:inherit}img.ltx_graphics[src*="math"]{filter:invert(0.91) hue-rotate(180deg)}',
+  },
+  {
+    hosts: ['news.ycombinator.com'],
+    css: 'table#hnmain>tbody>tr:first-child td[bgcolor]{background-color:#a84400!important}table#hnmain>tbody>tr:first-child a{color:#f5ede6!important}',
+  },
+  {
+    hosts: ['google.com', 'google.fr', 'google.de', 'google.co.uk', 'google.ca', 'google.es', 'google.it', 'google.co.jp'],
+    css: 'canvas[aria-label*="Map"],.widget-scene-canvas{filter:none!important}',
+  },
+  {
+    hosts: ['docs.google.com'],
+    css: '.kix-canvas-tile-content{filter:invert(0.89) hue-rotate(180deg) contrast(0.95)}',
+  },
+  {
+    hosts: ['mail.google.com'],
+    css: 'form[role="search"]{border:1px solid rgba(255,255,255,0.12)!important}',
+  },
+  {
+    hosts: ['notion.so', 'notion.site'],
+    css: '.notion-page-content img[src*="math"]{filter:invert(0.91) hue-rotate(180deg)}',
+  },
+  {
+    hosts: ['deepl.com'],
+    css: 'img[src*="deepl" i][src*="logo" i]:not([data-dl-inv="1"]),img[alt*="DeepL" i][src$=".svg" i]:not([data-dl-inv="1"]),header a img[src*="logo" i][src$=".svg" i]:not([data-dl-inv="1"]){filter:invert(0.88) hue-rotate(180deg) brightness(1.08)!important}',
+  },
+  {
+    hosts: ['ai-2027.com'],
+    css: 'div.rounded-lg.font-mono.border-\\[1\\.5px\\].border-black.max-w-\\[300px\\]{background-color:var(--_dl-b-vivid-background,#1c1f22)!important;z-index:50}',
+  },
+];
+
+let _siteFixMap = null;
+export function getSiteFixCss(host) {
+  let h = normalizeHost(host);
+  if (!h) return '';
+  if (!_siteFixMap) {
+    _siteFixMap = new Map();
+    for (let i = 0; i < SITE_FIXES.length; i++) {
+      const entry = SITE_FIXES[i];
+      for (let j = 0; j < entry.hosts.length; j++) _siteFixMap.set(entry.hosts[j], entry.css);
+    }
+  }
+  let out = '';
+  const matched = [];
+  while (h) {
+    const css = _siteFixMap.get(h);
+    if (css) matched.push(css);
+    const dot = h.indexOf('.');
+    if (dot === -1) break;
+    h = h.slice(dot + 1);
+  }
+  for (let i = matched.length - 1; i >= 0; i--) out += matched[i] + '\n';
+  return out;
+}
 
 /**
  * Build on-demand overlay CSS rules for inverted monochrome controls (`data-dl-inv-ctrl="1"`)
@@ -162,17 +229,4 @@ export function hashString(str) {
     }
   }
   return (h >>> 0).toString(36) + ':' + n;
-}
-
-/**
- * Zero-copy FNV-1a hash of a `<style>` element's text across chunked `#text` childNodes,
- * matching `hashString(owner.textContent)` byte-for-byte without allocating a 3.5 MB string.
- */
-export function hashStyleNode(owner) {
-  const kids = owner && owner.childNodes;
-  if (!kids || kids.length === 0) return hashString('');
-  if (kids.length === 1 && kids[0].nodeType === 3) {
-    return hashString(kids[0].data || '');
-  }
-  return hashString(owner.textContent || '');
 }

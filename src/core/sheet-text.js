@@ -3,7 +3,6 @@
 // or lossy CSSOM pending-substitution shorthands (small pages skip parsing/compiling this module!).
 
 import { ROLE, isShadowVar, PROP_ROLE } from './constants.js';
-import { compileFromTemplate } from './sheet-template.js';
 import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
 import {
   scanCssText,
@@ -400,22 +399,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     return parts.join('');
   }
 
-  // Ultra-fast template re-theme path: recompiles ONLY deduplicated unique bodies (~60-340 instead of 2,500+!)
-  if (preScanned && preScanned.template) {
-    const emptyWrappers = [];
-    const css = compileFromTemplate(
-      preScanned,
-      (decls, sel, gFlags, dFlags) => emitDecls(decls, sel, emptyWrappers, gFlags, dFlags),
-      stats,
-    );
-    return {
-      css,
-      scanned: preScanned,
-      layerStatements: preScanned.layerStatements || [],
-      crossOriginImports: preScanned.crossOriginImports || [],
-      stats,
-    };
-  }
   if (preScanned && preScanned.flat) {
     const { uniqueBodies, ruleRefs, complexRules } = preScanned;
     const emptyWrappers = [];

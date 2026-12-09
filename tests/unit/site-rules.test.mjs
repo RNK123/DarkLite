@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_CONFIG, mergeConfig, isScheduleActive, hostMatchesPattern } from '../../src/core/constants.js';
-import { resolveSiteState, getSiteFixCss } from '../../src/core/site-rules.js';
+import { resolveSiteState } from '../../src/core/site-rules.js';
+import { getSiteFixCss } from '../../src/core/sheet-base-css.js';
 
 describe('hostMatchesPattern & schedule', () => {
   it('matches exact host and subdomains without false positives', () => {

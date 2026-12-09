@@ -195,3 +195,22 @@ export function computeThemeHash(theme) {
     theme.smartIcons ? 1 : 0,
   ].join('|');
 }
+
+export const CANVAS_APP_HOSTS = [
+  'figma.com', 'excalidraw.com', 'miro.com', 'canva.com', 'photopea.com',
+  'tldraw.com', 'app.diagrams.net', 'draw.io', 'framer.com', 'sketch.com',
+  'spline.design', 'vectr.com', 'pixlr.com',
+];
+const CANVAS_APP_SET = new Set(CANVAS_APP_HOSTS);
+
+export function isCanvasApp(host) {
+  let h = normalizeHost(host);
+  if (!h) return false;
+  while (h) {
+    if (CANVAS_APP_SET.has(h)) return true;
+    const dot = h.indexOf('.');
+    if (dot === -1) break;
+    h = h.slice(dot + 1);
+  }
+  return false;
+}

@@ -4,8 +4,7 @@
 // Wikipedia Vector 2022 night/os, Bootstrap, Tailwind, MUI, Mantine, Chakra, Vuetify, etc.)
 // so DarkLite stays completely out of the way without ever activating then deactivating.
 
-import { parseColor, findMatchingParen, splitTopLevel } from './color-parse.js';
-import { relativeLuminance } from './color-math.js';
+import { parseColor, findMatchingParen, splitTopLevel, relativeLuminance, compositeOver } from './color-parse.js';
 
 const DARK_CLASS_RE = /(?:^|\s)(?:dark|dark-mode|dark_mode|dark-theme|dark_theme|darkmode|theme-dark|theme_dark|theme-darker|theme-midnight|theme-onyx|theme-night|theme--dark|body--dark|mode-dark|night-mode|is-dark|is-theme-dark|ui-dark|dark-ui|t-dark|t-theme-dark|scheme-dark|color-scheme-dark|tw-root--theme-dark|skin-theme-clientpref-night|sl-theme-dark|v-theme--dark|q-dark|bp[345]-dark|pf-v\d+-theme-dark|vscode-dark|vscode-high-contrast|markdown-dark|cds--g90|cds--g100|github-dark|chakra-ui-dark|mantine-dark|ag-theme-[a-z0-9-]+-dark)(?:\s|$)/i;
 const DARK_THEME_VAL_RE = /^(?:dark|night|dim|dimmed|oled|black|midnight|abyss|dracula|nord|coffee|luxury|synthwave|halloween|forest|business|sunset|obsidian|charcoal|monokai|gruvbox-dark|solarized-dark|amoled)$|(?:^|[-_])(?:dark|night|dimmed|midnight|amoled|oled)(?:$|[-_])/i;
@@ -30,18 +29,6 @@ const THEME_ATTRS = [
 const SPA_SHELL_SEL = '#app, #root, #__next, #__nuxt, #app-mount, #react-root, ytd-app, shreddit-app';
 const DARK_INLINE_BG_RE = /background(?:-color)?\s*:\s*([^;!]+)/i;
 const DARK_INLINE_SCHEME_RE = /color-scheme\s*:\s*([^;!]+)/i;
-
-function compositeOver(fg, bg) {
-  const a = fg[3];
-  if (a >= 0.995) return [fg[0], fg[1], fg[2], 1];
-  if (a <= 0.005) return bg;
-  return [
-    fg[0] * a + bg[0] * (1 - a),
-    fg[1] * a + bg[1] * (1 - a),
-    fg[2] * a + bg[2] * (1 - a),
-    1,
-  ];
-}
 
 function sampleSingleGradient(gradStr) {
   const idx = gradStr.search(/(?:linear|radial|conic)-gradient\(/i);

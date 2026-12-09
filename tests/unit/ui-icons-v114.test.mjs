@@ -8,7 +8,7 @@ import { VarGraph } from '../../src/core/var-graph.js';
 import { compileCssText, buildBaseCss } from '../../src/core/sheet-engine.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
 import { domMethods } from '../../src/core/engine-dom.js';
-import { getSiteFixCss } from '../../src/core/site-rules.js';
+import { getSiteFixCss } from '../../src/core/sheet-base-css.js';
 
 function lumOf(css) {
   const c = parseColor(css);

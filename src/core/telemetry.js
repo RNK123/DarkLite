@@ -8,7 +8,7 @@ export const MAX_RECENT_VISITS = 120;
 export const MAX_RECENT_ERRORS = 50;
 export const MAX_SITES = 150;
 
-export const ANOMALY_THRESHOLDS = Object.freeze({
+const ANOMALY_THRESHOLDS = Object.freeze({
   slowInitMs: 50,
   slowInlineMs: 30,
   heavyInlineCount: 1500,

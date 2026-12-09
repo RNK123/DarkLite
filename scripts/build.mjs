@@ -12,7 +12,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mangleModuleBody, makeShortNameGen } from './minify-mangle.mjs';
+import { mangleModuleBody, makeShortNameGen, tokenize, splitTemplateParts, needsSpace } from './minify-mangle.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -28,318 +28,77 @@ const ROLE_VALUES = {
   RGB_SHADOW: '16384', HSL_SHADOW: '32768', OKLCH_SHADOW: '65536',
 };
 
-/**
- * Zero-dependency ASI-safe JS minifier: strips comments, excess whitespace around operators/delimiters,
- * folds `ROLE.*` constants, rewrites `/*@lazy*\/` boundary imports, and preserves strings/templates/regexes.
- */
+const NO_ASI_AFTER = new Set([
+  ';', '{', ',', '(', '[', '?', ':', '=', '==', '===', '!=', '!==', '<=', '>=', '<', '>',
+  '&&', '||', '??', '=>', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '&&=', '||=', '??=',
+  '!', '~', '.', '?.', '...', '<<', '>>', '>>>',
+]);
+const NO_ASI_BEFORE = new Set(['}', ')', ']', ';', ',', ':', '?']);
+const RESTRICTED_KW = new Set(['return', 'throw', 'break', 'continue', 'yield']);
+const STMT_KW_AFTER_CLOSE = new Set([
+  'const', 'let', 'var', 'function', 'class', 'if', 'for', 'while', 'switch', 'try',
+  'return', 'else', 'catch', 'finally', 'break', 'continue', 'throw', 'do',
+]);
+
 function compactJs(src, transformOpts = null) {
   const lazyMap = transformOpts && transformOpts.lazyMap && transformOpts.lazyMap.size > 0 ? transformOpts.lazyMap : null;
   const foldRole = !!(transformOpts && transformOpts.foldRole);
-  const n = src.length;
-  let i = 0;
+  const tokens = tokenize(src);
   let out = '';
-  let lastKind = 'p'; // 'id' | 'num' | 'str' | 'rx' | 'p'
+  let lastKind = 'p';
   let lastTok = ';';
-  let pendingSpace = false;
   let pendingNl = false;
 
-  const REGEX_PREV = new Set([
-    '(', '[', '{', ',', ';', ':', '=', '!', '?', '&', '|', '^', '~', '+', '-', '*', '%', '<', '>', '\n',
-  ]);
-  const REGEX_KW = new Set([
-    'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'else', 'do', 'yield', 'await',
-  ]);
-  // Tokens after which a newline can NEVER trigger ASI
-  const NO_ASI_AFTER = new Set([
-    ';', '{', ',', '(', '[', '?', ':', '=', '==', '===', '!=', '!==', '<=', '>=', '<', '>',
-    '&&', '||', '??', '=>', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '&&=', '||=', '??=',
-    '!', '~', '.', '?.', '...', '<<', '>>', '>>>',
-  ]);
-  // Tokens before which a newline can NEVER trigger ASI (except after restricted keywords)
-  const NO_ASI_BEFORE = new Set(['}', ')', ']', ';', ',', ':', '?']);
-  const RESTRICTED_KW = new Set(['return', 'throw', 'break', 'continue', 'yield']);
-
-  const isIdStart = (cc) =>
-    (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || cc === 95 || cc === 36;
-  const isIdPart = (cc) =>
-    isIdStart(cc) || (cc >= 48 && cc <= 57);
-
-  function prevAllowsRegex() {
-    if (lastKind === 'id') return REGEX_KW.has(lastTok);
-    const ch = lastTok[lastTok.length - 1];
-    return REGEX_PREV.has(ch) && lastTok !== '++' && lastTok !== '--';
-  }
-
-  function emitToken(tok, kind) {
+  const emit = (tok, kind) => {
     if (out.length > 0) {
       if (pendingNl) {
         const keepNl =
           RESTRICTED_KW.has(lastTok) ||
           tok === '++' || tok === '--' ||
-          (!NO_ASI_AFTER.has(lastTok) && !NO_ASI_BEFORE.has(tok));
-        if (keepNl) {
-          out += '\n';
-        } else if (needsSpace(lastTok, lastKind, tok, kind)) {
-          out += ' ';
-        }
-      } else if (pendingSpace && needsSpace(lastTok, lastKind, tok, kind)) {
+          (!NO_ASI_AFTER.has(lastTok) && !NO_ASI_BEFORE.has(tok) &&
+            !(lastTok === '}' && STMT_KW_AFTER_CLOSE.has(tok)));
+        if (keepNl) out += '\n';
+        else if (needsSpace(lastTok, lastKind, tok, kind)) out += ' ';
+      } else if (needsSpace(lastTok, lastKind, tok, kind)) {
         out += ' ';
       }
     }
     out += tok;
     lastTok = tok;
     lastKind = kind;
-    pendingSpace = false;
     pendingNl = false;
-  }
+  };
 
-  function needsSpace(a, ak, b, bk) {
-    const aWord = ak === 'id' || ak === 'num';
-    const bWord = bk === 'id' || bk === 'num';
-    if (aWord && bWord) return true;
-    const ac = a[a.length - 1];
-    const bc = b[0];
-    if ((ac === '+' && bc === '+') || (ac === '-' && bc === '-')) return true;
-    if (ac === '/' && (bc === '/' || bc === '*')) return true;
-    if (ak === 'num' && bc === '.') return true;
-    if (a === 'in' || a === 'of' || a === 'instanceof') return bWord || bk === 'str' || bk === 'rx';
-    return false;
-  }
-
-  function readTemplate(start) {
-    let j = start + 1;
-    let exprDepth = 0;
-    while (j < n) {
-      const ch = src[j];
-      if (ch === '\\') { j += 2; continue; }
-      if (exprDepth === 0 && ch === '`') { j++; break; }
-      if (exprDepth === 0 && ch === '$' && src[j + 1] === '{') {
-        exprDepth = 1;
-        j += 2;
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i];
+    if (tk.k === 'nl') { pendingNl = true; continue; }
+    if (tk.k === 'tpl') {
+      let tpl = tk.t;
+      if ((lazyMap || foldRole) && tpl.includes('${')) {
+        const parts = splitTemplateParts(tpl);
+        tpl = parts.map((p) => (p.raw !== undefined ? p.raw : '${' + compactJs(p.expr, transformOpts) + '}')).join('');
+      }
+      emit(tpl, 'str');
+      continue;
+    }
+    if (tk.k === 'id') {
+      if (
+        foldRole && tk.t === 'ROLE' && lastTok !== '.' && lastTok !== '?.' &&
+        i + 2 < tokens.length && tokens[i + 1].t === '.' && tokens[i + 2].k === 'id' &&
+        Object.prototype.hasOwnProperty.call(ROLE_VALUES, tokens[i + 2].t)
+      ) {
+        emit(ROLE_VALUES[tokens[i + 2].t], 'num');
+        i += 2;
         continue;
       }
-      if (exprDepth > 0) {
-        if (ch === '{') exprDepth++;
-        else if (ch === '}') exprDepth--;
-        else if (ch === '"' || ch === "'") {
-          const q = src[j++];
-          while (j < n) {
-            if (src[j] === '\\') j += 2;
-            else if (src[j] === q) { j++; break; }
-            else j++;
-          }
-          continue;
-        } else if (ch === '`') {
-          j = readTemplate(j);
-          continue;
-        }
+      if (lazyMap && lazyMap.has(tk.t) && lastTok !== '.' && lastTok !== '?.') {
+        let pk = i + 1;
+        while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
+        const isObjKey = pk < tokens.length && tokens[pk].t === ':' && lastTok !== '?';
+        if (!isObjKey) { emit(lazyMap.get(tk.t), 'p'); continue; }
       }
-      j++;
     }
-    return j;
-  }
-
-  while (i < n) {
-    const c = src[i];
-    const cc = src.charCodeAt(i);
-    const next = src[i + 1];
-
-    // Whitespace
-    if (cc === 32 || cc === 9 || cc === 13) {
-      pendingSpace = true;
-      i++;
-      continue;
-    }
-    if (cc === 10) {
-      pendingNl = true;
-      i++;
-      continue;
-    }
-
-    // Line comment
-    if (c === '/' && next === '/') {
-      const nl = src.indexOf('\n', i + 2);
-      if (nl === -1) break;
-      pendingNl = true;
-      i = nl + 1;
-      continue;
-    }
-
-    // Block comment
-    if (c === '/' && next === '*') {
-      const end = src.indexOf('*/', i + 2);
-      if (end === -1) break;
-      if (src.slice(i + 2, end).includes('\n')) pendingNl = true;
-      else pendingSpace = true;
-      i = end + 2;
-      continue;
-    }
-
-    // Single or double quoted string
-    if (c === '"' || c === "'") {
-      const q = c;
-      let j = i + 1;
-      while (j < n) {
-        if (src[j] === '\\') j += 2;
-        else if (src[j] === q) { j++; break; }
-        else j++;
-      }
-      emitToken(src.slice(i, j), 'str');
-      i = j;
-      continue;
-    }
-
-    // Template literal (compact `${...}` expressions too when lazyMap/foldRole active!)
-    if (c === '`') {
-      const j = readTemplate(i);
-      let tpl = src.slice(i, j);
-      if ((lazyMap || foldRole) && tpl.includes('${')) {
-        tpl = rewriteTemplateExprs(tpl, (expr) => compactJs(expr, transformOpts));
-      }
-      emitToken(tpl, 'str');
-      i = j;
-      continue;
-    }
-
-    // Regex literal
-    if (c === '/' && prevAllowsRegex()) {
-      let j = i + 1;
-      let inClass = false;
-      while (j < n) {
-        if (src[j] === '\\') { j += 2; continue; }
-        if (src[j] === '[') inClass = true;
-        else if (src[j] === ']') inClass = false;
-        else if (!inClass && src[j] === '/') { j++; break; }
-        else if (src[j] === '\n') break;
-        j++;
-      }
-      while (j < n && /[dgimsuvy]/.test(src[j])) j++;
-      emitToken(src.slice(i, j), 'rx');
-      i = j;
-      continue;
-    }
-
-    // Identifier / keyword
-    if (isIdStart(cc)) {
-      let j = i + 1;
-      while (j < n && isIdPart(src.charCodeAt(j))) j++;
-      const tok = src.slice(i, j);
-      if (foldRole && tok === 'ROLE' && lastTok !== '.' && lastTok !== '?.' && j < n && src[j] === '.') {
-        let k = j + 1;
-        while (k < n && isIdPart(src.charCodeAt(k))) k++;
-        const mem = src.slice(j + 1, k);
-        if (Object.prototype.hasOwnProperty.call(ROLE_VALUES, mem)) {
-          emitToken(ROLE_VALUES[mem], 'num');
-          i = k;
-          continue;
-        }
-      }
-      if (lazyMap && lazyMap.has(tok) && lastTok !== '.' && lastTok !== '?.') {
-        let pk = j;
-        while (pk < n && (src.charCodeAt(pk) === 32 || src.charCodeAt(pk) === 9)) pk++;
-        const isObjKey = src[pk] === ':' && lastTok !== '?';
-        if (!isObjKey) {
-          emitToken(lazyMap.get(tok), 'p');
-          i = j;
-          continue;
-        }
-      }
-      emitToken(tok, 'id');
-      i = j;
-      continue;
-    }
-
-    // Number literal (hex, binary, octal, decimal, scientific)
-    if ((cc >= 48 && cc <= 57) || (cc === 46 && i + 1 < n && src.charCodeAt(i + 1) >= 48 && src.charCodeAt(i + 1) <= 57)) {
-      let j = i + 1;
-      while (j < n) {
-        const nc = src.charCodeAt(j);
-        if ((nc >= 48 && nc <= 57) || (nc >= 65 && nc <= 90) || (nc >= 97 && nc <= 122) || nc === 46 || nc === 95) {
-          j++;
-        } else if ((nc === 43 || nc === 45) && (src[j - 1] === 'e' || src[j - 1] === 'E')) {
-          j++;
-        } else {
-          break;
-        }
-      }
-      emitToken(src.slice(i, j), 'num');
-      i = j;
-      continue;
-    }
-
-    // Multi-char operators (3-char, then 2-char, then 1-char)
-    const s3 = src.slice(i, i + 3);
-    if (
-      s3 === '===' || s3 === '!==' || s3 === '>>>' || s3 === '...' ||
-      s3 === '&&=' || s3 === '||=' || s3 === '??=' || s3 === '**=' || s3 === '<<=' || s3 === '>>='
-    ) {
-      emitToken(s3, 'p');
-      i += 3;
-      continue;
-    }
-    const s2 = src.slice(i, i + 2);
-    if (
-      s2 === '=>' || s2 === '==' || s2 === '!=' || s2 === '<=' || s2 === '>=' ||
-      s2 === '&&' || s2 === '||' || s2 === '??' || s2 === '++' || s2 === '--' ||
-      s2 === '+=' || s2 === '-=' || s2 === '*=' || s2 === '/=' || s2 === '%=' ||
-      s2 === '&=' || s2 === '|=' || s2 === '^=' || s2 === '<<' || s2 === '>>' ||
-      s2 === '**' || s2 === '?.'
-    ) {
-      emitToken(s2, 'p');
-      i += 2;
-      continue;
-    }
-
-    emitToken(c, 'p');
-    i++;
-  }
-
-  return out;
-}
-
-function rewriteTemplateExprs(tpl, fn) {
-  let out = '';
-  let i = 0;
-  const n = tpl.length;
-  while (i < n) {
-    if (tpl[i] === '\\') { out += tpl.slice(i, i + 2); i += 2; continue; }
-    if (i > 0 && tpl[i] === '$' && tpl[i + 1] === '{') {
-      let j = i + 2;
-      let depth = 1;
-      while (j < n && depth > 0) {
-        const ch = tpl[j];
-        if (ch === '\\') { j += 2; continue; }
-        if (ch === '"' || ch === "'") {
-          const q = ch; j++;
-          while (j < n) {
-            if (tpl[j] === '\\') j += 2;
-            else if (tpl[j] === q) { j++; break; }
-            else j++;
-          }
-          continue;
-        }
-        if (ch === '`') {
-          j++;
-          let td = 0;
-          while (j < n) {
-            if (tpl[j] === '\\') { j += 2; continue; }
-            if (td === 0 && tpl[j] === '`') { j++; break; }
-            if (td === 0 && tpl[j] === '$' && tpl[j + 1] === '{') { td = 1; j += 2; continue; }
-            if (td > 0) { if (tpl[j] === '{') td++; else if (tpl[j] === '}') td--; }
-            j++;
-          }
-          continue;
-        }
-        if (ch === '{') depth++;
-        else if (ch === '}') depth--;
-        j++;
-      }
-      const expr = tpl.slice(i + 2, j - 1);
-      out += '${' + fn(expr) + '}';
-      i = j;
-      continue;
-    }
-    out += tpl[i++];
+    emit(tk.t, tk.k);
   }
   return out;
 }
@@ -348,7 +107,7 @@ function compactCss(src) {
   return src
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\s+/g, ' ')
-    .replace(/\s*([{}:;,])\s*/g, '$1')
+    .replace(/\s*([{}:;,>~])\s*/g, '$1')
     .replace(/;}/g, '}')
     .trim();
 }
@@ -699,13 +458,13 @@ function build() {
   fs.mkdirSync(ffDir, { recursive: true });
 
   // Build shared JS bundles
-  const earlyCurtainBundle = compactJs(buildEarlyCurtainSnippet()) + '\n';
+  const earlyCurtainBundle = mangleModuleBody(compactJs(buildEarlyCurtainSnippet())) + '\n';
   const contentBundle = bundleIife(path.join(SRC, 'extension', 'content.js'), { stripUiLabels: true });
   const bgBundle = bundleIife(path.join(SRC, 'extension', 'background.js'), { stripUiLabels: true });
   const popupBundle = bundleIife(path.join(SRC, 'extension', 'popup.js'));
-  const optionsBundle = bundleIife(path.join(SRC, 'extension', 'options.js'));
-  const auditOverlayBundle = bundleIife(path.join(SRC, 'extension', 'audit-overlay.js'));
-  const pageHookBundle = compactJs(fs.readFileSync(path.join(SRC, 'extension', 'page-hook.js'), 'utf8')) + '\n';
+  const optionsBundle = bundleIife(path.join(SRC, 'extension', 'options.js'), { stripUiLabels: true });
+  const auditOverlayBundle = bundleIife(path.join(SRC, 'extension', 'audit-overlay.js'), { stripUiLabels: true });
+  const pageHookBundle = mangleModuleBody(compactJs(fs.readFileSync(path.join(SRC, 'extension', 'page-hook.js'), 'utf8'))) + '\n';
 
   const popupCss = compactCss(fs.readFileSync(path.join(SRC, 'extension', 'popup.css'), 'utf8'));
   const optionsCss = compactCss(fs.readFileSync(path.join(SRC, 'extension', 'options.css'), 'utf8'));

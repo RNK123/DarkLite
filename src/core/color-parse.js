@@ -3,7 +3,7 @@
 
 import { getNamedColors } from './constants.js';
 
-export const SRGB_LUT = new Float64Array(256);
+const SRGB_LUT = new Float64Array(256);
 for (let i = 0; i < 256; i++) {
   const x = i / 255;
   SRGB_LUT[i] = x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
@@ -719,4 +719,39 @@ export function parseBareOklchTriplet(input) {
   const rad = (h * Math.PI) / 180;
   const rgb = oklabToRgb255(clamp(L, 0, 1), C * Math.cos(rad), C * Math.sin(rad));
   return { rgb: [rgb[0], rgb[1], rgb[2], 1] };
+}
+
+const HEX_BYTE = new Array(256);
+for (let i = 0; i < 256; i++) {
+  HEX_BYTE[i] = i < 16 ? '0' + i.toString(16) : i.toString(16);
+}
+
+export function relativeLuminance(r, g, b) {
+  return 0.2126 * srgb255ToLinear(r) + 0.7152 * srgb255ToLinear(g) + 0.0722 * srgb255ToLinear(b);
+}
+
+export function contrastRatio(rgb1, rgb2) {
+  const l1 = relativeLuminance(rgb1[0], rgb1[1], rgb1[2]);
+  const l2 = relativeLuminance(rgb2[0], rgb2[1], rgb2[2]);
+  return l1 > l2 ? (l1 + 0.05) / (l2 + 0.05) : (l2 + 0.05) / (l1 + 0.05);
+}
+
+export function formatCssColor(r, g, b, a = 1) {
+  const ri = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+  const gi = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+  const bi = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
+  if (a >= 0.996) {
+    return '#' + HEX_BYTE[ri] + HEX_BYTE[gi] + HEX_BYTE[bi];
+  }
+  if (a <= 0.002) return 'transparent';
+  const af = Math.round(clamp(a, 0, 1) * 1000) / 1000;
+  return `rgba(${ri},${gi},${bi},${af})`;
+}
+
+export function compositeOver(fg, bg) {
+  const a = fg[3] === undefined ? 1 : clamp(fg[3], 0, 1);
+  if (a >= 0.995) return [fg[0], fg[1], fg[2], 1];
+  if (a <= 0.005) return bg;
+  const inv = 1 - a;
+  return [fg[0] * a + bg[0] * inv, fg[1] * a + bg[1] * inv, fg[2] * a + bg[2] * inv, 1];
 }

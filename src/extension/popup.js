@@ -1,6 +1,5 @@
 // Ultra-light zero-framework DarkLite popup controller.
-import { DEFAULT_CONFIG, PRESETS, mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.js';
-import { isCanvasApp } from '../core/site-rules.js';
+import { DEFAULT_CONFIG, PRESETS, mergeConfig, normalizeHost, hostMatchesPattern, isCanvasApp } from '../core/config.js';
 import { pickLang, applyI18n } from './i18n.js';
 import { api, storageGet, storageSet, sendRuntimeMessage } from './storage.js';
 

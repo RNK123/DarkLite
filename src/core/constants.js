@@ -5,7 +5,6 @@ import {
   DEFAULT_CONFIG,
   mergeConfig,
   isScheduleActive,
-  normalizeHost,
   hostMatchesPattern,
   computeThemeHash,
 } from './config.js';
@@ -15,7 +14,6 @@ export {
   DEFAULT_CONFIG,
   mergeConfig,
   isScheduleActive,
-  normalizeHost,
   hostMatchesPattern,
   computeThemeHash,
 };

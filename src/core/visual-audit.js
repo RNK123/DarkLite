@@ -1,7 +1,6 @@
 // Shared DOM visual & contrast auditor for DarkLite.
 // Reusable by both the automated multi-site CDP crawler and the live extension audit overlay.
-import { parseColor, clamp, rgb255ToHsl } from './color-parse.js';
-import { relativeLuminance, contrastRatio } from './color-math.js';
+import { parseColor, clamp, rgb255ToHsl, relativeLuminance, contrastRatio, formatCssColor, compositeOver } from './color-parse.js';
 
 const SKIP_TEXT_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH', 'DEFS',
@@ -17,23 +16,6 @@ const SURFACE_TAGS = new Set([
 ]);
 
 const SVG_SHAPE_SELECTOR = 'path,circle,rect,polygon,line,polyline,ellipse';
-
-function blendOver(fg, bg) {
-  const a = fg[3] === undefined ? 1 : clamp(fg[3], 0, 1);
-  if (a >= 0.995) return [fg[0], fg[1], fg[2], 1];
-  const inv = 1 - a;
-  return [
-    fg[0] * a + bg[0] * inv,
-    fg[1] * a + bg[1] * inv,
-    fg[2] * a + bg[2] * inv,
-    1,
-  ];
-}
-
-function rgbToHex(c) {
-  const h = (n) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, '0');
-  return `#${h(c[0])}${h(c[1])}${h(c[2])}`;
-}
 
 /**
  * Parse a CSS `filter` string into an ordered list of simple tonal ops.
@@ -127,7 +109,7 @@ function getParentAcrossShadow(el) {
   return null;
 }
 
-export function buildReadableSelector(el) {
+function buildReadableSelector(el) {
   if (!el || el.nodeType !== 1) return '';
   const parts = [];
   let cur = el;
@@ -146,15 +128,6 @@ export function buildReadableSelector(el) {
     cur = getParentAcrossShadow(cur);
   }
   return parts.join(' > ');
-}
-
-function isInsideAuditUi(el) {
-  let cur = el;
-  while (cur && cur.nodeType === 1) {
-    if (cur.hasAttribute && cur.hasAttribute('data-dl-audit-ui')) return true;
-    cur = getParentAcrossShadow(cur);
-  }
-  return false;
 }
 
 function collectDlAttrs(el) {
@@ -250,9 +223,9 @@ export function runVisualAudit(doc = document, options = {}) {
   const resolveCanvas = () => {
     let base = canvasBase;
     const htmlBg = htmlCS ? parseColor(htmlCS.backgroundColor) : null;
-    if (htmlBg && htmlBg[3] > 0.01) base = blendOver(htmlBg, base);
+    if (htmlBg && htmlBg[3] > 0.01) base = compositeOver(htmlBg, base);
     const bodyBg = bodyCS ? parseColor(bodyCS.backgroundColor) : null;
-    if (bodyBg && bodyBg[3] > 0.01) base = blendOver(bodyBg, base);
+    if (bodyBg && bodyBg[3] > 0.01) base = compositeOver(bodyBg, base);
     return base;
   };
   const pageBg = resolveCanvas();
@@ -384,7 +357,7 @@ export function runVisualAudit(doc = document, options = {}) {
     // Composite ancestor backdrop first (filtered only by ancestor filters, NOT el's own filter)
     let ancestorBg = canvasBase;
     for (let i = ancestorLayers.length - 1; i >= 0; i--) {
-      ancestorBg = blendOver(ancestorLayers[i].color, ancestorBg);
+      ancestorBg = compositeOver(ancestorLayers[i].color, ancestorBg);
     }
     const renderedBackdrop = applyFilterOpsToRgb(ancestorBg, ancestorFilterOps);
 
@@ -394,9 +367,9 @@ export function runVisualAudit(doc = document, options = {}) {
     if (ownLayers.length > 0) {
       for (let i = ownLayers.length - 1; i >= 0; i--) {
         const layerCol = ownLayers[i].color;
-        effBg = blendOver(layerCol, effBg);
+        effBg = compositeOver(layerCol, effBg);
         const filteredLayer = applyFilterOpsToRgb(layerCol, filterOps);
-        renderedBg = blendOver(filteredLayer, renderedBg);
+        renderedBg = compositeOver(filteredLayer, renderedBg);
       }
     }
 
@@ -462,7 +435,6 @@ export function runVisualAudit(doc = document, options = {}) {
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
-    if (isInsideAuditUi(el)) continue;
     const tag = el.tagName;
     const cs = getCS(el);
     if (!cs) continue;
@@ -537,12 +509,12 @@ export function runVisualAudit(doc = document, options = {}) {
             if (prop === 'stroke' && parseFloat(scs.strokeWidth) === 0) continue;
             const col = parseColor(raw);
             if (!col || col[3] < 0.15) continue;
-            const rendered = applyFilterOpsToRgb(blendOver(col, ctx.rawBg), shapeOps);
+            const rendered = applyFilterOpsToRgb(compositeOver(col, ctx.rawBg), shapeOps);
             const cr = contrastRatio(rendered, ctx.renderedBg);
             sampled++;
             if (cr > bestContrast) {
               bestContrast = cr;
-              sampleHex = rgbToHex(rendered);
+              sampleHex = formatCssColor(rendered[0], rendered[1], rendered[2], 1);
             }
           }
         }
@@ -557,7 +529,7 @@ export function runVisualAudit(doc = document, options = {}) {
             details: {
               tag: 'svg',
               fg: sampleHex,
-              bg: rgbToHex(ctx.renderedBg),
+              bg: formatCssColor(ctx.renderedBg[0], ctx.renderedBg[1], ctx.renderedBg[2], 1),
               contrast: +bestContrast.toFixed(2),
               bgLum: +ctx.renderedBgLum.toFixed(3),
               filter: cs.filter,
@@ -591,7 +563,7 @@ export function runVisualAudit(doc = document, options = {}) {
               rect: rBox,
               details: {
                 tag: tag.toLowerCase(),
-                bg: rgbToHex(ctx.renderedBg),
+                bg: formatCssColor(ctx.renderedBg[0], ctx.renderedBg[1], ctx.renderedBg[2], 1),
                 bgLum: +ctx.renderedBgLum.toFixed(3),
                 bgImage: bgImg.slice(0, 140),
                 dlAttrs: collectDlAttrs(el),
@@ -614,7 +586,7 @@ export function runVisualAudit(doc = document, options = {}) {
           const fgCol = parseColor(cs.color);
           if (fgCol && fgCol[3] > 0.1) {
             const fgAlpha = fgCol[3] * (ctx.hasSolidOwnBg ? ctx.ownOpacity : ctx.opacity);
-            const effFgRaw = blendOver([fgCol[0], fgCol[1], fgCol[2], fgAlpha], ctx.rawBg);
+            const effFgRaw = compositeOver([fgCol[0], fgCol[1], fgCol[2], fgAlpha], ctx.rawBg);
             const effFg = applyFilterOpsToRgb(effFgRaw, ctx.filterOps);
             const cr = contrastRatio(effFg, ctx.renderedBg);
             const fgLum = relativeLuminance(effFg[0], effFg[1], effFg[2]);
@@ -645,8 +617,8 @@ export function runVisualAudit(doc = document, options = {}) {
                 details: {
                   tag: tag.toLowerCase(),
                   text: getDirectTextSample(el),
-                  fg: rgbToHex(effFg),
-                  bg: rgbToHex(ctx.renderedBg),
+                  fg: formatCssColor(effFg[0], effFg[1], effFg[2], 1),
+                  bg: formatCssColor(ctx.renderedBg[0], ctx.renderedBg[1], ctx.renderedBg[2], 1),
                   contrast: +cr.toFixed(2),
                   fgLum: +fgLum.toFixed(3),
                   bgLum: +ctx.renderedBgLum.toFixed(3),
@@ -705,7 +677,7 @@ export function runVisualAudit(doc = document, options = {}) {
                   rect: rBox,
                   details: {
                     tag: tag.toLowerCase(),
-                    bg: rgbToHex(ctx.renderedBg),
+                    bg: formatCssColor(ctx.renderedBg[0], ctx.renderedBg[1], ctx.renderedBg[2], 1),
                     bgLum: +ctx.renderedBgLum.toFixed(3),
                     area: Math.round(area),
                     inlineStyle: (el.getAttribute('style') || '').slice(0, 120) || undefined,
@@ -749,7 +721,7 @@ export function runVisualAudit(doc = document, options = {}) {
                 },
                 details: {
                   tag: `${tag.toLowerCase()}${pseudo}`,
-                  bg: rgbToHex(paint),
+                  bg: formatCssColor(paint[0], paint[1], paint[2], 1),
                   bgLum: +pLum.toFixed(3),
                   area: Math.round(pw * ph),
                   bgImage: pcs.backgroundImage && pcs.backgroundImage !== 'none' ? pcs.backgroundImage.slice(0, 120) : undefined,
@@ -778,7 +750,7 @@ export function runVisualAudit(doc = document, options = {}) {
             pattern: 'double-frame',
             selector: buildReadableSelector(el),
             rect: rBox,
-            details: { tag: tag.toLowerCase(), border: rgbToHex(bCol), rimAlpha, boxShadow: bs.slice(0, 100) },
+            details: { tag: tag.toLowerCase(), border: formatCssColor(bCol[0], bCol[1], bCol[2], 1), rimAlpha, boxShadow: bs.slice(0, 100) },
           });
         } else if (NON_CARD_FRAME_TAGS.has(tag) || rimAlpha >= 0.13) {
           pushIssue({
@@ -805,7 +777,7 @@ export function runVisualAudit(doc = document, options = {}) {
               pattern: 'phantom-white-border',
               selector: buildReadableSelector(el),
               rect: rBox,
-              details: { tag: tag.toLowerCase(), border: rgbToHex(bCol), borderLum: +bLum.toFixed(3), bg: rgbToHex(ctx.renderedBg) },
+              details: { tag: tag.toLowerCase(), border: formatCssColor(bCol[0], bCol[1], bCol[2], 1), borderLum: +bLum.toFixed(3), bg: formatCssColor(ctx.renderedBg[0], ctx.renderedBg[1], ctx.renderedBg[2], 1) },
             });
           }
         }
@@ -832,7 +804,7 @@ export function runVisualAudit(doc = document, options = {}) {
     url: (win.location && win.location.href) || '',
     host: (win.location && win.location.hostname) || '',
     viewport: { width: vw, height: vh },
-    pageBg: rgbToHex(pageBg),
+    pageBg: formatCssColor(pageBg[0], pageBg[1], pageBg[2], 1),
     pageBgLum: +pageBgLum.toFixed(3),
     score,
     counts: {

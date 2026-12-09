@@ -83,7 +83,7 @@ export function isNonCardShadowSelector(sel) {
   return parts.length > 0;
 }
 
-export function extractBorderColorToken(prop, val) {
+function extractBorderColorToken(prop, val) {
   if (!val) return '';
   const trimmed = val.trim();
   if (!trimmed) return '';

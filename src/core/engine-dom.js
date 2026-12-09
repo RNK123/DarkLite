@@ -13,25 +13,17 @@ const ROOT_THEME_ATTR_LIST = [
   'data-mantine-color-scheme', 'data-mui-color-scheme', 'data-joy-color-scheme',
   'data-chakra-theme', 'data-ag-theme-mode',
 ];
-const SUBTREE_OBSERVE_ATTRS = [
-  'style', 'bgcolor', 'color', 'fill', 'stroke',
-  'href', 'disabled', 'rel', 'media', 'class',
-  'open', 'hidden', 'aria-hidden', 'aria-expanded',
-  'aria-selected', 'aria-current', 'aria-pressed', 'aria-checked',
-  'data-state', 'data-active', 'data-selected',
-];
 const VISIBILITY_WATCH_ATTRS = new Set(['open', 'hidden', 'aria-hidden', 'aria-expanded']);
-const THEME_WATCH_ATTRS = new Set([
-  'class', 'dark', 'theme',
-  'data-theme', 'data-color-mode', 'data-bs-theme', 'data-mode',
-  'data-color-scheme', 'data-scheme', 'data-appearance', 'data-ui-theme',
-  'data-mantine-color-scheme', 'data-mui-color-scheme', 'data-joy-color-scheme',
-  'data-chakra-theme', 'data-ag-theme-mode',
-]);
+const THEME_WATCH_ATTRS = new Set(ROOT_THEME_ATTR_LIST.slice(1));
 const SELECTION_WATCH_ATTRS = new Set([
   'aria-selected', 'aria-current', 'aria-pressed', 'aria-checked',
   'data-state', 'data-active', 'data-selected',
 ]);
+const SUBTREE_OBSERVE_ATTRS = [
+  'style', 'bgcolor', 'color', 'fill', 'stroke',
+  'href', 'disabled', 'rel', 'media', 'class',
+  ...VISIBILITY_WATCH_ATTRS, ...SELECTION_WATCH_ATTRS,
+];
 const THEME_CLASS_HINT_RE = /(?:dark|light|night|day|theme|mode|scheme|dim|oled|amoled|contrast|skin-|cds--g|invert)/i;
 const THEME_STYLE_HINT_RE = /(?:background|color-scheme)/i;
 

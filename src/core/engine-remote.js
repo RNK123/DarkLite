@@ -114,6 +114,16 @@ export const remoteMethods = {
     }
   },
 
+  _isActiveStyleLink(link) {
+    if (link.disabled || this.failedLinks.has(link)) return false;
+    const media = (link.getAttribute('media') || '').trim().toLowerCase();
+    if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',')) return false;
+    if (media && media !== 'all' && media !== 'screen' && this.win.matchMedia) {
+      try { if (!this.win.matchMedia(media).matches) return false; } catch {}
+    }
+    return true;
+  },
+
   _prefetchPendingLinks() {
     if (!this.active || this.mode !== 'dynamic') return false;
     if (!this.doc || typeof this.doc.querySelectorAll !== 'function') return false;
@@ -121,12 +131,7 @@ export const remoteMethods = {
     let hasPendingBlocking = false;
     for (let i = 0; i < links.length; i++) {
       const link = links[i];
-      if (link.disabled || this.failedLinks.has(link)) continue;
-      const media = (link.getAttribute('media') || '').trim().toLowerCase();
-      if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',')) continue;
-      if (media && media !== 'all' && media !== 'screen' && this.win.matchMedia) {
-        try { if (!this.win.matchMedia(media).matches) continue; } catch {}
-      }
+      if (!this._isActiveStyleLink(link)) continue;
       const href = link.href || link.getAttribute('href') || '';
       if (!link.sheet) {
         this._watchStylesheetLink(link);
@@ -255,32 +260,34 @@ export const remoteMethods = {
     } catch {}
   },
 
+  _readRawSessionEntry(fullKey) {
+    const ss = this.win && this.win.sessionStorage;
+    if (!ss) return null;
+    try {
+      const raw = ss.getItem(SHEET_CACHE_PREFIX + hashString(fullKey));
+      if (!raw) return null;
+      const nl = raw.indexOf('\n');
+      if (nl <= 0) return null;
+      const meta = JSON.parse(raw.slice(0, nl));
+      if (!meta || meta.k !== fullKey) return null;
+      return { meta, css: raw.slice(nl + 1) };
+    } catch { return null; }
+  },
+
   _readSessionRemoteDelta(url, themeHash) {
     const key = themeHash + '|' + url;
     try {
       const ssStore = this._readStorageDeltaStore(this.win.sessionStorage);
       const rec = ssStore && ssStore[key];
       if (rec && typeof rec.css === 'string') {
-        // NEVER discard non-empty cached `rec.css`! Only treat an empty token-only variable
-        // sheet with missing `v` as a cache miss so `remoteVeilSheet` stays engaged.
         if (!rec.css && rec.hv && !rec.v) return null;
         return { css: rec.css, v: rec.v || '', hv: !!rec.hv, stale: false };
       }
-      // Fallback for oversized (> 300 KB) cross-origin sheets stored in per-key raw v3 cache
-      const ss = this.win.sessionStorage;
-      if (ss) {
-        const raw = ss.getItem(SHEET_CACHE_PREFIX + hashString('R|' + key));
-        if (raw) {
-          const nl = raw.indexOf('\n');
-          if (nl > 0) {
-            const meta = JSON.parse(raw.slice(0, nl));
-            if (meta && meta.k === 'R|' + key) {
-              const css = raw.slice(nl + 1);
-              if (!css && meta.hv && !meta.v) return null;
-              return { css, v: meta.v || '', hv: !!meta.hv, stale: false };
-            }
-          }
-        }
+      const rawHit = this._readRawSessionEntry('R|' + key);
+      if (rawHit) {
+        const { meta, css } = rawHit;
+        if (!css && meta.hv && !meta.v) return null;
+        return { css, v: meta.v || '', hv: !!meta.hv, stale: false };
       }
     } catch {}
     return null;
@@ -345,19 +352,8 @@ export const remoteMethods = {
       const matched = matchMeta(memHit.meta, memHit.css);
       if (matched) return matched;
     }
-    const ss = this.win && this.win.sessionStorage;
-    if (!ss) return null;
-    try {
-      const raw = ss.getItem(SHEET_CACHE_PREFIX + hashString(cacheKey));
-      if (!raw) return null;
-      const nl = raw.indexOf('\n');
-      if (nl <= 0) return null;
-      const meta = JSON.parse(raw.slice(0, nl));
-      if (!meta || meta.k !== cacheKey) return null;
-      return matchMeta(meta, raw.slice(nl + 1));
-    } catch {
-      return null;
-    }
+    const rawHit = this._readRawSessionEntry(cacheKey);
+    return rawHit ? matchMeta(rawHit.meta, rawHit.css) : null;
   },
 
   _writeSessionSheetDelta(cacheKey, css, meta) {
@@ -501,16 +497,7 @@ export const remoteMethods = {
       }
       this._fetchRemoteRaw(imp.url).then((raw) => {
         if (!raw || !this.active || this.mode !== 'dynamic' || this._teardownGen !== gen) return;
-        const hasPriorDelta = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
-        const opts = {
-          smartIcons: this.transformer.theme.smartIcons,
-          isSubframe: this.isSubframe,
-          forcedColors: this._forcedColors,
-          seen: {
-            bg: hasPriorDelta, bgImg: hasPriorDelta, shadow: hasPriorDelta,
-            textShadow: hasPriorDelta, border: hasPriorDelta, fill: hasPriorDelta, stroke: hasPriorDelta,
-          },
-        };
+        const { opts } = this._makeRemoteCompileOpts(entry);
         const res = compileCssText(raw, entry.id, this.transformer, this.varGraph, opts, imp.url);
         let css = res.css;
         for (let w = slot.wrappers.length - 1; w >= 0; w--) {
@@ -535,6 +522,19 @@ export const remoteMethods = {
         if (this.pendingRemoteCount === 0) this._releaseRemoteVeil();
       });
     }
+  },
+
+  _makeRemoteCompileOpts(entry) {
+    const v = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
+    return {
+      hasPriorDelta: v,
+      opts: {
+        smartIcons: this.transformer.theme.smartIcons,
+        isSubframe: this.isSubframe,
+        forcedColors: this._forcedColors,
+        seen: { bg: v, bgImg: v, shadow: v, textShadow: v, border: v, fill: v, stroke: v },
+      },
+    };
   },
 
   _extractShadowUses(css) {
@@ -566,16 +566,7 @@ export const remoteMethods = {
   },
 
   _compileRemoteRawIntoEntry(entry, url, raw, expectedHash) {
-    const hasPriorDelta = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
-    const opts = {
-      smartIcons: this.transformer.theme.smartIcons,
-      isSubframe: this.isSubframe,
-      forcedColors: this._forcedColors,
-      seen: {
-        bg: hasPriorDelta, bgImg: hasPriorDelta, shadow: hasPriorDelta,
-        textShadow: hasPriorDelta, border: hasPriorDelta, fill: hasPriorDelta, stroke: hasPriorDelta,
-      },
-    };
+    const { hasPriorDelta, opts } = this._makeRemoteCompileOpts(entry);
     const rKey = 'r:' + hashString(raw);
     const cachedScan = this.scannedCache.get(rKey) || null;
     const prevVarSeq = this.varGraph._seq;
@@ -611,12 +602,7 @@ export const remoteMethods = {
       ? entry.cachedVarFallback
       : css;
     entry.css = effectiveCss;
-    if (effectiveCss) {
-      if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(effectiveCss, 'r' + entry.id);
-      else updateStyleSheet(entry.deltaSheet, effectiveCss);
-    } else if (entry.deltaSheet) {
-      updateStyleSheet(entry.deltaSheet, '');
-    }
+    this._setEntryDelta(entry, effectiveCss, 'r');
     // Cache compiled delta CSS in background worker when sheet declares no cross-sheet vars.
     // Prefix with '\x01' when compiled with `hasPriorDelta === true` (all seen.* = true) so
     // cached CSS is 100% sound to reuse on Sheet #2+ across tabs and reloads!
@@ -688,10 +674,7 @@ export const remoteMethods = {
         if (precompiled) this._registerCachedShadowUses(precompiled);
         entry.css = precompiled;
         entry.cached = true;
-        if (precompiled) {
-          if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(precompiled, 'r' + entry.id);
-          else updateStyleSheet(entry.deltaSheet, precompiled);
-        }
+        if (precompiled) this._setEntryDelta(entry, precompiled, 'r');
         this._writeSessionRemoteDelta(url, expectedHash, precompiled, '', false);
       } else if (typeof raw === 'string' && raw.length > 0) {
         this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash);

@@ -444,19 +444,10 @@ export class DarkLiteEngine {
     }
 
     if (resolved.theme.autoDetectDark && resolved.reason !== 'site-forced' && (!this.active || !this.nativeDarkChecked || this._probeDirty)) {
-      const darkCheck = this._probeNativeDark();
       this.nativeDarkChecked = true;
       this._probeDirty = false;
-      if (darkCheck.isDark) {
-        this._writeHostHint('d');
-        this.disable('paused-native-dark', darkCheck.reason, true);
-        return;
-      }
+      if (this._applyNativeDarkRecheck(this.status === 'paused-native-dark')) return;
       this._writeHostHint('l');
-      if (this.status === 'paused-native-dark') {
-        this.applyConfig(this.config, true);
-        return;
-      }
     }
 
     let hasPending = false;
@@ -500,14 +491,9 @@ export class DarkLiteEngine {
       const sheetsChanged = this._syncAllDocumentSheets();
       // Only re-probe native dark at window.load if never checked, or if new stylesheets/theme attrs arrived!
       if (resolved.theme.autoDetectDark && resolved.reason !== 'site-forced' && this.doc.body && (!this.nativeDarkChecked || this._probeDirty || sheetsChanged)) {
-        const darkCheck = this._probeNativeDark();
         this.nativeDarkChecked = true;
         this._probeDirty = false;
-        if (darkCheck.isDark) {
-          this._writeHostHint('d');
-          this.disable('paused-native-dark', darkCheck.reason, true);
-          return;
-        }
+        if (this._applyNativeDarkRecheck(false)) return;
         this._writeHostHint('l');
       }
       this._flushVarSheet();
@@ -521,13 +507,7 @@ export class DarkLiteEngine {
       this._refreshCachedRemoteVars();
       if (sheetsChanged) this._scheduleUiIconScan(this.doc.body);
     } else if (this.status === 'paused-native-dark' && resolved.active && this.doc.body) {
-      const darkCheck = this._probeNativeDark();
-      if (darkCheck.isDark) {
-        this._writeHostHint('d');
-      } else {
-        this._writeHostHint('l');
-        this.applyConfig(this.config, true);
-      }
+      if (!this._applyNativeDarkRecheck(true)) this._writeHostHint('d');
     }
     this.removeEarlyCurtain();
   }

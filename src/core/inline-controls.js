@@ -323,6 +323,8 @@ export const inlineControlMethods = {
 
     this.withoutOwnSheets(() => {
       try {
+        const CTRL_STYLE_PROPS = new Set(['background-color', 'background', 'color']);
+        const CTRL_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
         for (let i = 0; i < verifyList.length; i++) {
           const item = verifyList[i];
           const el = item.el;
@@ -330,34 +332,11 @@ export const inlineControlMethods = {
             el.removeAttribute('data-dl-inv-ctrl');
             el.removeAttribute('data-dl-inv-bd');
           }
-          const smap = this.origStyles.get(el);
-          if (smap && smap.size > 0) {
-            const snap = [];
-            for (const [prop, rec] of smap) {
-              if (prop === 'background-color' || prop === 'background' || prop === 'color') {
-                snap.push([prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
-                if (rec.value) el.style.setProperty(prop, rec.value, rec.priority);
-                else el.style.removeProperty(prop);
-              }
-            }
-            if (snap.length > 0) savedInline.push([el, snap]);
-          }
+          this._snapshotTempRestore(el, CTRL_STYLE_PROPS, null, savedInline, savedAttrs);
           if (item.hasSvgIcon && typeof el.querySelectorAll === 'function') {
             const shapes = el.querySelectorAll('svg,svg path,svg rect,svg circle,svg ellipse,svg polygon,svg polyline,svg line');
             for (let j = 0; j < Math.min(shapes.length, 16); j++) {
-              const sh = shapes[j];
-              const amap = this.origSvgAttrs.get(sh);
-              if (amap && amap.size > 0) {
-                const snap = [];
-                for (const [attr, rec] of amap) {
-                  if (attr === 'fill' || attr === 'stroke' || attr === 'color') {
-                    snap.push([attr, sh.getAttribute(attr)]);
-                    if (rec.orig === null) sh.removeAttribute(attr);
-                    else sh.setAttribute(attr, rec.orig);
-                  }
-                }
-                if (snap.length > 0) savedAttrs.push([sh, snap]);
-              }
+              this._snapshotTempRestore(shapes[j], null, CTRL_ATTR_PROPS, savedInline, savedAttrs);
             }
           }
         }

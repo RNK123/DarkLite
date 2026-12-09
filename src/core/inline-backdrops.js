@@ -527,47 +527,15 @@ export const inlineBackdropMethods = {
 
     this.withoutOwnSheets(() => {
       try {
+        const BD_STYLE_PROPS = new Set(['color', 'fill', 'stroke']);
+        const BD_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
+        const BD_SHAPE_PROPS = new Set(['fill', 'stroke']);
         for (const t of allTexts) {
-          const smap = this.origStyles.get(t);
-          if (smap && smap.size > 0) {
-            const snap = [];
-            for (const [prop, rec] of smap) {
-              if (prop === 'color' || prop === 'fill' || prop === 'stroke') {
-                snap.push([prop, t.style.getPropertyValue(prop), t.style.getPropertyPriority(prop)]);
-                if (rec.value) t.style.setProperty(prop, rec.value, rec.priority);
-                else t.style.removeProperty(prop);
-              }
-            }
-            if (snap.length > 0) savedInline.push([t, snap]);
-          }
-          const amap = this.origSvgAttrs.get(t);
-          if (amap && amap.size > 0) {
-            const snap = [];
-            for (const [attr, rec] of amap) {
-              if (attr === 'fill' || attr === 'stroke' || attr === 'color') {
-                snap.push([attr, t.getAttribute(attr)]);
-                if (rec.orig === null) t.removeAttribute(attr);
-                else t.setAttribute(attr, rec.orig);
-              }
-            }
-            if (snap.length > 0) savedAttrs.push([t, snap]);
-          }
+          this._snapshotTempRestore(t, BD_STYLE_PROPS, BD_ATTR_PROPS, savedInline, savedAttrs);
           if (t.namespaceURI === 'http://www.w3.org/2000/svg' && t.tagName.toLowerCase() === 'svg') {
             const shapes = t.querySelectorAll('path,rect,circle,ellipse,polygon,text');
             for (let k = 0; k < Math.min(shapes.length, 16); k++) {
-              const sh = shapes[k];
-              const shMap = this.origSvgAttrs.get(sh);
-              if (shMap && shMap.size > 0) {
-                const snap = [];
-                for (const [attr, rec] of shMap) {
-                  if (attr === 'fill' || attr === 'stroke') {
-                    snap.push([attr, sh.getAttribute(attr)]);
-                    if (rec.orig === null) sh.removeAttribute(attr);
-                    else sh.setAttribute(attr, rec.orig);
-                  }
-                }
-                if (snap.length > 0) savedAttrs.push([sh, snap]);
-              }
+              this._snapshotTempRestore(shapes[k], null, BD_SHAPE_PROPS, savedInline, savedAttrs);
             }
           }
         }
@@ -642,16 +610,24 @@ export const inlineBackdropMethods = {
     }
   },
 
+  _buildOverlapRegion(bRect, textRects) {
+    if (bRect.width <= 0 || bRect.height <= 0 || textRects.length === 0) return null;
+    const union = this._computeOverlapUnion(bRect, textRects);
+    if (!union) return null;
+    return {
+      rx: +Math.max(0, Math.min(1, (union[0] - bRect.left) / bRect.width)).toFixed(3),
+      ry: +Math.max(0, Math.min(1, (union[1] - bRect.top) / bRect.height)).toFixed(3),
+      rw: +Math.max(0.01, Math.min(1, (union[2] - union[0]) / bRect.width)).toFixed(3),
+      rh: +Math.max(0.01, Math.min(1, (union[3] - union[1]) / bRect.height)).toFixed(3),
+    };
+  },
+
   _probeRemoteBackdrop(el, textEls, region, overrideUrl = null, bgImgForScrim = null) {
     if (!this.probeImage || !el || !el.isConnected) return;
     const rawUrl = overrideUrl || el.currentSrc || el.getAttribute('src') || '';
     if (!rawUrl || /^data:|^blob:/i.test(rawUrl)) return;
-    let absUrl = rawUrl;
-    try {
-      const base = (typeof document !== 'undefined' && document.baseURI) || undefined;
-      absUrl = new URL(rawUrl, base).href;
-    } catch { return; }
-    if (!/^https?:\/\//i.test(absUrl)) return;
+    const absUrl = this._resolveHttpUrl(rawUrl);
+    if (!absUrl) return;
     this.probedRemoteBackdrops.add(el);
     const cacheKey = 'bd3|' + absUrl + '|' + (region ? `${region.rx},${region.ry},${region.rw},${region.rh}` : '');
     const gen = this._gen;
@@ -669,17 +645,7 @@ export const inlineBackdropMethods = {
         if (liveTexts.length > 0) this._markOnLight(liveTexts, el);
       }
     };
-    if (this.imgProbeCache.has(cacheKey)) {
-      applyRes(this.imgProbeCache.get(cacheKey));
-      return;
-    }
-    Promise.resolve(this.probeImage({ url: absUrl, kind: 'backdrop', region })).then((res) => {
-      if (this.imgProbeCache.size >= 120) {
-        this.imgProbeCache.delete(this.imgProbeCache.keys().next().value);
-      }
-      this.imgProbeCache.set(cacheKey, res || null);
-      applyRes(res);
-    }).catch(() => {});
+    this._cachedImageProbe(cacheKey, { url: absUrl, kind: 'backdrop', region }, applyRes);
   },
 
   /**
@@ -754,18 +720,7 @@ export const inlineBackdropMethods = {
         this.checkedBackdropSig.set(el, curSrc);
         const meanLum = this._sampleMediaLuminance(el, bRect, overlaid.textRects);
         if (meanLum === null) {
-          let region = null;
-          if (tag === 'IMG' && bRect.width > 0 && bRect.height > 0 && overlaid.textRects.length > 0) {
-            const union = this._computeOverlapUnion(bRect, overlaid.textRects);
-            if (union) {
-              region = {
-                rx: +Math.max(0, Math.min(1, (union[0] - bRect.left) / bRect.width)).toFixed(3),
-                ry: +Math.max(0, Math.min(1, (union[1] - bRect.top) / bRect.height)).toFixed(3),
-                rw: +Math.max(0.01, Math.min(1, (union[2] - union[0]) / bRect.width)).toFixed(3),
-                rh: +Math.max(0.01, Math.min(1, (union[3] - union[1]) / bRect.height)).toFixed(3),
-              };
-            }
-          }
+          const region = tag === 'IMG' ? this._buildOverlapRegion(bRect, overlaid.textRects) : null;
           needsOrigTextCheck.push({ kind: 'img', el, textEls: overlaid.textEls, region });
         } else if (meanLum >= 0.32) {
           if (typeof this.withoutOwnSheets === 'function') {
@@ -849,18 +804,7 @@ export const inlineBackdropMethods = {
         }
         if (!overlaid) continue;
 
-        let region = null;
-        if (bRect.width > 0 && bRect.height > 0 && overlaid.textRects.length > 0) {
-          const union = this._computeOverlapUnion(bRect, overlaid.textRects);
-          if (union) {
-            region = {
-              rx: +Math.max(0, Math.min(1, (union[0] - bRect.left) / bRect.width)).toFixed(3),
-              ry: +Math.max(0, Math.min(1, (union[1] - bRect.top) / bRect.height)).toFixed(3),
-              rw: +Math.max(0.01, Math.min(1, (union[2] - union[0]) / bRect.width)).toFixed(3),
-              rh: +Math.max(0.01, Math.min(1, (union[3] - union[1]) / bRect.height)).toFixed(3),
-            };
-          }
-        }
+        const region = this._buildOverlapRegion(bRect, overlaid.textRects);
         const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
         const bgUrl = urlMatch && urlMatch[1] ? urlMatch[1].trim() : '';
         this.checkedBackdropSig.set(el, bgImg);

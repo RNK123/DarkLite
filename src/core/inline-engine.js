@@ -273,9 +273,7 @@ export class InlineEngine {
     this.sheetGen++;
   }
 
-  setTransformer(transformer, opts = {}) {
-    this.restoreAll();
-    this.transformer = transformer;
+  _applyOpts(opts = {}) {
     if (opts.smartIcons !== undefined) this.smartIcons = !!opts.smartIcons;
     if (opts.fetchCss !== undefined) this.fetchCss = opts.fetchCss || null;
     if (opts.probeImage !== undefined) this.probeImage = opts.probeImage || null;
@@ -283,6 +281,60 @@ export class InlineEngine {
     if (opts.withoutOwnSheets !== undefined) this.withoutOwnSheets = opts.withoutOwnSheets || null;
     if (opts.onNeedOverlay !== undefined) this.onNeedOverlay = opts.onNeedOverlay || null;
     this._rwOpts = { smartIcons: this.smartIcons };
+  }
+
+  _resolveHttpUrl(rawUrl) {
+    if (!rawUrl) return '';
+    try {
+      const base = (typeof document !== 'undefined' && document.baseURI) || undefined;
+      const absUrl = new URL(rawUrl, base).href;
+      return /^https?:\/\//i.test(absUrl) ? absUrl : '';
+    } catch { return ''; }
+  }
+
+  _cachedImageProbe(cacheKey, payload, applyRes) {
+    if (this.imgProbeCache.has(cacheKey)) {
+      applyRes(this.imgProbeCache.get(cacheKey));
+      return;
+    }
+    Promise.resolve(this.probeImage(payload)).then((res) => {
+      if (this.imgProbeCache.size >= 120) this.imgProbeCache.delete(this.imgProbeCache.keys().next().value);
+      this.imgProbeCache.set(cacheKey, res || null);
+      applyRes(res);
+    }).catch(() => {});
+  }
+
+  _snapshotTempRestore(el, styleProps, attrProps, savedInline, savedAttrs) {
+    const smap = styleProps && this.origStyles.get(el);
+    if (smap && smap.size > 0) {
+      const snap = [];
+      for (const [prop, rec] of smap) {
+        if (styleProps.has(prop)) {
+          snap.push([prop, el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)]);
+          if (rec.value) el.style.setProperty(prop, rec.value, rec.priority);
+          else el.style.removeProperty(prop);
+        }
+      }
+      if (snap.length > 0) savedInline.push([el, snap]);
+    }
+    const amap = attrProps && this.origSvgAttrs.get(el);
+    if (amap && amap.size > 0) {
+      const snap = [];
+      for (const [attr, rec] of amap) {
+        if (attrProps.has(attr)) {
+          snap.push([attr, el.getAttribute(attr)]);
+          if (rec.orig === null) el.removeAttribute(attr);
+          else el.setAttribute(attr, rec.orig);
+        }
+      }
+      if (snap.length > 0) savedAttrs.push([el, snap]);
+    }
+  }
+
+  setTransformer(transformer, opts = {}) {
+    this.restoreAll();
+    this.transformer = transformer;
+    this._applyOpts(opts);
   }
 
   /**
@@ -294,13 +346,7 @@ export class InlineEngine {
     this._gen++;
     this.transformer = transformer;
     const prevSmart = this.smartIcons;
-    if (opts.smartIcons !== undefined) this.smartIcons = !!opts.smartIcons;
-    if (opts.fetchCss !== undefined) this.fetchCss = opts.fetchCss || null;
-    if (opts.probeImage !== undefined) this.probeImage = opts.probeImage || null;
-    if (opts.isVeilActive !== undefined) this.isVeilActive = opts.isVeilActive || null;
-    if (opts.withoutOwnSheets !== undefined) this.withoutOwnSheets = opts.withoutOwnSheets || null;
-    if (opts.onNeedOverlay !== undefined) this.onNeedOverlay = opts.onNeedOverlay || null;
-    this._rwOpts = { smartIcons: this.smartIcons };
+    this._applyOpts(opts);
     this._inlineStyleCache.clear();
 
     if (prevSmart && !this.smartIcons) {

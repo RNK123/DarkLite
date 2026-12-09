@@ -171,15 +171,8 @@ export const inlineLogoMethods = {
   },
 
   async _fetchSvgText(rawUrl) {
-    if (!rawUrl) return null;
-    let absUrl = rawUrl;
-    try {
-      const base = (typeof document !== 'undefined' && document.baseURI) || undefined;
-      absUrl = new URL(rawUrl, base).href;
-    } catch {
-      return null;
-    }
-    if (!/^https?:\/\//i.test(absUrl)) return null;
+    const absUrl = this._resolveHttpUrl(rawUrl);
+    if (!absUrl) return null;
     if (this.svgTextCache.has(absUrl)) return this.svgTextCache.get(absUrl);
     if (this.svgInFlight.has(absUrl)) return this.svgInFlight.get(absUrl);
 
@@ -236,12 +229,8 @@ export const inlineLogoMethods = {
 
   _probeRemoteLogo(img, rawUrl, isSmallIcon, isSvgImg) {
     if (!this.probeImage || !img || !img.isConnected || this.probedRemoteImgs.has(img)) return;
-    let absUrl = rawUrl;
-    try {
-      const base = (typeof document !== 'undefined' && document.baseURI) || undefined;
-      absUrl = new URL(rawUrl, base).href;
-    } catch { return; }
-    if (!/^https?:\/\//i.test(absUrl)) return;
+    const absUrl = this._resolveHttpUrl(rawUrl);
+    if (!absUrl) return;
     this.probedRemoteImgs.add(img);
     const cacheKey = `lg|${isSmallIcon ? 1 : 0}|${isSvgImg ? 1 : 0}|${absUrl}`;
     const gen = this._gen;
@@ -257,17 +246,7 @@ export const inlineLogoMethods = {
         this._markInverted(img);
       }
     };
-    if (this.imgProbeCache.has(cacheKey)) {
-      applyRes(this.imgProbeCache.get(cacheKey));
-      return;
-    }
-    Promise.resolve(this.probeImage({ url: absUrl, kind: 'logo', isSmallIcon: !!isSmallIcon, isSvgImg: !!isSvgImg })).then((res) => {
-      if (this.imgProbeCache.size >= 120) {
-        this.imgProbeCache.delete(this.imgProbeCache.keys().next().value);
-      }
-      this.imgProbeCache.set(cacheKey, res || null);
-      applyRes(res);
-    }).catch(() => {});
+    this._cachedImageProbe(cacheKey, { url: absUrl, kind: 'logo', isSmallIcon: !!isSmallIcon, isSvgImg: !!isSvgImg }, applyRes);
   },
 
   _probeLogoNow(img, surfaceCache = null, pendingInverts = null) {

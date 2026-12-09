@@ -66,12 +66,7 @@ export const curtainMethods = {
     const links = scope.querySelectorAll('link[rel~="stylesheet" i]');
     for (let i = 0; i < links.length; i++) {
       const link = links[i];
-      if (link.disabled || this.failedLinks.has(link)) continue;
-      const media = (link.getAttribute('media') || '').trim().toLowerCase();
-      if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',')) continue;
-      if (media && media !== 'all' && media !== 'screen' && this.win.matchMedia) {
-        try { if (!this.win.matchMedia(media).matches) continue; } catch {}
-      }
+      if (!this._isActiveStyleLink(link)) continue;
       const href = link.href || link.getAttribute('href') || '';
       // Never block first-paint darkening waiting on webfont / icon-font stylesheets (they have no theme canvas!)
       if (href && SKIP_PROBE_WAIT_RE.test(href)) continue;
@@ -147,6 +142,21 @@ export const curtainMethods = {
     this.applyConfig(this.config, /* skipProbeGate */ true);
   },
 
+  _applyNativeDarkRecheck(reEnableOnLight = true) {
+    const darkCheck = this._probeNativeDark();
+    if (darkCheck.isDark && this.active) {
+      this._writeHostHint('d');
+      this.disable('paused-native-dark', darkCheck.reason, true);
+      return true;
+    }
+    if (!darkCheck.isDark && reEnableOnLight && this.status === 'paused-native-dark' && this.doc.readyState !== 'loading') {
+      this._writeHostHint('l');
+      this.applyConfig(this.config, true);
+      return true;
+    }
+    return false;
+  },
+
   _queueThemeRecheck(withTrailing = true) {
     if (!this.config.autoDetectDark || this.reason === 'site-forced') return;
     if (!this.recheckMicrotaskQueued) {
@@ -166,28 +176,14 @@ export const curtainMethods = {
           }
           return;
         }
-        const darkCheck = this._probeNativeDark();
-        if (darkCheck.isDark && this.active) {
-          this._writeHostHint('d');
-          this.disable('paused-native-dark', darkCheck.reason, true);
-        } else if (!darkCheck.isDark && this.status === 'paused-native-dark' && this.doc.readyState !== 'loading') {
-          this._writeHostHint('l');
-          this.applyConfig(this.config, true);
-        }
+        this._applyNativeDarkRecheck(true);
       });
     }
     if (withTrailing) {
       clearTimeout(this.pendingDarkRecheck);
       this.pendingDarkRecheck = setTimeout(() => {
         if (!this.doc.body || !this.config.autoDetectDark || this.reason === 'site-forced') return;
-        const darkCheck = this._probeNativeDark();
-        if (darkCheck.isDark && this.active) {
-          this._writeHostHint('d');
-          this.disable('paused-native-dark', darkCheck.reason, true);
-        } else if (!darkCheck.isDark && this.status === 'paused-native-dark' && this.doc.readyState !== 'loading') {
-          this._writeHostHint('l');
-          this.applyConfig(this.config, true);
-        }
+        this._applyNativeDarkRecheck(true);
       }, 80);
     }
   },
@@ -207,18 +203,22 @@ export const curtainMethods = {
     return boot;
   },
 
+  _removeAdoptedSheet(targetSheet) {
+    // Pure sandbox loop — NEVER call `.includes()` / `.filter()` on Xray-wrapped `doc.adoptedStyleSheets`!
+    const cur = readAdoptedCopy(this.doc);
+    const next = [];
+    let found = false;
+    for (let i = 0; i < cur.length; i++) {
+      if (sameSheet(cur[i], targetSheet)) found = true;
+      else next.push(cur[i]);
+    }
+    if (found) this._setAdopted(this.doc, next);
+  },
+
   _dropBootCurtain(boot) {
     if (!boot) return;
-    if (typeof boot.replaceSync === 'function') {
-      const cur = readAdoptedCopy(this.doc);
-      const next = [];
-      let found = false;
-      for (let i = 0; i < cur.length; i++) {
-        if (sameSheet(cur[i], boot)) found = true;
-        else next.push(cur[i]);
-      }
-      if (found) this._setAdopted(this.doc, next);
-    } else if (boot.parentNode) {
+    if (typeof boot.replaceSync === 'function') this._removeAdoptedSheet(boot);
+    else if (boot.parentNode) {
       try { boot.parentNode.removeChild(boot); } catch {}
     }
     if (this.curtainEl === boot) this.curtainEl = null;
@@ -357,15 +357,7 @@ export const curtainMethods = {
     if (this.curtainSheet && typeof this.curtainSheet.replaceSync === 'function') {
       const target = this.curtainSheet;
       this.curtainSheet = null;
-      // Pure sandbox loop — NEVER call `.includes()` / `.filter()` on Xray-wrapped `doc.adoptedStyleSheets`!
-      const cur = readAdoptedCopy(this.doc);
-      const next = [];
-      let found = false;
-      for (let i = 0; i < cur.length; i++) {
-        if (sameSheet(cur[i], target)) found = true;
-        else next.push(cur[i]);
-      }
-      if (found) this._setAdopted(this.doc, next);
+      this._removeAdoptedSheet(target);
     }
     if (this.curtainEl) {
       const cel = this.curtainEl;

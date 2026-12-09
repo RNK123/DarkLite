@@ -193,7 +193,7 @@ function collectCssomMatchedProps(style) {
   let n = 0, f = 0;
   for (let j = 0, len = style.length; j < len; j++) {
     const p = style[j];
-    if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) _cssomMatchOut[n] = _cssomMatchedProps[n++] = p;
+    if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) _cssomMatchedProps[n++] = p;
     else {
       const code = CSSOM_PROP_CODE.get(p);
       if (code !== undefined) { if (code > 0) { _cssomMatchedProps[n++] = p; f |= code >> 1; } else f |= -code; }

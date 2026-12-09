@@ -5,11 +5,28 @@ import { ROLE } from './constants.js';
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 import { rewriteCssValue } from './css-value.js';
+import { UI_CHROME_SELECTOR } from './inline-engine.js';
+export { UI_CHROME_SELECTOR };
 
 const UI_ICON_BUDGET_MS = 8.0;
 const MAX_UI_ICON_CHECKS = 650;
-export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],summary,label,header,nav,aside';
 const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
+
+const isThinBarDim = (w, h) => (h >= 0.5 && h <= 5 && w >= 6 && w <= 44) || (w >= 0.5 && w <= 5 && h >= 6 && h <= 44);
+const isRoundedRadius = (brStr) => (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
+const isBurgerBorderStyle = (cs) => {
+  const btW = parseFloat(cs.borderTopWidth) || 0, bbW = parseFloat(cs.borderBottomWidth) || 0;
+  const blW = parseFloat(cs.borderLeftWidth) || 0, brW = parseFloat(cs.borderRightWidth) || 0;
+  return (btW >= 1.5 || bbW >= 1.5) && ((blW < 0.5 && brW < 0.5) || cs.borderTopStyle === 'double' || cs.borderBottomStyle === 'double');
+};
+const writeUiProp = (self, writes, el, prop, val) => {
+  if (writes) writes.push([0, el, prop, val, 'important']);
+  else self._writeInlineProp(el, prop, val, 'important');
+};
+const markUiPseudo = (self, writes, el, tokens) => {
+  if (writes) writes.push([1, el, tokens]);
+  else self._markPseudoBar(el, tokens);
+};
 
 const ACTIVE_TAB_SELECTOR = '[aria-selected="true"],[aria-current="page"],[aria-current="true"],[data-state="active"]';
 
@@ -182,14 +199,12 @@ export const inlineUiIconMethods = {
 
       const pw = parseFloat(pcs.width) || 0;
       const ph = parseFloat(pcs.height) || 0;
-      const isThinPseudo =
-        (ph >= 0.5 && ph <= 5 && pw >= 6 && pw <= 44) ||
-        (pw >= 0.5 && pw <= 5 && ph >= 6 && ph <= 44);
+      const isThinPseudo = isThinBarDim(pw, ph);
       const pMask = (pcs.maskImage || pcs.webkitMaskImage || '').toLowerCase();
       const isMaskPseudo = !!pMask && pMask !== 'none' && pMask.includes('url(') && pw <= 48 && ph <= 48;
       const isEmptyPseudo = pcs.content === '""' || pcs.content === "''";
       const brStr = pcs.borderRadius || '';
-      const isRoundedPseudo = (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
+      const isRoundedPseudo = isRoundedRadius(brStr);
       const isDotOrPillPseudo = isEmptyPseudo && isRoundedPseudo && pw >= 4 && pw <= 48 && ph >= 4 && ph <= 14;
 
       if ((isThinPseudo || isMaskPseudo || isDotOrPillPseudo) && this._isDarkNeutralColor(pcs.backgroundColor, 0.18, 38, isDotOrPillPseudo ? 0.22 : 0.4)) {
@@ -216,24 +231,13 @@ export const inlineUiIconMethods = {
       }
 
       // Border-drawn pseudo hamburger (`border-top: 2px solid #111; border-bottom: 2px solid #111` or `double`)
-      if (pw >= 6 && pw <= 44 && ph >= 3 && ph <= 24) {
-        const btW = parseFloat(pcs.borderTopWidth) || 0;
-        const bbW = parseFloat(pcs.borderBottomWidth) || 0;
-        const blW = parseFloat(pcs.borderLeftWidth) || 0;
-        const brW = parseFloat(pcs.borderRightWidth) || 0;
-        const isBurgerBorder = (btW >= 1.5 || bbW >= 1.5) &&
-          ((blW < 0.5 && brW < 0.5) || pcs.borderTopStyle === 'double' || pcs.borderBottomStyle === 'double');
-        if (isBurgerBorder && (this._isDarkNeutralColor(pcs.borderTopColor) || this._isDarkNeutralColor(pcs.borderBottomColor))) {
-          if (this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
-            tokens.push(bdTok);
-          }
+      if (pw >= 6 && pw <= 44 && ph >= 3 && ph <= 24 && isBurgerBorderStyle(pcs)) {
+        if ((this._isDarkNeutralColor(pcs.borderTopColor) || this._isDarkNeutralColor(pcs.borderBottomColor)) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
+          tokens.push(bdTok);
         }
       }
     }
-    if (tokens.length > 0) {
-      if (writes) writes.push([1, el, tokens]);
-      else this._markPseudoBar(el, tokens);
-    }
+    if (tokens.length > 0) markUiPseudo(this, writes, el, tokens);
   },
 
   _inspectUiChromeElement(el, isChromeSelf, surfaceCache, writes) {
@@ -266,8 +270,7 @@ export const inlineUiIconMethods = {
             (parseFloat(tcs.borderRadius) || 0) >= 1;
           const thickEnough = (h >= 2.5 && h <= 5) || (w >= 2.5 && w <= 5) || isRoundedBar;
           if (thickEnough && this._isDarkNeutralColor(tcs.backgroundColor, 0.14, 28, 0.75) && this._isOnDarkSurface(el, false, surfaceCache)) {
-            if (writes) writes.push([1, el, ['self-tab']]);
-            else this._markPseudoBar(el, ['self-tab']);
+            markUiPseudo(this, writes, el, ['self-tab']);
             return;
           }
         }
@@ -284,59 +287,38 @@ export const inlineUiIconMethods = {
     try { cs = window.getComputedStyle(el); } catch { return; }
     if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.02) return;
 
-    const isThinBar =
-      (h >= 0.5 && h <= 5 && w >= 6 && w <= 44) ||
-      (w >= 0.5 && w <= 5 && h >= 6 && h <= 44);
-
     // (a) Multi-rule / Tailwind-split thin hamburger / close bar
-    if (isThinBar) {
+    if (isThinBarDim(w, h)) {
       if (this._isDarkNeutralColor(cs.backgroundColor) && this._isOnDarkSurface(el, false, surfaceCache)) {
-        if (writes) writes.push([0, el, 'background-color', this.transformer.textCss, 'important']);
-        else this._writeInlineProp(el, 'background-color', this.transformer.textCss, 'important');
+        writeUiProp(this, writes, el, 'background-color', this.transformer.textCss);
       }
       if (cs.boxShadow && cs.boxShadow !== 'none' && this._isStackedDarkBarShadow(cs.boxShadow) && this._isOnDarkSurface(el, false, surfaceCache)) {
         const rw = rewriteCssValue(cs.boxShadow, ROLE.TEXT, this.transformer);
-        if (rw.changed && rw.value !== cs.boxShadow) {
-          if (writes) writes.push([0, el, 'box-shadow', rw.value, 'important']);
-          else this._writeInlineProp(el, 'box-shadow', rw.value, 'important');
-        }
+        if (rw.changed && rw.value !== cs.boxShadow) writeUiProp(this, writes, el, 'box-shadow', rw.value);
       }
       return;
     }
 
     // (a1) Rounded dark pagination dot / progress pill element (`8x8` dot, `32x8` pill)
-    const brStr = cs.borderRadius || '';
-    const isRoundedDot = (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
-    if (isRoundedDot && w >= 4 && w <= 48 && h >= 4 && h <= 14 && (!cs.backgroundImage || cs.backgroundImage === 'none')) {
+    if (isRoundedRadius(cs.borderRadius || '') && w >= 4 && w <= 48 && h >= 4 && h <= 14 && (!cs.backgroundImage || cs.backgroundImage === 'none')) {
       if (this._isDarkNeutralColor(cs.backgroundColor, 0.18, 38, 0.22) && this._isOnDarkSurface(el, false, surfaceCache)) {
         const p = parseColor(cs.backgroundColor.trim());
         const trgb = this.transformer.textRgb;
         const targetBg = p && p[3] < 0.72
           ? (trgb ? `rgba(${trgb[0]},${trgb[1]},${trgb[2]},0.44)` : 'rgba(232,230,227,0.44)')
           : this.transformer.textCss;
-        if (writes) writes.push([0, el, 'background-color', targetBg, 'important']);
-        else this._writeInlineProp(el, 'background-color', targetBg, 'important');
+        writeUiProp(this, writes, el, 'background-color', targetBg);
         return;
       }
     }
 
     // (a2) Border-drawn empty hamburger (`border-top` / `border-bottom` or `double` border)
-    if (w <= 44 && h <= 24) {
-      const btW = parseFloat(cs.borderTopWidth) || 0;
-      const bbW = parseFloat(cs.borderBottomWidth) || 0;
-      const blW = parseFloat(cs.borderLeftWidth) || 0;
-      const brW = parseFloat(cs.borderRightWidth) || 0;
-      const isBurgerBorder = (btW >= 1.5 || bbW >= 1.5) &&
-        ((blW < 0.5 && brW < 0.5) || cs.borderTopStyle === 'double' || cs.borderBottomStyle === 'double');
-      if (isBurgerBorder && this._isOnDarkSurface(el, false, surfaceCache)) {
-        if (btW >= 1.5 && this._isDarkNeutralColor(cs.borderTopColor)) {
-          if (writes) writes.push([0, el, 'border-top-color', this.transformer.textCss, 'important']);
-          else this._writeInlineProp(el, 'border-top-color', this.transformer.textCss, 'important');
-        }
-        if (bbW >= 1.5 && this._isDarkNeutralColor(cs.borderBottomColor)) {
-          if (writes) writes.push([0, el, 'border-bottom-color', this.transformer.textCss, 'important']);
-          else this._writeInlineProp(el, 'border-bottom-color', this.transformer.textCss, 'important');
-        }
+    if (w <= 44 && h <= 24 && isBurgerBorderStyle(cs) && this._isOnDarkSurface(el, false, surfaceCache)) {
+      if ((parseFloat(cs.borderTopWidth) || 0) >= 1.5 && this._isDarkNeutralColor(cs.borderTopColor)) {
+        writeUiProp(this, writes, el, 'border-top-color', this.transformer.textCss);
+      }
+      if ((parseFloat(cs.borderBottomWidth) || 0) >= 1.5 && this._isDarkNeutralColor(cs.borderBottomColor)) {
+        writeUiProp(this, writes, el, 'border-bottom-color', this.transformer.textCss);
       }
     }
 
@@ -344,8 +326,7 @@ export const inlineUiIconMethods = {
     const maskVal = (cs.maskImage || cs.webkitMaskImage || '').toLowerCase();
     if (maskVal && maskVal !== 'none' && maskVal.includes('url(')) {
       if (this._isDarkNeutralColor(cs.backgroundColor) && this._isOnDarkSurface(el, false, surfaceCache)) {
-        if (writes) writes.push([0, el, 'background-color', this.transformer.textCss, 'important']);
-        else this._writeInlineProp(el, 'background-color', this.transformer.textCss, 'important');
+        writeUiProp(this, writes, el, 'background-color', this.transformer.textCss);
       }
       return;
     }
@@ -367,12 +348,8 @@ export const inlineUiIconMethods = {
           this._inspectExternalSvgAndInvert(el, rawUrl, '');
         } else if (w <= 40 && h <= 40 && /\.(?:png|webp)(?:[?#]|$)/i.test(rawUrl) && this.probeImage && this._isOnDarkSurface(el, false, surfaceCache)) {
           this.probedBgSvgs.add(el);
-          let absUrl = rawUrl;
-          try {
-            const base = (typeof document !== 'undefined' && document.baseURI) || undefined;
-            absUrl = new URL(rawUrl, base).href;
-          } catch { absUrl = ''; }
-          if (absUrl && /^https?:\/\//i.test(absUrl)) {
+          const absUrl = this._resolveHttpUrl(rawUrl);
+          if (absUrl) {
             const gen = this._gen;
             Promise.resolve(this.probeImage({ url: absUrl, kind: 'logo', isSmallIcon: true, isSvgImg: false })).then((res) => {
               if (gen !== this._gen || !this.transformer || !el.isConnected) return;

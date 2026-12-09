@@ -25,38 +25,25 @@ export const sheetMethods = {
     if (!target) return false;
     this._settingAdopted = true;
     this.win.__dlSettingAdopted = true;
+    const writeArr = (usePage) => {
+      let val = sheets;
+      if (usePage) {
+        const uw = (this.doc && this.doc.defaultView) || this.win.wrappedJSObject;
+        if (!uw || typeof uw.Array !== 'function') return null;
+        val = new uw.Array();
+        for (let i = 0; i < sheets.length; i++) val.push(sheets[i]);
+      }
+      target.adoptedStyleSheets = val;
+      return !(!skipVerify && sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length);
+    };
     try {
-      if (this._usePageArray) {
-        const uw = (this.doc && this.doc.defaultView) || this.win.wrappedJSObject;
-        if (uw && typeof uw.Array === 'function') {
-          const arr = new uw.Array();
-          for (let i = 0; i < sheets.length; i++) arr.push(sheets[i]);
-          target.adoptedStyleSheets = arr;
-          if (!skipVerify && sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
-            return false;
-          }
-          return true;
-        }
-      }
-      target.adoptedStyleSheets = sheets;
-      if (!skipVerify && sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
-        return false;
-      }
-      return true;
+      const r = writeArr(!!this._usePageArray);
+      if (r !== null) return r;
+      return writeArr(false);
     } catch {
-      // Firefox Xray fallback: copy into page-realm Array if sandbox Array setter fails
       try {
-        const uw = (this.doc && this.doc.defaultView) || this.win.wrappedJSObject;
-        if (uw && typeof uw.Array === 'function') {
-          this._usePageArray = true;
-          const arr = new uw.Array();
-          for (let i = 0; i < sheets.length; i++) arr.push(sheets[i]);
-          target.adoptedStyleSheets = arr;
-          if (!skipVerify && sheets.length > 0 && target.adoptedStyleSheets && target.adoptedStyleSheets.length < sheets.length) {
-            return false;
-          }
-          return true;
-        }
+        this._usePageArray = true;
+        return !!writeArr(true);
       } catch {}
       return false;
     } finally {
@@ -269,15 +256,7 @@ export const sheetMethods = {
         if (!isStyleTextDirty && entry.textHash && !this.dirtyCssomSheets.has(src)) {
           try {
             if (src.cssRules.length === entry.ruleCount) {
-              if (entry.css || entry.cssBytes > 0) {
-                docSeen.bg = true;
-                docSeen.bgImg = true;
-                docSeen.shadow = true;
-                docSeen.textShadow = true;
-                docSeen.border = true;
-                docSeen.fill = true;
-                docSeen.stroke = true;
-              }
+              if (entry.css || entry.cssBytes > 0) applySeenMask(docSeen, 127);
               nextOrdered.push(entry);
               continue;
             }
@@ -299,15 +278,7 @@ export const sheetMethods = {
           if (entry.textHash && entry.textHash === th && !this.dirtyCssomSheets.has(src)) {
             try {
               if (src.cssRules.length === entry.ruleCount) {
-                if (entry.css || entry.cssBytes > 0) {
-                  docSeen.bg = true;
-                  docSeen.bgImg = true;
-                  docSeen.shadow = true;
-                  docSeen.textShadow = true;
-                  docSeen.border = true;
-                  docSeen.fill = true;
-                  docSeen.stroke = true;
-                }
+                if (entry.css || entry.cssBytes > 0) applySeenMask(docSeen, 127);
                 nextOrdered.push(entry);
                 continue;
               }
@@ -322,15 +293,7 @@ export const sheetMethods = {
       }
       if (entry.crossOrigin && !entry.cached && !entry.css && !(entry.cssBytes > 0)) {
         hasUnloadedCrossOrigin = true;
-        // An earlier pending cross-origin sheet may declare bg/border/shadow rules once fetched;
-        // preserve transparent/none resets in subsequent sheets so late remote rules never clobber them!
-        docSeen.bg = true;
-        docSeen.bgImg = true;
-        docSeen.shadow = true;
-        docSeen.textShadow = true;
-        docSeen.border = true;
-        docSeen.fill = true;
-        docSeen.stroke = true;
+        applySeenMask(docSeen, 127);
       }
       this.dirtyCssomSheets.delete(src);
       nextOrdered.push(entry);
@@ -409,15 +372,7 @@ export const sheetMethods = {
       }
 
       if (!forceFull && entry.ruleCount === newLen && entry.ruleCount >= 0 && !entry.crossOrigin) {
-        if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) {
-          opts.seen.bg = true;
-          opts.seen.bgImg = true;
-          opts.seen.shadow = true;
-          opts.seen.textShadow = true;
-          opts.seen.border = true;
-          opts.seen.fill = true;
-          opts.seen.stroke = true;
-        }
+        if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) applySeenMask(opts.seen, 127);
         return false;
       }
 
@@ -736,6 +691,24 @@ export const sheetMethods = {
     if (anyEmitted) {
       this._flushVarSheet(true);
       this._commitAdoptedOrder();
+    }
+  },
+
+  _setEntryDelta(entry, css, tag) {
+    if (css) {
+      if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(css, tag + entry.id);
+      else updateStyleSheet(entry.deltaSheet, css);
+    } else if (entry.deltaSheet) {
+      updateStyleSheet(entry.deltaSheet, '');
+    }
+  },
+
+  _clearAppendSheet(entry) {
+    if (entry.appendSheet) {
+      updateStyleSheet(entry.appendSheet, '');
+      entry.appendCss = '';
+      entry.appendBytes = 0;
+      entry.appendRuleCount = 0;
     }
   },
 

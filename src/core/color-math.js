@@ -240,14 +240,14 @@ export class ThemeTransformer {
     let outAlpha = a;
 
     if (baseRole === ROLE.BG || baseRole === ROLE.BG_IMG) {
-      if (baseRole === ROLE.BG && C < 0.03) {
-        if (L < 0.26 && a <= 0.16) {
+      if (baseRole === ROLE.BG) {
+        if (C < 0.03 && L < 0.26 && a <= 0.16) {
           const lift = this.hoverLiftRgb;
           return [lift[0], lift[1], lift[2], clamp(a * 1.15, 0.02, 0.20)];
         }
-        // Preserve low-alpha white/light hover & active tints meant for dark surfaces
-        // (e.g. dark navbars, dark toolbars, Gmail native dark `.amD::before` `rgba(255,255,255,0.1)`).
-        if (L > 0.85 && a <= 0.22) {
+        // Preserve low-alpha white/light-grey hover, active & secondary-pill tints
+        // (e.g. Gmail `.amD::before` `rgba(255,255,255,0.1)` or cool grey `rgba(183,191,217,0.1)`).
+        if (((C < 0.03 && L > 0.85) || (C < 0.045 && L > 0.78 && a <= 0.18)) && a <= 0.22) {
           const lift = this.hoverLiftRgb;
           return [lift[0], lift[1], lift[2], clamp(a, 0.02, 0.20)];
         }

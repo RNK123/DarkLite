@@ -631,6 +631,9 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
   const layerStatements = [];
   const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0, ruleCount: rules.length };
   const onVarUse = varGraph ? (name, role) => varGraph.addUse(name, role) : null;
+  if (varGraph && (!opts || opts.varGraph !== varGraph)) {
+    opts = opts ? { ...opts, varGraph } : { varGraph };
+  }
   const seen = (opts && opts.seen) || {
     bg: startRuleIdx > 0, bgImg: startRuleIdx > 0, shadow: startRuleIdx > 0,
     textShadow: startRuleIdx > 0, border: startRuleIdx > 0, fill: startRuleIdx > 0, stroke: startRuleIdx > 0,

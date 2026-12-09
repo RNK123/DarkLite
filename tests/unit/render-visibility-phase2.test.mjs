@@ -183,4 +183,52 @@ describe('Phase 2 — Fix text contrast, pixel-verified backdrops & dark chromat
     assert.ok(UI_CHROME_SELECTOR.includes('[role="switch"]'), 'UI_CHROME_SELECTOR must cover switch');
     assert.ok(UI_CHROME_SELECTOR.includes('aside'), 'UI_CHROME_SELECTOR must cover aside');
   });
+
+  it('detects negative z-index backdrops occluded behind opaque ancestors (antigravity.google canvas regression)', () => {
+    const ie = new InlineEngine(tr, null, { smartIcons: true });
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    const makeEl = (tag, styleObj, parent = null) => ({
+      nodeType: 1,
+      tagName: tag,
+      parentElement: parent,
+      _cs: {
+        zIndex: 'auto', position: 'static', backgroundColor: 'rgba(0, 0, 0, 0)',
+        backgroundImage: 'none', isolation: 'auto', opacity: '1', transform: 'none',
+        filter: 'none', backdropFilter: 'none', mixBlendMode: 'normal',
+        clipPath: 'none', contain: 'none', display: 'block',
+        ...styleObj,
+      },
+    });
+    try {
+      const htmlOpaque = makeEl('HTML', { backgroundColor: 'rgb(24, 26, 27)' });
+      const bodyOpaque = makeEl('BODY', { backgroundColor: 'rgb(24, 26, 27)' }, htmlOpaque);
+      const section = makeEl('SECTION', { position: 'relative' }, bodyOpaque);
+      const negWrap = makeEl('DIV', { position: 'absolute', zIndex: '-1' }, section);
+      const canvas = makeEl('CANVAS', { position: 'absolute', opacity: '0.8' }, negWrap);
+
+      globalThis.window = { getComputedStyle: (el) => el._cs };
+      globalThis.document = { documentElement: htmlOpaque };
+
+      assert.equal(ie._isOccludedNegativeZ(canvas), true,
+        'z-index:-1 canvas under opaque body + opaque html must be detected as occluded even when canvas has opacity < 1');
+
+      // Transparent html: body background propagates to viewport, so z-index:-1 paints above viewport bg
+      htmlOpaque._cs.backgroundColor = 'rgba(0, 0, 0, 0)';
+      assert.equal(ie._isOccludedNegativeZ(canvas), false,
+        'z-index:-1 canvas must NOT be treated as occluded when html background is transparent');
+
+      // Isolated stacking context card: z-index:-1 paints above card bg, NOT behind body
+      htmlOpaque._cs.backgroundColor = 'rgb(24, 26, 27)';
+      const card = makeEl('DIV', { position: 'relative', isolation: 'isolate', backgroundColor: 'rgb(24, 26, 27)' }, bodyOpaque);
+      const cardNeg = makeEl('IMG', { position: 'absolute', zIndex: '-1' }, card);
+      assert.equal(ie._isOccludedNegativeZ(cardNeg), false,
+        'z-index:-1 img inside an isolated card stacking context is NOT occluded by card or body');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
+  });
 });

@@ -190,4 +190,31 @@ describe('VarGraph — demand-driven role propagation & ordering', () => {
     assert.match(res.css, /\.grad-util\{background-image:linear-gradient\(/, `Expected background-image for .grad-util: ${res.css}`);
     assert.doesNotMatch(res.css, /\.grad-util\{[^}]*\bbackground:/, `Shorthand background: would clobber sibling .bg-clip-text: ${res.css}`);
   });
+
+  it('lifts low-alpha static hairline/tint over single-def :root RGB triplet vars (antigravity.google regression)', () => {
+    const vg = new VarGraph();
+    const css = `
+      :root {
+        --grey-1000-rgb: 33, 34, 38;
+        --grey-400-rgb: 183, 191, 217;
+        --theme-outline: rgba(var(--grey-1000-rgb), .06);
+        --theme-pill: rgba(var(--grey-400-rgb), .1);
+        --multi-rgb: 33, 34, 38;
+      }
+      .dark { --multi-rgb: 230, 234, 240; }
+      .hero-btn { border: 1px solid var(--theme-outline); background: var(--theme-pill); }
+      .nav-btn { border: 1px solid rgba(var(--grey-1000-rgb), .12); }
+      .dyn-btn { border: 1px solid rgba(var(--multi-rgb), .12); }
+    `;
+    const res = compileCssText(css, 1, tr, vg);
+    const vars = vg.emitCss(tr);
+    // Single-def dark hairline var lifts to light hairlineLiftRgb (212,218,224), not invisible dark grey (84,87,91)
+    assert.match(vars, /--_dl-r-theme-outline:rgba\(212,218,224,0\.075\)/, `Expected light hairline in vars: ${vars}`);
+    // Single-def cool-grey pill bg tint lifts to light hoverLiftRgb (240,244,248)
+    assert.match(vars, /--_dl-b-theme-pill:rgba\(240,244,248,0\.1\)/, `Expected lifted pill bg in vars: ${vars}`);
+    // Direct rule with low-alpha single-def :root triplet var also lifts
+    assert.match(res.css, /\.nav-btn\{border-color:rgba\(212,218,224,0\.15\)/, `Expected lifted nav-btn border: ${res.css}`);
+    // Multi-definition triplet var stays dynamic var(--_dl-rr-...)
+    assert.match(res.css, /\.dyn-btn\{border-color:rgba\(var\(--_dl-rr-multi-rgb/, `Expected dynamic multi-def var: ${res.css}`);
+  });
 });

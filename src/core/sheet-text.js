@@ -67,6 +67,9 @@ function computeBodySeenMask(body, dFlags) {
  */
 export function compileCssText(cssText, sheetId, transformer, varGraph, opts = null, baseHref = '', preScanned = null) {
   const onVarUse = varGraph ? (name, role) => varGraph.addUse(name, role) : null;
+  if (varGraph && (!opts || opts.varGraph !== varGraph)) {
+    opts = opts ? { ...opts, varGraph } : { varGraph };
+  }
   const seen = (opts && opts.seen) || { bg: false, bgImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
   const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0 };
 

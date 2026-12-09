@@ -8,6 +8,7 @@ import { transformCustomPropValue } from './css-value.js';
 
 const VAR_DEP_RE = /var\(\s*(--[a-zA-Z0-9_-]+)/gi;
 const WRAPPED_VAR_RE = /\b(rgba?|hsla?|oklch)\(\s*var\(\s*(--[a-zA-Z0-9_-]+)/gi;
+const ROOT_SEL_RE = /^(?::root|html|body|:host)(?:\s*,\s*(?::root|html|body|:host))*$/i;
 
 export class VarGraph {
   constructor() {
@@ -189,11 +190,22 @@ const WRAPPED_ROLES = [
     this._propagated = true;
   }
 
+  getSingleRootDef(name) {
+    const list = this.defs.get(name);
+    if (!list || list.length !== 1) return null;
+    const d = list[0];
+    if (d.wrappers && d.wrappers.length > 0) return null;
+    const sel = d.selector ? d.selector.trim() : '';
+    if (!sel || !ROOT_SEL_RE.test(sel)) return null;
+    return d.raw;
+  }
+
   /**
    * Build the compact shadow-variable CSS text grouped by (wrappers, selector) preserving sheet order.
    */
   emitCss(transformer, opts = null) {
     this.propagate();
+    const emitOpts = opts ? { ...opts, varGraph: this } : { varGraph: this };
 
     const groups = new Map();
     const pushGroup = (def, declStr) => {
@@ -220,7 +232,7 @@ const WRAPPED_ROLES = [
         while (rem) {
           const bit = rem & -rem;
           rem ^= bit;
-          const outVal = transformCustomPropValue(def.raw, bit, transformer, null, opts);
+          const outVal = transformCustomPropValue(def.raw, bit, transformer, null, emitOpts);
           if (outVal !== null) {
             declStr += `${shadowVarName(name, bit)}:${outVal}${def.important ? '!important' : ''};`;
             count++;
@@ -248,7 +260,7 @@ const WRAPPED_ROLES = [
         while (rem) {
           const bit = rem & -rem;
           rem ^= bit;
-          const outVal = transformCustomPropValue(def.raw, bit, transformer, null, opts);
+          const outVal = transformCustomPropValue(def.raw, bit, transformer, null, emitOpts);
           if (outVal !== null) {
             realMask |= bit;
             row.push([bit, outVal, false]);

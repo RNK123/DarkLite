@@ -437,9 +437,9 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           const bodyHasVar = body.indexOf('var(') !== -1;
           if (bodyHasVar) {
             const trRole = tripletRoleFor(lident, tokenRole);
-            const inner = rewriteTripletVarInsideFn(body, trRole, transformer, onVarUse);
+            const inner = rewriteTripletVarInsideFn(lident, body, tokenRole, trRole, transformer, onVarUse, opts);
             if (inner !== null) {
-              out += trimmed.slice(last, i) + `${ident}(${inner})`;
+              out += trimmed.slice(last, i) + (inner[0] === '\x00' ? inner.slice(1) : `${ident}(${inner})`);
               last = close + 1;
               changed = true;
               i = close + 1;
@@ -710,18 +710,34 @@ function rewriteGradientBody(body, role, transformer, onVarUse, opts) {
   return { value: out.join(', '), changed };
 }
 
-function rewriteTripletVarInsideFn(body, tripletRole, transformer, onVarUse) {
+function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onVarUse, opts) {
   const trimmed = body.trim();
   if (!trimmed.toLowerCase().startsWith('var(')) return null;
   const close = findMatchingParen(trimmed, 3);
   if (close === -1) return null;
   const rest = trimmed.slice(close + 1).trim();
-  if (rest && !rest.startsWith('/') && !rest.startsWith(',')) return null;
+  if (rest && rest[0] !== '/' && rest[0] !== ',') return null;
 
-  const inner = trimmed.slice(4, close);
-  const parts = splitTopLevel(inner, ',');
+  const parts = splitTopLevel(trimmed.slice(4, close), ',');
   const varName = parts[0].trim();
   if (!varName.startsWith('--') || isShadowVar(varName)) return null;
+
+  // Low-alpha static hairline/tint over single-def :root triplet var (e.g. `rgba(var(--grey-1000-rgb), .06)`):
+  // transform with the true alpha so dark hairlines lift to light hairlines instead of invisible dark-on-dark.
+  if (rest && opts && opts.varGraph && transformer && (role === ROLE.BORDER || role === ROLE.BG || role === ROLE.BG_IMG)) {
+    const aRaw = rest.slice(1).trim();
+    const alpha = aRaw.endsWith('%') ? parseFloat(aRaw.slice(0, -1)) / 100 : (/^(?:\d+\.?\d*|\.\d+)$/.test(aRaw) ? parseFloat(aRaw) : NaN);
+    if (alpha > 0.002 && alpha < (role === ROLE.BORDER ? 0.52 : 0.22)) {
+      const rawDef = opts.varGraph.getSingleRootDef(varName);
+      const parsed = rawDef && (fn === 'rgb' || fn === 'rgba' ? parseBareRgbTriplet(rawDef)
+        : fn === 'hsl' || fn === 'hsla' ? parseBareHslTriplet(rawDef)
+          : fn === 'oklch' ? parseBareOklchTriplet(rawDef) : null);
+      if (parsed) {
+        const [r, g, b, outA] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], alpha, role);
+        return '\x00' + formatCssColor(r, g, b, outA);
+      }
+    }
+  }
 
   if (onVarUse) onVarUse(varName, tripletRole);
   const shadow = shadowVarName(varName, tripletRole);
@@ -731,7 +747,7 @@ function rewriteTripletVarInsideFn(body, tripletRole, transformer, onVarUse) {
     const tFb = transformer ? transformCustomPropValue(rawFb, tripletRole, transformer, onVarUse) : null;
     fallback = `var(${varName}, ${tFb || rawFb})`;
   }
-  return `var(${shadow}, ${fallback})${rest ? (rest.startsWith(',') ? rest : ' ' + rest) : ''}`;
+  return `var(${shadow}, ${fallback})${rest ? (rest[0] === ',' ? rest : ' ' + rest) : ''}`;
 }
 
 function rewriteStaticChannelsDynamicAlpha(fn, body, role, transformer, shadowColorTransform = null) {

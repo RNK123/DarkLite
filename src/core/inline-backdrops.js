@@ -171,6 +171,68 @@ export const inlineBackdropMethods = {
     return { positioned, z, hasExplicitZ };
   },
 
+  _createsStackingContext(el, cs) {
+    if (!cs) return false;
+    if (el.tagName === 'HTML') return true;
+    const z = cs.zIndex;
+    if (z && z !== 'auto') {
+      const pos = cs.position;
+      if (pos && pos !== 'static') return true;
+      const p = el.parentElement;
+      if (p) {
+        try {
+          const pd = window.getComputedStyle(p).display || '';
+          if (pd.includes('flex') || pd.includes('grid')) return true;
+        } catch {}
+      }
+    }
+    if (cs.isolation === 'isolate') return true;
+    const op = parseFloat(cs.opacity);
+    if (!Number.isNaN(op) && op < 1) return true;
+    if (cs.transform && cs.transform !== 'none') return true;
+    if (cs.filter && cs.filter !== 'none') return true;
+    if (cs.backdropFilter && cs.backdropFilter !== 'none') return true;
+    if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') return true;
+    if (cs.clipPath && cs.clipPath !== 'none') return true;
+    if (cs.contain && /(?:layout|paint|strict|content)/.test(cs.contain)) return true;
+    return false;
+  },
+
+  _isOccludedNegativeZ(backdropEl) {
+    // Under CSS2.1 Appendix E, any element/ancestor with `z-index < 0` paints below the
+    // backgrounds of non-stacking-context ancestors between it and its stacking context root
+    // (including `<body>` whenever `<html>` has its own non-transparent background).
+    let cur = backdropEl;
+    for (let depth = 0; cur && cur.nodeType === 1 && cur.tagName !== 'HTML' && depth < 12; depth++) {
+      let cs;
+      try { cs = window.getComputedStyle(cur); } catch { return false; }
+      const zi = cs ? parseInt(cs.zIndex, 10) : NaN;
+      if (!Number.isNaN(zi) && zi < 0) {
+        let anc = cur.parentElement;
+        for (let d2 = 0; anc && anc.nodeType === 1 && anc.tagName !== 'HTML' && d2 < 12; d2++) {
+          let acs;
+          try { acs = window.getComputedStyle(anc); } catch { break; }
+          if (!acs || this._createsStackingContext(anc, acs)) break;
+          const bg = acs.backgroundColor ? parseColor(acs.backgroundColor) : null;
+          if (bg && bg[3] >= 0.72) {
+            if (anc.tagName !== 'BODY') return true;
+            try {
+              const hcs = document.documentElement && window.getComputedStyle(document.documentElement);
+              const hbg = hcs && hcs.backgroundColor ? parseColor(hcs.backgroundColor) : null;
+              if ((hbg && hbg[3] > 0.01) || (hcs && hcs.backgroundImage && hcs.backgroundImage !== 'none')) {
+                return true;
+              }
+            } catch {}
+            break;
+          }
+          anc = anc.parentElement;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  },
+
   _paintsAbove(textEl, backdropEl, container) {
     const ti = this._getStackingInfo(textEl, container);
     const bi = this._getStackingInfo(backdropEl, container);
@@ -710,6 +772,10 @@ export const inlineBackdropMethods = {
 
       const overlaid = this._findOverlaidLightText(el, bRect, container, true);
       if (!overlaid) continue; // Rule 0: NO overlaid light text -> NEVER touch!
+      if (this._isOccludedNegativeZ(el)) {
+        this.checkedBackdropSig.set(el, curSrc);
+        continue;
+      }
 
       const tag = el.tagName;
       if (tag === 'IMG' || tag === 'CANVAS') {

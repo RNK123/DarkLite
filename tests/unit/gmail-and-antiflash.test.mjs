@@ -486,6 +486,7 @@ describe('Proton Mail document.open()/write() iframe observer survival', () => {
         pendingShadowRoots: [],
         _initialDomScanned: true,
         _scheduleUrgentSync: () => { urgentCount++; },
+        _scheduleUiIconScan: () => {},
         _queueThemeRecheck: () => { recheckCount++; },
       };
 
@@ -530,5 +531,41 @@ describe('Proton Mail document.open()/write() iframe observer survival', () => {
     } finally {
       globalThis.MutationObserver = prevMO;
     }
+  });
+
+  it('never reads or writes host dark hints for subframes or empty-host about:blank iframes', async () => {
+    const { curtainMethods } = await import('../../src/core/engine-curtain.js');
+    let readCalled = 0;
+    let writeCalled = 0;
+    const makeCtx = (host, isSubframe) => ({
+      ...curtainMethods,
+      host,
+      isSubframe,
+      win: {
+        matchMedia: () => ({ matches: true }),
+        sessionStorage: {
+          getItem: () => '1:|d|1',
+          setItem: () => { writeCalled++; },
+        },
+      },
+      getHostDarkHint: () => { readCalled++; return 'd'; },
+      setHostDarkHint: () => { writeCalled++; },
+    });
+
+    const blankSub = makeCtx('', true);
+    assert.equal(blankSub._readHostHint(), null, 'about:blank subframe must never read cached dark hint');
+    blankSub._writeHostHint('d');
+    assert.equal(readCalled, 0);
+    assert.equal(writeCalled, 0);
+
+    const sameHostSub = makeCtx('mail.proton.me', true);
+    assert.equal(sameHostSub._readHostHint(), null, 'same-host subframe must never inherit top-level dark hint');
+    sameHostSub._writeHostHint('d');
+    assert.equal(readCalled, 0);
+    assert.equal(writeCalled, 0);
+
+    const topPage = makeCtx('mail.proton.me', false);
+    assert.equal(topPage._readHostHint(), 'd', 'top-level page still reads host dark hint');
+    assert.equal(readCalled, 1);
   });
 });

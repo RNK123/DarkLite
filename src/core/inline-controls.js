@@ -13,10 +13,11 @@ const INV_CTRL_SELECTOR =
   'label,a,[class*="active" i],[class*="selected" i],[class*="chip" i],[class*="pill" i],' +
   '[class*="option" i],[class*="variant" i],[class*="tab" i],[class*="btn" i],' +
   '[class*="bg-black" i],[class*="bg-zinc-9" i],[class*="bg-neutral-9" i],[class*="bg-gray-9" i],[class*="bg-slate-9" i],' +
+  'td[style*="background" i]:has(> a),td[bgcolor]:has(> a),' +
   '[data-dl-inv-ctrl="1"]';
 const INV_CTRL_EXCLUDED_TAGS = new Set([
   'HTML', 'BODY', 'HEADER', 'FOOTER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE',
-  'FORM', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'PRE', 'CODE',
+  'FORM', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'PRE', 'CODE',
   'DIALOG', 'UL', 'OL', 'FIGURE', 'IMG', 'VIDEO', 'CANVAS', 'SVG',
 ]);
 const INV_CTRL_EXCLUDED_ROLES = new Set([

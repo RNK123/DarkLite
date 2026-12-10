@@ -26,7 +26,7 @@ export const curtainMethods = {
   },
 
   _readHostHint() {
-    if (isLoopbackHost(this.host)) return null;
+    if (this.isSubframe || !this.host || isLoopbackHost(this.host)) return null;
     const key = (this._prefersDark() ? '1:' : '0:') + this.host;
     if (this.getHostDarkHint) {
       try {
@@ -49,7 +49,7 @@ export const curtainMethods = {
   },
 
   _writeHostHint(val) {
-    if (isLoopbackHost(this.host) || (val !== 'd' && val !== 'l')) return;
+    if (this.isSubframe || !this.host || isLoopbackHost(this.host) || (val !== 'd' && val !== 'l')) return;
     const key = (this._prefersDark() ? '1:' : '0:') + this.host;
     const payload = key + '|' + val + '|' + Date.now();
     try {

@@ -452,6 +452,8 @@ export const domMethods = {
                 this._rebindRootThemeObserver();
                 this._initialDomScanned = false;
                 this.pendingSheetSync = true;
+                if (!uiScanTargets) uiScanTargets = new Set();
+                uiScanTargets.add(n);
               } else if (tag === 'BODY') {
                 this._ensureRootThemeObserver();
               }

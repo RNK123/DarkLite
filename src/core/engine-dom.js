@@ -454,6 +454,11 @@ export const domMethods = {
                 this.pendingSheetSync = true;
                 if (!uiScanTargets) uiScanTargets = new Set();
                 uiScanTargets.add(n);
+                setTimeout(() => {
+                  if (this.active && this.mode === 'dynamic' && this.doc && this.doc.body) {
+                    this._scheduleUiIconScan(this.doc.body);
+                  }
+                }, 180);
               } else if (tag === 'BODY') {
                 this._ensureRootThemeObserver();
               }

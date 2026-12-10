@@ -188,6 +188,7 @@ export const inlineControlMethods = {
 
     if (!el.getBoundingClientRect) return null;
     const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return 'unlaid';
     const maxW = Math.min(680, vw * 0.88);
     if (rect.height < 8 || rect.height > 84 || rect.width < 8 || rect.width > maxW) return null;
 
@@ -318,6 +319,7 @@ export const inlineControlMethods = {
       }
 
       const info = this._isEligibleInvControl(el, vw);
+      if (info === 'unlaid') continue;
       if (!info) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
         continue;

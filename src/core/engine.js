@@ -45,7 +45,7 @@ export class DarkLiteEngine {
     this.addStyle = opts.addStyle || null;
 
     this.config = mergeConfig(null);
-    this.host = normalizeHost((this.win.location && this.win.location.hostname) || '');
+    this.host = normalizeHost((this.win.location && this.win.location.hostname) || opts.host || '');
     let isSubframe = false;
     try { isSubframe = !!(this.win && this.win.self !== this.win.top); } catch { isSubframe = true; }
     this.isSubframe = isSubframe;
@@ -81,6 +81,7 @@ export class DarkLiteEngine {
     this.watchedLinks = new WeakSet();
     this.watchedIframes = new WeakSet();
     this.childEngines = new Map();
+    this.pendingIframeObservers = new Map();
     this.recheckMicrotaskQueued = false;
     this.urgentMicrotaskQueued = false;
     this.pendingUiIconScan = false;
@@ -571,6 +572,13 @@ export class DarkLiteEngine {
     this.remoteVeilSheet = null;
     if (oldVeil && !SUPPORTS_ADOPTED && oldVeil.parentNode) {
       oldVeil.parentNode.removeChild(oldVeil);
+    }
+
+    if (this.pendingIframeObservers && this.pendingIframeObservers.size > 0) {
+      for (const [, mo] of this.pendingIframeObservers) {
+        try { mo.disconnect(); } catch {}
+      }
+      this.pendingIframeObservers.clear();
     }
 
     if (this.childEngines.size > 0) {

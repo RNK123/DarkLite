@@ -568,4 +568,116 @@ describe('Proton Mail document.open()/write() iframe observer survival', () => {
     assert.equal(topPage._readHostHint(), 'd', 'top-level page still reads host dark hint');
     assert.equal(readCalled, 1);
   });
+
+  it('attaches child engine to about:blank iframe even after doc.open() rewrites location.href to parent URL or lazy DOM injection', async () => {
+    const { domMethods } = await import('../../src/core/engine-dom.js');
+    const prevMO = globalThis.MutationObserver;
+    const observers = [];
+    class FakeMO {
+      constructor(cb) { this.cb = cb; this.disconnected = false; this.target = null; observers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() { this.disconnected = true; }
+    }
+    globalThis.MutationObserver = FakeMO;
+
+    try {
+      const created = [];
+      class FakeChildEngine {
+        constructor(opts) {
+          this.opts = opts;
+          this.started = false;
+          this.curtained = false;
+          created.push(this);
+        }
+        applyEarlyCurtain(cfg) { this.curtained = !!cfg; }
+        start(cfg) { this.started = !!cfg; }
+      }
+
+      const probeFn = () => null;
+      const parent = {
+        ...domMethods,
+        constructor: FakeChildEngine,
+        active: true,
+        mode: 'dynamic',
+        host: 'mail.proton.me',
+        win: {},
+        config: { enabled: true },
+        fetchCss: () => null,
+        cacheCompiledCss: () => {},
+        probeImage: probeFn,
+        watchedIframes: new WeakSet(),
+        childEngines: new Map(),
+        pendingIframeObservers: new Map(),
+      };
+
+      // Case 1: about:blank iframe starts empty, then doc.open()/write()/close() changes href to parent URL
+      const listeners = {};
+      const idoc1 = { documentElement: {}, body: { childElementCount: 0, textContent: '' }, styleSheets: [] };
+      const iwin1 = { location: { href: 'about:blank' } };
+      const iframe1 = {
+        tagName: 'IFRAME',
+        isConnected: true,
+        contentWindow: iwin1,
+        contentDocument: idoc1,
+        hasAttribute: () => false,
+        getAttribute: (a) => (a === 'src' ? 'about:blank' : null),
+        addEventListener: (ev, fn) => { listeners[ev] = fn; },
+      };
+
+      parent._checkIframe(iframe1);
+      assert.equal(parent.childEngines.size, 0, 'empty about:blank iframe defers attachment');
+      assert.equal(parent.pendingIframeObservers.size, 1, 'empty about:blank iframe gets one-shot content observer');
+
+      // Simulate doc.open()/write()/close(): location.href becomes parent URL, body gets content, load fires
+      iwin1.location.href = 'https://mail.proton.me/u/0/inbox/abc';
+      idoc1.body.childElementCount = 2;
+      idoc1.body.textContent = 'Dear TeamViewer User';
+      listeners.load();
+
+      assert.equal(parent.childEngines.size, 1, 'child engine must attach when src="about:blank" even if location.href changed to parent URL');
+      assert.equal(created[0].opts.host, 'mail.proton.me', 'child engine inherits parent host');
+      assert.equal(created[0].opts.probeImage, probeFn, 'child engine inherits probeImage');
+      assert.equal(observers[0].disconnected, true, 'one-shot empty-iframe observer disconnects once attached');
+
+      // Case 2: about:blank iframe populated via body.innerHTML (no load event) triggers via MutationObserver
+      const idoc2 = { documentElement: {}, body: { childElementCount: 0, textContent: '' }, styleSheets: [] };
+      const iwin2 = { location: { href: 'about:blank' } };
+      const iframe2 = {
+        tagName: 'IFRAME',
+        isConnected: true,
+        contentWindow: iwin2,
+        contentDocument: idoc2,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        addEventListener: () => {},
+      };
+
+      parent._checkIframe(iframe2);
+      assert.equal(parent.childEngines.size, 1);
+      const mo2 = observers[observers.length - 1];
+      assert.equal(mo2.target, idoc2);
+
+      idoc2.body.childElementCount = 1;
+      idoc2.body.textContent = 'Hello from React portal';
+      mo2.cb([]);
+
+      assert.equal(parent.childEngines.size, 2, 'child engine attaches via empty-doc observer when body is populated without load');
+      assert.equal(mo2.disconnected, true);
+
+      // Case 3: regular same-origin http(s) iframe (non-blank src attr AND non-blank href) is still skipped
+      const iframe3 = {
+        tagName: 'IFRAME',
+        isConnected: true,
+        contentWindow: { location: { href: 'https://mail.proton.me/widget' } },
+        contentDocument: { documentElement: {}, body: { childElementCount: 1, textContent: 'x' }, styleSheets: [] },
+        hasAttribute: () => false,
+        getAttribute: (a) => (a === 'src' ? '/widget' : null),
+        addEventListener: () => {},
+      };
+      parent._checkIframe(iframe3);
+      assert.equal(parent.childEngines.size, 2, 'regular same-origin http(s) iframe continues using its own content script');
+    } finally {
+      globalThis.MutationObserver = prevMO;
+    }
+  });
 });

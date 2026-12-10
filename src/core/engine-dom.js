@@ -146,6 +146,46 @@ export const domMethods = {
     this._tryAttachIframe(iframe);
   },
 
+  _unwatchEmptyIframeDoc(iframe) {
+    if (!this.pendingIframeObservers || !iframe) return;
+    const mo = this.pendingIframeObservers.get(iframe);
+    if (mo) {
+      try { mo.disconnect(); } catch {}
+      this.pendingIframeObservers.delete(iframe);
+    }
+  },
+
+  _watchEmptyIframeDoc(iframe, idoc) {
+    if (!iframe || !idoc || !this.pendingIframeObservers || this.pendingIframeObservers.has(iframe)) return;
+    if (typeof MutationObserver !== 'function') return;
+    if (this.pendingIframeObservers.size > 8) {
+      for (const [f, obs] of this.pendingIframeObservers) {
+        if (!f.isConnected || this.childEngines.has(f)) {
+          try { obs.disconnect(); } catch {}
+          this.pendingIframeObservers.delete(f);
+        }
+      }
+    }
+    try {
+      const mo = new MutationObserver(() => {
+        if (!this.active || this.mode !== 'dynamic' || !iframe.isConnected || this.childEngines.has(iframe)) {
+          this._unwatchEmptyIframeDoc(iframe);
+          return;
+        }
+        const curDoc = iframe.contentDocument || idoc;
+        const hasContent =
+          (curDoc.body && (curDoc.body.childElementCount > 0 || (curDoc.body.textContent && curDoc.body.textContent.trim().length > 0))) ||
+          (curDoc.styleSheets && curDoc.styleSheets.length > 0);
+        if (hasContent) {
+          this._unwatchEmptyIframeDoc(iframe);
+          this._tryAttachIframe(iframe);
+        }
+      });
+      mo.observe(idoc, { childList: true, subtree: true });
+      this.pendingIframeObservers.set(iframe, mo);
+    } catch {}
+  },
+
   _tryAttachIframe(iframe) {
     if (!iframe || !iframe.isConnected || this.childEngines.has(iframe)) return;
     try {
@@ -153,21 +193,30 @@ export const domMethods = {
       const idoc = iframe.contentDocument;
       if (!iwin || !idoc || iwin === this.win || iwin.__darkliteStarted) return;
       const hasSrcdoc = iframe.hasAttribute('srcdoc');
+      const rawSrc = (iframe.getAttribute('src') || '').trim().toLowerCase();
+      const srcAttrIsBlank = !rawSrc || rawSrc === 'about:blank' || rawSrc.startsWith('about:blank#') ||
+        rawSrc.startsWith('about:blank?') || rawSrc.startsWith('about:srcdoc') || rawSrc.startsWith('javascript:');
       const href = (iwin.location && iwin.location.href) || '';
-      const isBlankLike = !href || href === 'about:blank' || href.startsWith('about:srcdoc');
+      const isBlankLike = !href || href === 'about:blank' || href.startsWith('about:srcdoc') || srcAttrIsBlank;
       // Regular http(s) same-origin iframes run their own content script instance
       if (!hasSrcdoc && !isBlankLike) return;
       if (!idoc.documentElement) return;
       const hasContent = hasSrcdoc ||
         (idoc.body && (idoc.body.childElementCount > 0 || (idoc.body.textContent && idoc.body.textContent.trim().length > 0))) ||
         (idoc.styleSheets && idoc.styleSheets.length > 0);
-      if (!hasContent) return;
+      if (!hasContent) {
+        this._watchEmptyIframeDoc(iframe, idoc);
+        return;
+      }
+      this._unwatchEmptyIframeDoc(iframe);
       iwin.__darkliteStarted = true;
       const child = new this.constructor({
         doc: idoc,
         win: iwin,
+        host: this.host,
         fetchCss: this.fetchCss,
         cacheCompiledCss: this.cacheCompiledCss,
+        probeImage: this.probeImage,
       });
       this.childEngines.set(iframe, child);
       child.applyEarlyCurtain(this.config);
@@ -191,6 +240,12 @@ export const domMethods = {
     this._observedDoc = null;
     this._observedRootEl = null;
     this._observedBodyEl = null;
+    if (this.pendingIframeObservers && this.pendingIframeObservers.size > 0) {
+      for (const [, mo] of this.pendingIframeObservers) {
+        try { mo.disconnect(); } catch {}
+      }
+      this.pendingIframeObservers.clear();
+    }
     if (this.styleTextObserver) {
       this.styleTextObserver.disconnect();
       this.styleTextObserver = null;
@@ -320,6 +375,12 @@ export const domMethods = {
       if (this.domObserver) {
         this.domObserver.disconnect();
         this.domObserver = null;
+      }
+      if (this.pendingIframeObservers && this.pendingIframeObservers.size > 0) {
+        for (const [, mo] of this.pendingIframeObservers) {
+          try { mo.disconnect(); } catch {}
+        }
+        this.pendingIframeObservers.clear();
       }
       if (this.styleTextObserver) {
         this.styleTextObserver.disconnect();

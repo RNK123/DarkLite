@@ -120,6 +120,11 @@ export const inlineControlMethods = {
         if (raw) bg = parseColor(raw.trim());
       }
       if (!bg) {
+        const amap = this.origAttrs && this.origAttrs.get(p);
+        const origBgAttr = amap && amap.get('bgcolor');
+        if (origBgAttr) bg = parseColor(String(origBgAttr).trim());
+      }
+      if (!bg) {
         try {
           const pcs = window.getComputedStyle(p);
           if (pcs && pcs.backgroundColor) bg = parseColor(pcs.backgroundColor);
@@ -325,6 +330,7 @@ export const inlineControlMethods = {
     this.withoutOwnSheets(() => {
       try {
         const CTRL_STYLE_PROPS = new Set(['background-color', 'background', 'color']);
+        const CTRL_BG_ATTRS = new Set(['bgcolor']);
         const CTRL_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
         for (let i = 0; i < verifyList.length; i++) {
           const item = verifyList[i];
@@ -333,7 +339,7 @@ export const inlineControlMethods = {
             el.removeAttribute('data-dl-inv-ctrl');
             el.removeAttribute('data-dl-inv-bd');
           }
-          this._snapshotTempRestore(el, CTRL_STYLE_PROPS, null, savedInline, savedAttrs);
+          this._snapshotTempRestore(el, CTRL_STYLE_PROPS, CTRL_BG_ATTRS, savedInline, savedAttrs);
           if (item.hasSvgIcon && typeof el.querySelectorAll === 'function') {
             const shapes = el.querySelectorAll('svg,svg path,svg rect,svg circle,svg ellipse,svg polygon,svg polyline,svg line');
             for (let j = 0; j < Math.min(shapes.length, 16); j++) {

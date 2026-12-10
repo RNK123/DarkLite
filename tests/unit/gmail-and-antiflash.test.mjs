@@ -433,3 +433,102 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
     }
   });
 });
+
+describe('Proton Mail document.open()/write() iframe observer survival', () => {
+  it('observes Document (not documentElement) and rebinds/resyncs when <html> is replaced', async () => {
+    const { domMethods } = await import('../../src/core/engine-dom.js');
+    const prevMO = globalThis.MutationObserver;
+    const observers = [];
+    globalThis.MutationObserver = class FakeMO {
+      constructor(cb) {
+        this.cb = cb;
+        this.calls = [];
+        this.disconnected = false;
+        observers.push(this);
+      }
+      observe(target, opts) {
+        this.calls.push({ target, opts });
+      }
+      disconnect() {
+        this.disconnected = true;
+        this.calls.length = 0;
+      }
+    };
+
+    try {
+      const oldHtml = { nodeType: 1, tagName: 'HTML', getAttribute: () => null };
+      const oldBody = { nodeType: 1, tagName: 'BODY', getAttribute: () => null };
+      const newHtml = {
+        nodeType: 1,
+        tagName: 'HTML',
+        childElementCount: 2,
+        getAttribute: () => null,
+        querySelector: () => null,
+      };
+      const newBody = { nodeType: 1, tagName: 'BODY', getAttribute: () => null };
+      const doc = { nodeType: 9, documentElement: oldHtml, body: oldBody };
+
+      let urgentCount = 0;
+      let recheckCount = 0;
+      const ctx = {
+        ...domMethods,
+        doc,
+        active: true,
+        status: 'active',
+        mode: 'dynamic',
+        reason: 'active',
+        config: { autoDetectDark: true },
+        domObserver: null,
+        rootThemeObserver: null,
+        styleTextObserver: null,
+        pendingSheetSync: false,
+        pendingInlineNodes: [],
+        pendingShadowRoots: [],
+        _initialDomScanned: true,
+        _scheduleUrgentSync: () => { urgentCount++; },
+        _queueThemeRecheck: () => { recheckCount++; },
+      };
+
+      ctx._ensureDomObserver(false);
+
+      // domObserver MUST observe Document itself, not documentElement
+      assert.equal(ctx.domObserver.calls.length, 1);
+      assert.equal(ctx.domObserver.calls[0].target, doc,
+        'domObserver must observe Document so mutations survive document.open()/write() replacing <html>');
+
+      // rootThemeObserver MUST observe Document (shallow childList), oldHtml, and oldBody
+      assert.ok(ctx.rootThemeObserver.calls.some((c) => c.target === doc && c.opts.childList && !c.opts.subtree),
+        'rootThemeObserver must observe Document with shallow childList');
+      assert.ok(ctx.rootThemeObserver.calls.some((c) => c.target === oldHtml));
+      assert.ok(ctx.rootThemeObserver.calls.some((c) => c.target === oldBody));
+
+      // Simulate document.open() + document.write() replacing document.documentElement and body
+      doc.documentElement = newHtml;
+      doc.body = newBody;
+      ctx.domObserver.cb([{ type: 'childList', target: doc, addedNodes: [newHtml], removedNodes: [oldHtml] }]);
+
+      assert.equal(ctx.pendingSheetSync, true, 'Replacing <html> must trigger stylesheet resync');
+      assert.equal(ctx._initialDomScanned, false, 'Replacing <html> must reset _initialDomScanned');
+      assert.ok(ctx.pendingInlineNodes.includes(newHtml), 'Replacing <html> must enqueue new <html> for inline/image scan');
+      assert.ok(urgentCount >= 1, 'Replacing <html> must schedule urgent sync');
+      assert.ok(ctx.rootThemeObserver.calls.some((c) => c.target === newHtml),
+        'rootThemeObserver must rebind to the new <html> element');
+      assert.ok(ctx.rootThemeObserver.calls.some((c) => c.target === newBody),
+        'rootThemeObserver must rebind to the new <body> element');
+
+      // Even when paused-native-dark (domObserver disconnected), rootThemeObserver wakes up on <html> replacement
+      ctx.active = false;
+      ctx.status = 'paused-native-dark';
+      ctx._ensureDomObserver(true);
+      assert.equal(ctx.domObserver, null);
+      const thirdHtml = { nodeType: 1, tagName: 'HTML', getAttribute: () => null };
+      doc.documentElement = thirdHtml;
+      ctx.rootThemeObserver.cb([{ type: 'childList', target: doc, addedNodes: [thirdHtml], removedNodes: [newHtml] }]);
+      assert.ok(recheckCount >= 1, 'rootThemeObserver must trigger theme recheck when <html> is replaced while paused');
+      assert.ok(ctx.rootThemeObserver.calls.some((c) => c.target === thirdHtml),
+        'rootThemeObserver must rebind to third <html> element');
+    } finally {
+      globalThis.MutationObserver = prevMO;
+    }
+  });
+});

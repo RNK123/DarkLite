@@ -188,6 +188,9 @@ export const domMethods = {
       this.rootThemeObserver.disconnect();
       this.rootThemeObserver = null;
     }
+    this._observedDoc = null;
+    this._observedRootEl = null;
+    this._observedBodyEl = null;
     if (this.styleTextObserver) {
       this.styleTextObserver.disconnect();
       this.styleTextObserver = null;
@@ -221,14 +224,30 @@ export const domMethods = {
     this.styleTextObserver.observe(styleEl, { childList: true, characterData: true, subtree: true });
   },
 
+  _rebindRootThemeObserver() {
+    if (this.rootThemeObserver) {
+      this.rootThemeObserver.disconnect();
+      this._observedDoc = null;
+      this._observedRootEl = null;
+      this._observedBodyEl = null;
+    }
+    this._ensureRootThemeObserver();
+  },
+
   _ensureRootThemeObserver() {
-    const root = this.doc.documentElement;
-    if (!root) return;
+    if (!this.doc) return;
     if (!this.rootThemeObserver) {
       this.rootThemeObserver = new MutationObserver((muts) => {
         let recheckTheme = false;
+        let rootReplaced = false;
         for (let i = 0; i < muts.length; i++) {
           const m = muts[i];
+          if (m.type === 'childList') {
+            // `document.open()` + `document.write()` replaced `document.documentElement` (e.g. Proton Mail iframes)
+            rootReplaced = true;
+            recheckTheme = true;
+            continue;
+          }
           const el = m.target;
           if (m.attributeName === 'class') {
             if (classChangedThemeToken(m.oldValue, el.getAttribute('class') || '')) {
@@ -245,6 +264,9 @@ export const domMethods = {
             recheckTheme = true;
           }
         }
+        if (rootReplaced) {
+          this._rebindRootThemeObserver();
+        }
         if (recheckTheme) {
           this._probeDirty = true;
           if (this.status === 'probing') {
@@ -254,15 +276,27 @@ export const domMethods = {
           }
         }
       });
+    }
+    if (this._observedDoc !== this.doc) {
+      this._observedDoc = this.doc;
+      try {
+        // Shallow `childList` on `Document` (zero overhead; fires only if `document.open()/write()` replaces `<html>`)
+        this.rootThemeObserver.observe(this.doc, { childList: true });
+      } catch {}
+    }
+    const root = this.doc.documentElement;
+    if (root && this._observedRootEl !== root) {
+      this._observedRootEl = root;
       this.rootThemeObserver.observe(root, {
         attributes: true,
         attributeOldValue: true,
         attributeFilter: ROOT_THEME_ATTR_LIST,
       });
     }
-    if (this.doc.body && !this._bodyThemeObserved) {
-      this._bodyThemeObserved = true;
-      this.rootThemeObserver.observe(this.doc.body, {
+    const body = this.doc.body;
+    if (body && this._observedBodyEl !== body) {
+      this._observedBodyEl = body;
+      this.rootThemeObserver.observe(body, {
         attributes: true,
         attributeOldValue: true,
         attributeFilter: ROOT_THEME_ATTR_LIST,
@@ -287,7 +321,9 @@ export const domMethods = {
       return;
     }
     if (this.domObserver) return;
-    const target = this.doc.documentElement || this.doc;
+    // Observe `Document` (not `documentElement`) so mutations survive `document.open()` + `document.write()`
+    // replacing `<html>` in-place (e.g. Proton Mail `about:blank` email iframes)!
+    const target = this.doc || (this.doc && this.doc.documentElement);
     if (!target) return;
 
     this.domObserver = new MutationObserver((muts) => {
@@ -362,6 +398,9 @@ export const domMethods = {
               if (n.sheet) recheckTheme = true;
             } else if (tag === 'STYLE') {
               recheckTheme = true;
+            } else if (tag === 'HTML') {
+              this._rebindRootThemeObserver();
+              recheckTheme = true;
             } else if (tag === 'BODY') {
               this._ensureRootThemeObserver();
               recheckTheme = true;
@@ -409,7 +448,13 @@ export const domMethods = {
             } else if (tag === 'IFRAME') {
               this._checkIframe(n);
             } else {
-              if (tag === 'BODY') this._ensureRootThemeObserver();
+              if (tag === 'HTML') {
+                this._rebindRootThemeObserver();
+                this._initialDomScanned = false;
+                this.pendingSheetSync = true;
+              } else if (tag === 'BODY') {
+                this._ensureRootThemeObserver();
+              }
               if (tag === 'IMG' && this.inlineEngine) {
                 this.inlineEngine.checkImage(n);
               }

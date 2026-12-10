@@ -95,6 +95,7 @@ export function buildOverlayCss(transformer, smartIcons = true) {
     `[data-dl-pseudo-bar~="before-bd"]::before{border-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="after-bd"]::after{border-color:${text}!important;}` +
     `[data-dl-inv-ctrl="1"]{background-color:${invBg}!important;color:${invFg}!important;}` +
+    `[data-dl-inv-ctrl="1"] :is(a,span,p,div,strong,b,em,small){background-color:transparent!important;}` +
     `[data-dl-inv-ctrl="1"][data-dl-inv-bd="1"]{border-color:${invBg}!important;}` +
     `[data-dl-on-light="1"]{color:${invFg}!important;text-shadow:none!important;}` +
     `[data-dl-inv-ctrl="1"][data-dl-blend-norm="1"],[data-dl-inv-ctrl="1"] [data-dl-blend-norm="1"],[data-dl-on-light="1"][data-dl-blend-norm="1"],[data-dl-on-light="1"] [data-dl-blend-norm="1"]{mix-blend-mode:normal!important;}` +

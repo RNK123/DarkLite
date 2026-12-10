@@ -46,6 +46,8 @@ export const inlineControlMethods = {
       const textKids = el.querySelectorAll('a,span,p,div,strong,b,em,small');
       for (let i = 0; i < Math.min(textKids.length, 16); i++) {
         this._revertInlineProp(textKids[i], 'color');
+        this._revertInlineProp(textKids[i], 'background-color');
+        this._revertInlineProp(textKids[i], 'background');
       }
       const pseudos = el.querySelectorAll('[data-dl-pseudo-bar]');
       for (let i = 0; i < pseudos.length; i++) pseudos[i].removeAttribute('data-dl-pseudo-bar');

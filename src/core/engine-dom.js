@@ -196,6 +196,14 @@ export const domMethods = {
       this.styleTextObserver = null;
     }
     this._observedStyles = new WeakSet();
+    if (this._onSubframeResize && this.win && typeof this.win.removeEventListener === 'function') {
+      try { this.win.removeEventListener('resize', this._onSubframeResize); } catch {}
+      this._onSubframeResize = null;
+    }
+    if (this._subframeResizeTimer) {
+      clearTimeout(this._subframeResizeTimer);
+      this._subframeResizeTimer = 0;
+    }
   },
 
   _watchStyleNode(styleEl) {
@@ -461,6 +469,8 @@ export const domMethods = {
                 }, 180);
               } else if (tag === 'BODY') {
                 this._ensureRootThemeObserver();
+                if (!uiScanTargets) uiScanTargets = new Set();
+                uiScanTargets.add(n);
               }
               if (tag === 'IMG' && this.inlineEngine) {
                 this.inlineEngine.checkImage(n);
@@ -527,6 +537,20 @@ export const domMethods = {
       attributes: true,
       attributeFilter: SUBTREE_OBSERVE_ATTRS,
     });
+    if (this.isSubframe && !this._onSubframeResize && this.win && typeof this.win.addEventListener === 'function') {
+      this._onSubframeResize = () => {
+        if (!this.active || this.mode !== 'dynamic') return;
+        if (!this.win || (this.win.innerWidth <= 0 && this.win.innerHeight <= 0)) return;
+        clearTimeout(this._subframeResizeTimer);
+        this._subframeResizeTimer = setTimeout(() => {
+          this._subframeResizeTimer = 0;
+          if (this.active && this.mode === 'dynamic' && this.doc && this.doc.body) {
+            this._scheduleUiIconScan(this.doc.body);
+          }
+        }, 60);
+      };
+      try { this.win.addEventListener('resize', this._onSubframeResize, { passive: true }); } catch {}
+    }
   },
 
   notifyShadowRoot(sr) {

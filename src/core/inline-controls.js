@@ -13,7 +13,7 @@ const INV_CTRL_SELECTOR =
   'label,a,[class*="active" i],[class*="selected" i],[class*="chip" i],[class*="pill" i],' +
   '[class*="option" i],[class*="variant" i],[class*="tab" i],[class*="btn" i],' +
   '[class*="bg-black" i],[class*="bg-zinc-9" i],[class*="bg-neutral-9" i],[class*="bg-gray-9" i],[class*="bg-slate-9" i],' +
-  'td[style*="background" i]:has(> a),td[bgcolor]:has(> a),' +
+  'td[style*="background" i]:has(a),td[bgcolor]:has(a),div[style*="background" i]:has(> a),' +
   '[data-dl-inv-ctrl="1"]';
 const INV_CTRL_EXCLUDED_TAGS = new Set([
   'HTML', 'BODY', 'HEADER', 'FOOTER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE',
@@ -35,8 +35,18 @@ export const inlineControlMethods = {
     }
     if (hasOpaqueBorder) el.setAttribute('data-dl-inv-bd', '1');
     else el.removeAttribute('data-dl-inv-bd');
-    // Ensure child icons inside a newly-light selected pill don't stay white-on-white
+    // Revert DarkLite's own inline `!important` rewrites on the control and its text children
+    // so `[data-dl-inv-ctrl="1"]` in overlaySheet wins the CSS cascade (critical for HTML email buttons!)
+    this._revertInlineProp(el, 'background-color');
+    this._revertInlineProp(el, 'background');
+    this._revertInlineProp(el, 'color');
+    if (hasOpaqueBorder) this._revertInlineProp(el, 'border-color');
+    // Ensure child icons & links inside a newly-light selected pill don't stay white-on-white
     if (typeof el.querySelectorAll === 'function') {
+      const textKids = el.querySelectorAll('a,span,p,div,strong,b,em,small');
+      for (let i = 0; i < Math.min(textKids.length, 16); i++) {
+        this._revertInlineProp(textKids[i], 'color');
+      }
       const pseudos = el.querySelectorAll('[data-dl-pseudo-bar]');
       for (let i = 0; i < pseudos.length; i++) pseudos[i].removeAttribute('data-dl-pseudo-bar');
       const shapes = el.querySelectorAll('svg path,svg rect,svg circle,svg ellipse,svg polygon,svg polyline,svg line');

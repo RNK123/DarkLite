@@ -2,7 +2,7 @@
 // variable sheet flushing, and lazy shadow base stylesheet creation attached to DarkLiteEngine.prototype.
 
 import /*@lazy*/ { compileCssomSheet } from './sheet-engine.js';
-import /*@lazy*/ { compileCssText, createPaletteMap, emitPaletteCss, recomputePaletteCss } from './sheet-text.js';
+import /*@lazy*/ { compileCssText } from './sheet-text.js';
 import /*@lazy*/ { buildBaseCss, buildBasePaletteVarsCss, buildOverlayCss, hashString } from './sheet-base-css.js';
 import /*@lazy*/ { readSeenMask, applySeenMask } from './sheet-decl.js';
 import {
@@ -18,8 +18,6 @@ import {
 
 const FIRST_LAYER_CSS_RE = /@layer\s+([a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*)\s*(?:,|;|\{)/;
 const SAFE_LAYER_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*$/;
-const _sheetPaletteCache = new WeakMap(); // CSSStyleSheet -> palette & varGraph cache for 0-replaceSync large-<style> live retheme
-let _nextPaletteId = 0;
 
 // Extract earliest named @layer identifier from compiled/raw CSS text
 export function extractFirstLayerFromCss(css) {
@@ -219,7 +217,6 @@ export const sheetMethods = {
     for (const [src, entry] of this.sheetEntries) {
       if (!seen.has(src)) {
         this.varGraph.clearSheet(entry.id);
-        if (entry.paletteCss) this._paletteRev = (this._paletteRev || 0) + 1;
         this.sheetEntries.delete(src);
         anyChanged = true;
         majorChanged = true;
@@ -258,7 +255,6 @@ export const sheetMethods = {
           appendCss: '',
           appendBytes: 0,
           appendRuleCount: 0,
-          paletteCss: '',
           importSheets: [],
           firstLayer: '',
           crossOrigin: false,
@@ -277,10 +273,7 @@ export const sheetMethods = {
       if (owner && owner.tagName === 'STYLE') {
         this._watchStyleNode(owner);
         const isStyleTextDirty = this.dirtyStyleNodes.has(owner);
-        if (isStyleTextDirty || isCssomDirty) {
-          if (isStyleTextDirty) this.dirtyStyleNodes.delete(owner);
-          _sheetPaletteCache.delete(src);
-        }
+        if (isStyleTextDirty) this.dirtyStyleNodes.delete(owner);
 
         if (!isStyleTextDirty && !isCssomDirty && entry.ruleCount >= 0) {
           try {
@@ -292,13 +285,6 @@ export const sheetMethods = {
           } catch {}
           // CSSOM `insertRule()` changed ruleCount without mutating `<style>.textContent`:
           // fall straight through to `_compileEntry` incremental append fast path with zero `textContent` read!
-        }
-
-        if (!entry.textHash && !isStyleTextDirty && !isCssomDirty && entry._reusedHash) {
-          const cachedPal = _sheetPaletteCache.get(src);
-          if (cachedPal && cachedPal.textHash === entry._reusedHash) {
-            entry.textHash = entry._reusedHash;
-          }
         }
 
         if (isStyleTextDirty || isCssomDirty) {
@@ -476,107 +462,15 @@ export const sheetMethods = {
       let res;
       if (isStyleOwner && !forceFull && newLen >= 40) {
         if (!sheetMedia || sheetMedia === 'all' || sheetMedia === 'screen') {
-          const cachedPal = (!styleTextChanged && entry.textHash) ? _sheetPaletteCache.get(src) : null;
-          if (
-            cachedPal &&
-            cachedPal.textHash === entry.textHash &&
-            entry.deltaSheet &&
-            cachedPal.smartIcons === !!(opts && opts.smartIcons) &&
-            cachedPal.forcedColors === !!(opts && opts.forcedColors) &&
-            cachedPal.isSubframe === !!(opts && opts.isSubframe)
-          ) {
-            const paletteCss = recomputePaletteCss(cachedPal.palette, this.transformer, opts);
-            if (paletteCss !== null) {
-              // Zero-deltaReplaceSync live retheme: deltaSheet stays 100% untouched; update only varSheet + any CSSOM tail!
-              if (cachedPal.varDefs && cachedPal.varDefs.length > 0) {
-                this.varGraph.importSheetDefs(entry.id, cachedPal.varDefs);
-              }
-              if (cachedPal.palette.varUses.size > 0) {
-                for (const [vn, mask] of cachedPal.palette.varUses) {
-                  let rem = mask;
-                  while (rem) {
-                    const bit = rem & -rem;
-                    rem ^= bit;
-                    this.varGraph.addUse(vn, bit);
-                  }
-                }
-              }
-              if (cachedPal.seenMask && opts && opts.seen) applySeenMask(opts.seen, cachedPal.seenMask);
-              entry.paletteCss = paletteCss;
-              this._paletteRev = (this._paletteRev || 0) + 1;
-              entry.ruleCount = newLen;
-              entry._baseRuleCount = cachedPal.baseRuleCount;
-              entry.crossOrigin = false;
-              entry.cached = true;
-              entry.firstLayer = cachedPal.firstLayer;
-              entry.cssBytes = cachedPal.cssBytes;
-              entry.css = '';
-              entry.stats = { ...cachedPal.stats };
-              if (cachedPal.baseRuleCount > 0 && newLen > cachedPal.baseRuleCount) {
-                const tail = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, cachedPal.baseRuleCount);
-                entry.stats.totalRules += tail.stats.totalRules;
-                entry.stats.rewrittenRules += tail.stats.rewrittenRules;
-                entry.stats.skippedRules += tail.stats.skippedRules;
-                if (tail.css) {
-                  if (!entry.appendSheet) entry.appendSheet = this._makeSheet(tail.css, 'a' + entry.id);
-                  else updateStyleSheet(entry.appendSheet, tail.css);
-                  entry.appendCss = tail.css;
-                  entry.appendBytes = tail.css.length;
-                  entry.appendRuleCount = 0;
-                } else {
-                  this._clearAppendSheet(entry);
-                }
-              } else {
-                this._clearAppendSheet(entry);
-              }
-              return true;
-            }
-            _sheetPaletteCache.delete(src);
-          }
           const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
           if (rawText.length >= 4096) {
             if (!entry.textHash) entry.textHash = hashString(rawText);
-            let pal = null;
-            let textOpts = opts;
-            if (rawText.length >= 32768) {
-              const pfx = _nextPaletteId === 0 ? '--_dl-p' : `--_dl-q${_nextPaletteId}-`;
-              _nextPaletteId++;
-              pal = createPaletteMap(pfx);
-              textOpts = opts ? { ...opts, paletteMap: pal } : { paletteMap: pal };
-            }
-            res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, textOpts, this.win.location.href, null);
+            res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, opts, this.win.location.href, null);
             entry._baseRuleCount = newLen;
-            if (pal) {
-              entry.paletteCss = emitPaletteCss(pal);
-              if (entry.paletteCss) this._paletteRev = (this._paletteRev || 0) + 1;
-              if (!pal.hasUntracked && entry.textHash) {
-                const sm = opts && opts.seen ? readSeenMask(opts.seen) : 0;
-                const firstLayer =
-                  (res.layerStatements && res.layerStatements.length > 0 ? extractFirstLayerFromCss(res.layerStatements[0]) : '') ||
-                  extractFirstLayerFromRules(rules) ||
-                  extractFirstLayerFromCss(res.css);
-                _sheetPaletteCache.set(src, {
-                  textHash: entry.textHash,
-                  palette: pal,
-                  varDefs: this.varGraph.exportSheetDefs(entry.id),
-                  baseRuleCount: newLen,
-                  firstLayer,
-                  cssBytes: res.css.length,
-                  seenMask: sm,
-                  stats: { ...res.stats },
-                  smartIcons: !!(opts && opts.smartIcons),
-                  forcedColors: !!(opts && opts.forcedColors),
-                  isSubframe: !!(opts && opts.isSubframe),
-                });
-              }
-            } else {
-              entry.paletteCss = '';
-            }
           }
         }
       }
       if (!res) {
-        if (entry.paletteCss) { entry.paletteCss = ''; this._paletteRev = (this._paletteRev || 0) + 1; }
         res = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, 0);
         // Blink CSSOM drops pending-substitution shorthands when a longhand overrides them (e.g. Wikipedia `background: linear-gradient(..., var(--bg)); background-repeat: no-repeat;`).
         // Recompile from lossless CSS text (sync for <style>, cached non-veiled fetch for <link>).
@@ -719,18 +613,13 @@ export const sheetMethods = {
 
   _flushVarSheet(skipCommit = false, force = false) {
     if (!this.varSheet || !this.transformer) return;
-    const varThemeKey = `${this.transformer.hash}|${this._paletteRev || 0}`;
+    const varThemeKey = this.transformer.hash;
     if (!force && !this.varGraph.dirty && this._lastVarCss !== undefined && this._lastVarThemeKey === varThemeKey) return;
     this._lastVarThemeKey = varThemeKey;
-    const parts = [buildBasePaletteVarsCss(this.transformer)];
-    for (let i = 0; i < this.orderedEntries.length; i++) {
-      const pc = this.orderedEntries[i].paletteCss;
-      if (pc) parts.push(pc);
-    }
+    const basePalCss = buildBasePaletteVarsCss(this.transformer);
     const vgCss = this.varGraph.emitCss(this.transformer, { smartIcons: this.transformer.theme.smartIcons });
     this._lastVarGraphCss = vgCss;
-    if (vgCss) parts.push(vgCss);
-    const css = parts.length === 1 ? parts[0] : parts.join('\n');
+    const css = vgCss ? `${basePalCss}\n${vgCss}` : basePalCss;
     this.metrics.varsMapped = this.varGraph.varCount;
     if (css === this._lastVarCss) return;
     this._lastVarCss = css;

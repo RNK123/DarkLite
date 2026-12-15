@@ -624,20 +624,28 @@ describe('Round 2 DOM / Shadow / Inline / Lazy-Sheets optimizations', () => {
     assert.equal(shadowReads < 25, true, `timed-out nodes must skip shadowRoot reads (got ${shadowReads})`);
   });
 
-  it('DarkLiteEngine lazy-loads engine-sheets.js via compact stubs with full method coverage and ...args forwarding', () => {
+  it('DarkLiteEngine lazy-loads engine-sheets/remote/shadow via direct mangler-safe stubs with ...args forwarding', () => {
     const engineSrc = fs.readFileSync(new URL('../../src/core/engine.js', import.meta.url), 'utf8');
     assert.match(engineSrc, /import\s+\/\*@lazy\*\/\s+\{\s*sheetMethods\s*\}\s+from\s+'\.\/engine-sheets\.js'/);
-    assert.match(engineSrc, /function\s+installLazyStubs\(/);
+    assert.doesNotMatch(engineSrc, /function\s+installLazyStubs\(/, 'must not use string-array installLazyStubs (breaks private-prop mangling)');
+    assert.doesNotMatch(engineSrc, /'_makeSheet'|'_commitAdoptedOrder'|'_processShadowRoot'/, 'lazy stubs must not put _* names in string literals');
 
-    // Every method exported by all 3 lazy mixins must exist on DarkLiteEngine.prototype
-    for (const k of Object.keys(sheetMethods)) {
-      assert.equal(typeof DarkLiteEngine.prototype[k], 'function', `sheetMethods.${k} must be stubbed on DarkLiteEngine.prototype`);
-    }
-    for (const k of Object.keys(remoteMethods)) {
-      assert.equal(typeof DarkLiteEngine.prototype[k], 'function', `remoteMethods.${k} must be stubbed on DarkLiteEngine.prototype`);
-    }
-    for (const k of Object.keys(shadowMethods)) {
-      assert.equal(typeof DarkLiteEngine.prototype[k], 'function', `shadowMethods.${k} must be stubbed on DarkLiteEngine.prototype`);
+    // Every externally-called lazy mixin entry point must exist on DarkLiteEngine.prototype before mixins load
+    for (const k of [
+      '_makeSheet', '_setAdopted', '_ensureOverlaySheet', '_getOwnedDocSheets',
+      '_attachDocumentSheets', '_detachDocumentSheets', '_commitAdoptedOrder',
+      '_syncAllDocumentSheets', '_syncBaseLayerName', '_compileEntry', '_setEntryDelta',
+      '_flushVarSheet', '_buildShadowBaseCss', '_getShadowBaseSheet',
+      '_isCrossOriginHref', '_setRemoteRawCache', '_getRemoteRawCache',
+      '_setRemoteCompiledCache', '_takeRemoteCompiled', '_prefetchRemoteUrl',
+      '_watchStylesheetLink', '_readStorageDeltaStore', '_readSessionRemoteDelta',
+      '_writeSessionRemoteDelta', '_readSessionLocalDelta', '_writeSessionLocalDelta',
+      '_queueCrossOriginImports', '_registerCachedShadowUses', '_compileRemoteRawIntoEntry',
+      '_fetchAndCompileRemote', '_fetchRemoteRaw',
+      '_buildShadowLeanBaseCss', '_buildShadowFormCss', '_scanShadowSubtree',
+      '_ensureSharedShadowObserver', '_processShadowRoot',
+    ]) {
+      assert.equal(typeof DarkLiteEngine.prototype[k], 'function', `${k} must be stubbed on DarkLiteEngine.prototype`);
     }
 
     // Already-dark disable() must NOT call _getOwnedDocSheets when no sheets exist

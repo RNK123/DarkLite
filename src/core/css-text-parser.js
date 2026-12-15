@@ -105,20 +105,37 @@ function maybeScanProp(css, ps, pe) {
 }
 
 // Inline charCode prefilter for flat rule bodies (no @, /*, ", ', {): rejects layout-only rules with zero regex/slicing.
+// Checks first 2-3 lowercased charCodes BEFORE calling indexOf(':') so layout properties skip indexOf(':') completely.
 function hasColorPropFast(css, start, end) {
   for (let pos = start; pos < end; ) {
     while (pos < end && (css.charCodeAt(pos) <= 32 || css.charCodeAt(pos) === 59)) pos++;
-    if (pos >= end) return false;
+    if (pos + 2 >= end) return false;
+    const raw0 = css.charCodeAt(pos);
+    const raw1 = css.charCodeAt(pos + 1);
+    let hit = false;
+    if (raw0 === 45) hit = raw1 === 45 || (raw1 | 32) === 119; // --* or -webkit-*
+    else {
+      const c0 = raw0 | 32, c1 = raw1 | 32;
+      if (c0 === 98) hit = c1 === 97 || c1 === 111; // background*, border*, box-shadow
+      else if (c0 === 99) hit = c1 === 111 || c1 === 97; // color*, caret-color, column-rule*
+      else if (c0 === 116) hit = c1 === 101 && (css.charCodeAt(pos + 2) | 32) === 120; // text-*
+      else if (c0 === 115) hit = c1 === 116 || c1 === 99; // stroke, stop-color, scrollbar-color
+      else if (c0 === 102) hit = c1 === 105 || (c1 === 108 && (css.charCodeAt(pos + 2) | 32) === 111); // fill, flood-color
+      else if (c0 === 111) hit = c1 === 117; // outline*
+      else if (c0 === 109) hit = c1 === 97 && (css.charCodeAt(pos + 2) | 32) === 115; // mask*
+      else if (c0 === 112) hit = c1 === 97 && (css.charCodeAt(pos + 2) | 32) === 105; // paint-order
+      else if (c0 === 97) hit = c1 === 99; // accent-color
+      else if (c0 === 108) hit = c1 === 105 && (css.charCodeAt(pos + 2) | 32) === 103; // lighting-color
+    }
     const semi = css.indexOf(';', pos);
     const declEnd = (semi === -1 || semi >= end) ? end : semi;
-    const colon = css.indexOf(':', pos);
-    if (colon !== -1 && colon < declEnd) {
-      let pe = colon;
-      while (pe > pos && css.charCodeAt(pe - 1) <= 32) pe--;
-      const len = pe - pos;
-      const c0 = len >= 2 ? css.charCodeAt(pos) : 0;
-      if ((c0 === 45 && css.charCodeAt(pos + 1) === 45) ||
-          (len >= 4 && (c0 | 32) !== 119 && (c0 | 32) !== 104 && maybeScanProp(css, pos, pe))) return true;
+    if (hit) {
+      const colon = css.indexOf(':', pos);
+      if (colon !== -1 && colon < declEnd) {
+        let pe = colon;
+        while (pe > pos && css.charCodeAt(pe - 1) <= 32) pe--;
+        if ((raw0 === 45 && raw1 === 45) || maybeScanProp(css, pos, pe)) return true;
+      }
     }
     if (declEnd >= end) return false;
     pos = declEnd + 1;
@@ -171,14 +188,12 @@ function skipCommentAndWs(css, i, n) {
 }
 
 function skipBalancedBlock(css, openBrace, n) {
-  let depth = 1;
-  let i = openBrace + 1;
+  let depth = 1, i = openBrace + 1;
   while (i < n && depth > 0) {
     const skipped = skipStrOrComment(css, i, n);
     if (skipped !== -1) { i = skipped; continue; }
     const c = css.charCodeAt(i);
-    if (c === 123) depth++;
-    else if (c === 125) depth--;
+    if (c === 123) depth++; else if (c === 125) depth--;
     i++;
   }
   return i;
@@ -190,10 +205,8 @@ function findSelectorEndSlow(css, start, end) {
     const skipped = skipStrOrComment(css, k, end);
     if (skipped !== -1) { k = skipped; continue; }
     const ch = css.charCodeAt(k);
-    if (ch === 40) paren++;
-    else if (ch === 41 && paren > 0) paren--;
-    else if (ch === 91) bracket++;
-    else if (ch === 93 && bracket > 0) bracket--;
+    if (ch === 40) paren++; else if (ch === 41 && paren > 0) paren--;
+    else if (ch === 91) bracket++; else if (ch === 93 && bracket > 0) bracket--;
     else if (paren === 0 && bracket === 0 && (ch === 123 || ch === 59 || ch === 125)) break;
     k++;
   }
@@ -202,8 +215,7 @@ function findSelectorEndSlow(css, start, end) {
 
 export function stripInlineComments(s) {
   if (s.indexOf('/*') === -1) return s;
-  let out = '';
-  let i = 0;
+  let out = '', i = 0;
   const n = s.length;
   while (i < n) {
     const idx = s.indexOf('/*', i);
@@ -228,7 +240,6 @@ function pushMetaDecl(decls, prop, val, imp) {
 
 // Fast C++ Irregexp jump scanner for clean flat CSS segments (skips 100% of layout-only rules in native C++!).
 export const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
-const NESTED_BRACE_RE = /\{[^{}]*\{/g;
 
 function stripImportant(val) {
   if (val.length >= 10) {
@@ -407,16 +418,11 @@ export function scanCssText(css, streamHooks = null) {
   let nextCm = css.indexOf('/*'); if (nextCm === -1) nextCm = n;
   let nextAt = css.indexOf('@'); if (nextAt === -1) nextAt = n;
   let nextCol = -1;
-  let nextNest = -1;
   let nextOpenBrace = -1;
 
   function peekColorHit(from) {
     if (nextCol < from) { COLOR_JUMP_RE.lastIndex = from; const m = COLOR_JUMP_RE.exec(css); nextCol = m ? m.index : n; }
     return nextCol;
-  }
-  function peekNested(from) {
-    if (nextNest < from) { NESTED_BRACE_RE.lastIndex = from; const m = NESTED_BRACE_RE.exec(css); nextNest = m ? m.index : n; }
-    return nextNest;
   }
   function hasCommentBefore(from, limit) {
     if (nextCm < from) { const p = css.indexOf('/*', from); nextCm = p === -1 ? n : p; }
@@ -581,22 +587,26 @@ export function scanCssText(css, streamHooks = null) {
 
     while (i < end) {
       // Fast-segment flat scanner: tight indexOf('{')/indexOf('}') loop + inline charCode prefilter
-      // between `i` and the next @, /*, ", ', or nested {.
+      // between `i` and the next @, /*, ", or '; nested `{` detected inline with zero extra indexOf('{') calls.
       if (nextAt < i) { const p = css.indexOf('@', i); nextAt = p === -1 ? n : p; }
       if (nextCm < i) { const p = css.indexOf('/*', i); nextCm = p === -1 ? n : p; }
       if (nextQ1 < i) { const p = css.indexOf('"', i); nextQ1 = p === -1 ? n : p; }
       if (nextQ2 < i) { const p = css.indexOf("'", i); nextQ2 = p === -1 ? n : p; }
-      const segEnd = Math.min(end, nextAt, nextCm, nextQ1, nextQ2, peekNested(i));
+      const segEnd = Math.min(end, nextAt, nextCm, nextQ1, nextQ2);
+      let nextO = -1;
       while (i < segEnd) {
         while (i < segEnd && (css.charCodeAt(i) <= 32 || css.charCodeAt(i) === 59 || css.charCodeAt(i) === 125)) i++;
         if (i >= segEnd) break;
-        const brace = css.indexOf('{', i);
+        const brace = nextO >= i ? nextO : css.indexOf('{', i);
         if (brace === -1 || brace >= segEnd) break;
         const close = css.indexOf('}', i);
         if (close === -1 || close >= segEnd) break;
-        if (close < brace) { i = close + 1; continue; }
+        if (close < brace) { nextO = brace; i = close + 1; continue; }
         const semi = css.indexOf(';', i);
-        if (semi !== -1 && semi < brace) { i = semi + 1; continue; }
+        if (semi !== -1 && semi < brace) { nextO = brace; i = semi + 1; continue; }
+        const no = css.indexOf('{', brace + 1);
+        nextO = no === -1 ? n : no;
+        if (nextO < close) break;
         if (close > brace + 1 && hasColorPropFast(css, brace + 1, close)) {
           if (streamHooks) {
             const rCss = streamHooks.emitFlatRule(css, i, brace, true, brace + 1, close, wrappers);
@@ -850,8 +860,7 @@ export function scanCssText(css, streamHooks = null) {
             children.push(node);
           }
         }
-        i = blockEnd;
-        continue;
+        i = blockEnd; continue;
       }
 
       if (colon !== -1 && colon > i) {

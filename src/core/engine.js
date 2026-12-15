@@ -150,6 +150,9 @@ export class DarkLiteEngine {
     this.metrics = {
       initMs: 0,
       lastUpdateMs: 0,
+      maxUpdateMs: 0,
+      totalUpdateMs: 0,
+      mutationPasses: 0,
       sheetsMs: 0,
       inlineMs: 0,
       remoteMs: 0,
@@ -811,39 +814,44 @@ export class DarkLiteEngine {
   }
 }
 
-function installLazyStubs(proto, ensureMethod, names) {
-  for (let i = 0; i < names.length; i++) {
-    const k = names[i];
-    proto[k] = function (...args) {
-      this[ensureMethod]();
-      return this[k].apply(this, args);
-    };
-  }
-}
+// Direct prototype forwarding stubs for externally-called lazy mixin methods (zero `_*` string literals so private-prop mangler compacts all 54 names).
+Object.assign(DarkLiteEngine.prototype, curtainMethods, domMethods, {
+  _makeSheet(...a) { this._ensureSheetMixin(); return this._makeSheet(...a); },
+  _setAdopted(...a) { this._ensureSheetMixin(); return this._setAdopted(...a); },
+  _ensureOverlaySheet(...a) { this._ensureSheetMixin(); return this._ensureOverlaySheet(...a); },
+  _getOwnedDocSheets(...a) { this._ensureSheetMixin(); return this._getOwnedDocSheets(...a); },
+  _attachDocumentSheets(...a) { this._ensureSheetMixin(); return this._attachDocumentSheets(...a); },
+  _detachDocumentSheets(...a) { this._ensureSheetMixin(); return this._detachDocumentSheets(...a); },
+  _commitAdoptedOrder(...a) { this._ensureSheetMixin(); return this._commitAdoptedOrder(...a); },
+  _syncAllDocumentSheets(...a) { this._ensureSheetMixin(); return this._syncAllDocumentSheets(...a); },
+  _syncBaseLayerName(...a) { this._ensureSheetMixin(); return this._syncBaseLayerName(...a); },
+  _compileEntry(...a) { this._ensureSheetMixin(); return this._compileEntry(...a); },
+  _setEntryDelta(...a) { this._ensureSheetMixin(); return this._setEntryDelta(...a); },
+  _flushVarSheet(...a) { this._ensureSheetMixin(); return this._flushVarSheet(...a); },
+  _buildShadowBaseCss(...a) { this._ensureSheetMixin(); return this._buildShadowBaseCss(...a); },
+  _getShadowBaseSheet(...a) { this._ensureSheetMixin(); return this._getShadowBaseSheet(...a); },
 
-installLazyStubs(DarkLiteEngine.prototype, '_ensureSheetMixin', [
-  '_makeSheet', '_setAdopted', '_ensureOverlaySheet', '_getOwnedDocSheets',
-  '_attachDocumentSheets', '_detachDocumentSheets', '_commitAdoptedOrder',
-  '_collectSourceSheets', '_syncAllDocumentSheets', '_syncBaseLayerName',
-  '_compileEntry', '_setEntryDelta', '_clearAppendSheet', '_flushVarSheet',
-  '_buildShadowBaseCss', '_getShadowBaseSheet',
-]);
-installLazyStubs(DarkLiteEngine.prototype, '_ensureRemoteMixin', [
-  '_isCrossOriginHref', '_setRemoteRawCache', '_getRemoteRawCache',
-  '_setRemoteCompiledCache', '_takeRemoteCompiled', '_prefetchRemoteUrl',
-  '_watchStylesheetLink', '_readStorageDeltaStore', '_flushSessionDeltaStore',
-  '_writeStorageDeltaStore', '_readSessionRemoteDelta', '_writeSessionRemoteDelta',
-  '_readSessionLocalDelta', '_writeSessionLocalDelta', '_engageRemoteVeil',
-  '_releaseRemoteVeil', '_queueCrossOriginImports', '_makeRemoteCompileOpts',
-  '_registerCachedShadowUses', '_compileRemoteRawIntoEntry',
-  '_fetchAndCompileRemote', '_fetchRemoteRaw',
-]);
-installLazyStubs(DarkLiteEngine.prototype, '_ensureShadowMixin', [
-  '_buildShadowLeanBaseCss', '_buildShadowFormCss', '_getShadowLeanBaseSheet',
-  '_getShadowFormSheet', '_setShadowAdopted', '_replayShadowVarUses',
-  '_compileShadowSources', '_scanShadowSubtree', '_ensureSharedShadowObserver',
-  '_walkShadowElementsFast', '_prepareShadowSource', '_processShadowRoot',
-  '_fetchShadowRemoteUrl',
-]);
+  _isCrossOriginHref(...a) { this._ensureRemoteMixin(); return this._isCrossOriginHref(...a); },
+  _setRemoteRawCache(...a) { this._ensureRemoteMixin(); return this._setRemoteRawCache(...a); },
+  _getRemoteRawCache(...a) { this._ensureRemoteMixin(); return this._getRemoteRawCache(...a); },
+  _setRemoteCompiledCache(...a) { this._ensureRemoteMixin(); return this._setRemoteCompiledCache(...a); },
+  _takeRemoteCompiled(...a) { this._ensureRemoteMixin(); return this._takeRemoteCompiled(...a); },
+  _prefetchRemoteUrl(...a) { this._ensureRemoteMixin(); return this._prefetchRemoteUrl(...a); },
+  _watchStylesheetLink(...a) { this._ensureRemoteMixin(); return this._watchStylesheetLink(...a); },
+  _readStorageDeltaStore(...a) { this._ensureRemoteMixin(); return this._readStorageDeltaStore(...a); },
+  _readSessionRemoteDelta(...a) { this._ensureRemoteMixin(); return this._readSessionRemoteDelta(...a); },
+  _writeSessionRemoteDelta(...a) { this._ensureRemoteMixin(); return this._writeSessionRemoteDelta(...a); },
+  _readSessionLocalDelta(...a) { this._ensureRemoteMixin(); return this._readSessionLocalDelta(...a); },
+  _writeSessionLocalDelta(...a) { this._ensureRemoteMixin(); return this._writeSessionLocalDelta(...a); },
+  _queueCrossOriginImports(...a) { this._ensureRemoteMixin(); return this._queueCrossOriginImports(...a); },
+  _registerCachedShadowUses(...a) { this._ensureRemoteMixin(); return this._registerCachedShadowUses(...a); },
+  _compileRemoteRawIntoEntry(...a) { this._ensureRemoteMixin(); return this._compileRemoteRawIntoEntry(...a); },
+  _fetchAndCompileRemote(...a) { this._ensureRemoteMixin(); return this._fetchAndCompileRemote(...a); },
+  _fetchRemoteRaw(...a) { this._ensureRemoteMixin(); return this._fetchRemoteRaw(...a); },
 
-Object.assign(DarkLiteEngine.prototype, curtainMethods, domMethods);
+  _buildShadowLeanBaseCss(...a) { this._ensureShadowMixin(); return this._buildShadowLeanBaseCss(...a); },
+  _buildShadowFormCss(...a) { this._ensureShadowMixin(); return this._buildShadowFormCss(...a); },
+  _scanShadowSubtree(...a) { this._ensureShadowMixin(); return this._scanShadowSubtree(...a); },
+  _ensureSharedShadowObserver(...a) { this._ensureShadowMixin(); return this._ensureSharedShadowObserver(...a); },
+  _processShadowRoot(...a) { this._ensureShadowMixin(); return this._processShadowRoot(...a); },
+});

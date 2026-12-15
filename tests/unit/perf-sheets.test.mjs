@@ -11,12 +11,7 @@ import {
   DF_COLOR_SCHEME,
   DF_URL,
 } from '../../src/core/css-text-parser.js';
-import {
-  compileCssText,
-  createPaletteMap,
-  emitPaletteCss,
-  recomputePaletteCss,
-} from '../../src/core/sheet-text.js';
+import { compileCssText } from '../../src/core/sheet-text.js';
 import { buildBaseCss, buildBasePaletteVarsCss } from '../../src/core/sheet-base-css.js';
 import { compileCssomSheet } from '../../src/core/sheet-engine.js';
 import { remoteMethods } from '../../src/core/engine-remote.js';
@@ -436,168 +431,46 @@ test('buildBaseCss palette var mode keeps literal default, stays invariant acros
   assert.notEqual(pal1, pal2);
 });
 
-test('paletteMap hoists repeated declarations, preserves !important & var(), skips @keyframes, and invalidates cleanly on preset polarity change', () => {
+test('hasColorPropFast prefix filter & inline nextO<close nesting handle all color prefixes, uppercase, layout skips, and nested rules', () => {
+  const tr = new ThemeTransformer(DEFAULT_CONFIG);
   const css = [
-    ':root { --bg: #ffffff; --fg: #1f2937; }',
-    '.a { background-color: #ffffff; color: #111111 !important; border: 1px solid #e5e7eb; }',
-    '.b { background-color: #ffffff; color: #111111; border: 1px solid #e5e7eb; }',
-    '.v { background-color: var(--bg); color: var(--fg); }',
-    '@media (min-width: 768px) { .c { background: linear-gradient(90deg, #fff, #f3f4f6); box-shadow: 0 2px 6px rgba(0,0,0,0.1); } }',
+    '.layout-only { display: flex; padding: 8px; margin: 4px; line-height: 1.4; flex-direction: column; font-size: 14px; position: relative; opacity: 0.9; width: 100px; height: 50px; top: 0; transform: translateX(1px); transition: all 0.2s; gap: 8px; z-index: 2; }',
+    '.p-var { --my-bg: #ffffff; }',
+    '.p-wk { -webkit-box-shadow: 0 2px 6px rgba(0,0,0,0.2); }',
+    '.p-acc { accent-color: #111111; }',
+    '.p-bg { background-color: #ffffff; }',
+    '.p-bd { border-color: #dddddd; }',
+    '.p-col { COLOR: #111111; }',
+    '.p-cs { color-scheme: light; }',
+    '.p-car { caret-color: #111111; }',
+    '.p-fil { fill: #111111; }',
+    '.p-flo { flood-color: #ffffff; }',
+    '.p-lig { lighting-color: #ffffff; }',
+    '.p-out { outline: 1px solid #dddddd; }',
+    '.p-str { stroke: #111111; }',
+    '.p-sto { stop-color: #ffffff; }',
+    '.p-scr { scrollbar-color: #333333 #ffffff; }',
+    '.p-tex { text-shadow: 0 1px 2px #000000; }',
+    '.p-paint { paint-order: stroke fill; stroke: #ffffff; fill: #111111; }',
+    '.p-mask { mask-image: url(icon.svg); background-color: #111111; }',
+    '.stray-semi; .after-semi { color: #222222; }',
+    '.nested-parent { color: #111111; .nested-child { background-color: #ffffff; } }',
+    '.after-nested { background-color: #eeeeee; }',
   ].join('\n');
 
-  const tr1 = new ThemeTransformer(DEFAULT_CONFIG);
-  const pal = createPaletteMap();
-  const cold = compileCssText(css, 1, tr1, new VarGraph(), { smartIcons: true, paletteMap: pal });
-  assert.equal(pal.hasUntracked, false);
-  assert.ok(pal.entries.length >= 4);
-  assert.match(cold.css, /color:var\(--_dl-p\d+\)!important;/);
-  assert.match(cold.css, /var\(--_dl-b-bg/);
-  assert.ok(pal.varUses.has('--bg'));
-
-  // Helper to resolve all var(--_dl-pK) back to literals and compare against direct compileCssText
-  const resolvePalette = (deltaCss, palCss) => {
-    const map = new Map();
-    for (const m of palCss.matchAll(/(--_dl-p\d+):([^;]+);/g)) map.set(m[1], m[2]);
-    return deltaCss.replace(/var\((--_dl-p\d+)\)/g, (_, k) => map.get(k) || `var(${k})`);
-  };
-
-  // Cold parity
-  const raw1 = compileCssText(css, 1, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph(), { smartIcons: true });
-  assert.equal(resolvePalette(cold.css, emitPaletteCss(pal)), raw1.css);
-
-  // Slider drag retheme parity (0 deltaSheet rebuild!)
-  const cfg2 = { ...DEFAULT_CONFIG, brightness: 108, contrast: 106, sepia: 10 };
-  const tr2 = new ThemeTransformer(cfg2);
-  const palCss2 = recomputePaletteCss(pal, tr2, { smartIcons: true });
-  assert.ok(palCss2 !== null && palCss2.includes('--_dl-p0:'));
-  const raw2 = compileCssText(css, 1, new ThemeTransformer(cfg2), new VarGraph(), { smartIcons: true });
-  assert.equal(resolvePalette(cold.css, palCss2), raw2.css);
-
-  // Preset switch parity across ALL presets (OLED, Sepia, Grayscale, High-Contrast) including dark & chromatic colors
-  const cssMulti = '.panel { background-color: #181a1b; color: #e8e6e3; } .card { background-color: #ffffff; color: #0969da; border: 1px solid #d0d7de; }';
-  const palMulti = createPaletteMap();
-  const coldMulti = compileCssText(cssMulti, 2, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph(), { smartIcons: true, paletteMap: palMulti });
-  for (const presetCfg of [
-    { ...DEFAULT_CONFIG, preset: 'oled' },
-    { ...DEFAULT_CONFIG, preset: 'sepia', sepia: 40, brightness: 110 },
-    { ...DEFAULT_CONFIG, preset: 'grayscale', grayscale: 100 },
-    { ...DEFAULT_CONFIG, preset: 'high-contrast', contrast: 115 },
+  const vg = new VarGraph();
+  const res = compileCssText(css, 1, tr, vg, { smartIcons: true });
+  assert.doesNotMatch(res.css, /\.layout-only\b/);
+  assert.doesNotMatch(res.css, /var\(--_dl-p\d+\)/, 'deltaSheet must emit literal colors without --_dl-p* palette hoisting');
+  for (const sel of [
+    '.p-wk', '.p-acc', '.p-bg', '.p-bd', '.p-col', '.p-cs', '.p-car',
+    '.p-fil', '.p-flo', '.p-lig', '.p-out', '.p-str', '.p-sto', '.p-scr',
+    '.p-tex', '.p-paint', '.p-mask', '.after-semi', '.nested-parent', '.nested-child', '.after-nested',
   ]) {
-    const trP = new ThemeTransformer(presetCfg);
-    const palCssP = recomputePaletteCss(palMulti, trP, { smartIcons: true });
-    assert.ok(palCssP !== null, `preset ${presetCfg.preset} should recompute via palette vars`);
-    const rawP = compileCssText(cssMulti, 2, new ThemeTransformer(presetCfg), new VarGraph(), { smartIcons: true });
-    assert.equal(resolvePalette(coldMulti.css, palCssP), rawP.css, `exact byte parity for preset ${presetCfg.preset}`);
+    assert.ok(res.css.includes(sel), `expected ${sel} in compiled output`);
   }
-  // Soundness guard: if a previously skipped static color transforms under a new theme, recomputePaletteCss returns null
-  palMulti.skipped.push(['background-color', '#181a1b', 0, 0]);
-  assert.equal(recomputePaletteCss(palMulti, new ThemeTransformer({ ...DEFAULT_CONFIG, preset: 'sepia', sepia: 40 }), { smartIcons: true }), null);
-
-  // @keyframes with color frames marks hasUntracked = true so live retheme rebuilds keyframes accurately
-  const palKf = createPaletteMap();
-  compileCssText('@keyframes pulse { from { background-color: #ffffff; } to { background-color: #eeeeee; } } .x { color: #111; }', 3, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph(), { smartIcons: true, paletteMap: palKf });
-  assert.equal(palKf.hasUntracked, true);
-  assert.equal(recomputePaletteCss(palKf, tr2, { smartIcons: true }), null);
-});
-
-test('engine-sheets reuses large deltaSheet with 0 replaceSync on live retheme, replays varGraph, updates tail, and invalidates on deleteRule', () => {
-  const bigRules = [':root { --brand: #ffffff; }'];
-  for (let i = 0; i < 900; i++) {
-    bigRules.push(`.k${i}{background-color:#ffffff;color:#111111;border-color:var(--brand);}`);
-  }
-  const initialCss = bigRules.join('\n');
-  assert.ok(initialCss.length >= 32768);
-  const owner = { tagName: 'STYLE', textContent: initialCss };
-  const mockRules = new Array(901).fill(0).map((_, idx) => ({
-    type: 1,
-    selectorText: idx === 0 ? ':root' : `.k${idx - 1}`,
-    style: { length: 0, getPropertyValue: () => '', getPropertyPriority: () => '' },
-  }));
-  const src = { ownerNode: owner, cssRules: mockRules };
-
-  let deltaReplaceCalls = 0;
-  const engine = makeMockEngine({
-    doc: { body: null, readyState: 'complete', styleSheets: [src], querySelectorAll: () => [] },
-    dirtyStyleNodes: new WeakSet(),
-    dirtyCssomSheets: new Set(),
-    watchedStyleNodes: new WeakSet(),
-    _watchStyleNode() {},
-    varSheet: { css: '', replaceSync(next) { this.css = next; } },
-    _lastVarCss: '',
-    _makeSheet(css, tag) {
-      const s = {
-        css,
-        tag,
-        replaceSync(next) {
-          if (tag && tag.startsWith('s')) deltaReplaceCalls++;
-          s.css = next;
-        },
-      };
-      return s;
-    },
-  });
-  engine._syncAllDocumentSheets = sheetMethods._syncAllDocumentSheets;
-  engine._flushVarSheet = sheetMethods._flushVarSheet;
-
-  // Cold init: builds palette-mapped deltaSheet + varSheet
-  engine._syncAllDocumentSheets();
-  engine._flushVarSheet(true);
-  const coldEntry = engine.sheetEntries.get(src);
-  assert.ok(coldEntry && coldEntry.deltaSheet);
-  assert.match(coldEntry.deltaSheet.css, /var\(--_dl-p0\)/);
-  assert.match(engine.varSheet.css, /--_dl-bg:/);
-  assert.match(engine.varSheet.css, /--_dl-p0:/);
-  assert.match(engine.varSheet.css, /--_dl-r-brand:/);
-  const coldVarCss = engine.varSheet.css;
-
-  // Simulate CSSOM insertRule tail appended after cold init
-  mockRules.push({
-    type: 1,
-    selectorText: '.tail-added',
-    style: {
-      length: 1,
-      0: 'color',
-      getPropertyValue: (p) => (p === 'color' ? '#222222' : ''),
-      getPropertyPriority: () => '',
-    },
-  });
-
-  // Live theme slider retheme (same as engine.js): MUST hit 0-deltaReplaceSync fast path!
-  engine._reusableSheets = new Map([[src, {
-    deltaSheet: coldEntry.deltaSheet,
-    appendSheet: coldEntry.appendSheet,
-    textHash: coldEntry.textHash,
-    ruleCount: coldEntry.ruleCount,
-    baseRuleCount: coldEntry._baseRuleCount,
-  }]]);
-  engine.transformer = new ThemeTransformer({ ...DEFAULT_CONFIG, brightness: 108, contrast: 106 });
-  engine.varGraph.reset();
-  engine.sheetEntries.clear();
-  engine.orderedEntries = [];
-  engine.nextSheetId = 1;
-  engine._isRetheming = true;
-  engine._syncAllDocumentSheets();
-  engine._isRetheming = false;
-  engine._reusableSheets = null;
-  engine._flushVarSheet(true);
-
-  const reEntry = engine.sheetEntries.get(src);
-  assert.equal(deltaReplaceCalls, 0, 'live slider retheme must NOT call deltaSheet.replaceSync()');
-  assert.equal(reEntry.deltaSheet, coldEntry.deltaSheet);
-  assert.notEqual(engine.varSheet.css, coldVarCss);
-  assert.match(engine.varSheet.css, /--_dl-p0:/);
-  assert.match(engine.varSheet.css, /--_dl-r-brand:/, 'retheme must replay varGraph defs & uses');
-  assert.ok(reEntry.appendSheet && reEntry.appendSheet.css.includes('.tail-added'), 'tail CSSOM rule must compile into appendSheet');
-
-  // CSSOM deleteRule invalidates _sheetPaletteCache cleanly
-  src.cssRules = [{
-    type: 1,
-    selectorText: '.after-delete',
-    style: { length: 1, 0: 'color', getPropertyValue: () => '#222222', getPropertyPriority: () => '' },
-  }];
-  engine.dirtyCssomSheets.add(src);
-  engine._syncAllDocumentSheets();
-  assert.match(engine.sheetEntries.get(src).deltaSheet.css, /\.after-delete/);
+  assert.ok(vg.defs.has('--my-bg'), 'custom property --my-bg must be captured by fast-segment scanner');
+  assert.ok(tr._rawBodyCache && tr._rawBodyCache.size > 0, 'cross-sheet _rawBodyCache must stay active');
 });
 
 test('engine-sheets defers hashString & textContent read on cold init of small <style> until dirtyStyleNodes fires', () => {
@@ -710,7 +583,7 @@ test('disable() -> re-enable with same theme on 0-var page still emits --_dl-bg.
   assert.match(engine.varSheet.css, /--_dl-sel:/, 'varSheet must emit --_dl-sel after disable -> re-enable with same theme');
 });
 
-test('cross-origin remote sheet with vars preserves base & sheet paletteCss in varSheet and keeps _lastVarGraphCss clean', () => {
+test('cross-origin remote sheet with vars preserves base palette vars in varSheet and keeps _lastVarGraphCss clean', () => {
   const tr = new ThemeTransformer(DEFAULT_CONFIG);
   const engine = makeMockEngine({
     transformer: tr,
@@ -721,11 +594,9 @@ test('cross-origin remote sheet with vars preserves base & sheet paletteCss in v
     _lastVarGraphCss: '',
     _flushVarSheet: sheetMethods._flushVarSheet,
   });
-  // Existing same-origin sheet with paletteCss
   const localEntry = {
     id: 1,
     crossOrigin: false,
-    paletteCss: ':root{--_dl-p0:#222426;}',
     css: '',
     cssBytes: 0,
   };
@@ -745,36 +616,31 @@ test('cross-origin remote sheet with vars preserves base & sheet paletteCss in v
   };
   engine.orderedEntries = [localEntry, remoteEntry];
 
-  // Initial flush emits base palette + local sheet paletteCss
+  // Initial flush emits base palette vars
   engine._flushVarSheet(true);
   assert.match(engine.varSheet.css, /--_dl-bg:/);
-  assert.match(engine.varSheet.css, /--_dl-p0:#222426;/);
 
   // Compile cross-origin remote sheet that defines & uses a CSS var
   const raw = ':root { --brand-bg: #ffffff; } .hero { background-color: var(--brand-bg); }';
   engine._compileRemoteRawIntoEntry(remoteEntry, remoteEntry.href, raw, tr.hash);
 
-  // varSheet must still contain base palette vars, local paletteCss, AND the remote varGraph var
+  // varSheet must still contain base palette vars AND the remote varGraph var
   assert.match(engine.varSheet.css, /--_dl-bg:/, 'remote var compile must not wipe --_dl-bg');
   assert.match(engine.varSheet.css, /--_dl-sel:/, 'remote var compile must not wipe --_dl-sel');
-  assert.match(engine.varSheet.css, /--_dl-p0:#222426;/, 'remote var compile must not wipe entry.paletteCss');
   assert.match(engine.varSheet.css, /--_dl-b-brand-bg:/, 'remote var compile must emit varGraph var');
 
-  // _lastVarGraphCss and persisted sessionStorage record must contain ONLY varGraph CSS (no base/sheet palette vars)
+  // _lastVarGraphCss and persisted sessionStorage record must contain ONLY varGraph CSS (no base palette vars)
   assert.match(engine._lastVarGraphCss, /--_dl-b-brand-bg:/);
   assert.doesNotMatch(engine._lastVarGraphCss, /--_dl-bg:/);
-  assert.doesNotMatch(engine._lastVarGraphCss, /--_dl-p0:/);
 
   const persisted = engine._readSessionRemoteDelta(remoteEntry.href, tr.hash);
   assert.ok(persisted && persisted.hv);
   assert.match(persisted.v, /--_dl-b-brand-bg:/);
   assert.doesNotMatch(persisted.v, /--_dl-bg:/);
-  assert.doesNotMatch(persisted.v, /--_dl-p0:/);
 
   // _refreshCachedRemoteVars() also persists only _lastVarGraphCss
   engine._refreshCachedRemoteVars();
   const refreshed = engine._readSessionRemoteDelta(remoteEntry.href, tr.hash);
   assert.match(refreshed.v, /--_dl-b-brand-bg:/);
   assert.doesNotMatch(refreshed.v, /--_dl-bg:/);
-  assert.doesNotMatch(refreshed.v, /--_dl-p0:/);
 });

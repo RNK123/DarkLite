@@ -43,18 +43,16 @@ export const DF_COLOR_SCHEME = 2048, DF_URL = 4096;
 // positive = color decl (bits >> 4 = DF_* flag), -1 = width, -2 = height, -3 = meta prop
 const SCAN_PROP = new Map();
 const CANON_PROP = new Map();
+const BORDER_SIDES = new Set([
+  'border-top', 'border-right', 'border-bottom', 'border-left',
+  'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+]);
 for (const prop of PROP_ROLE.keys()) {
-  let df = 0;
-  if (prop === 'background' || prop === 'background-color') df = DF_BG;
-  else if (prop === 'box-shadow' || prop === '-webkit-box-shadow') df = DF_SHADOW;
-  else if (prop === 'stroke') df = DF_STROKE;
-  else if (prop === 'fill') df = DF_FILL;
-  else if (prop === 'border') df = DF_BORDER_FULL;
-  else if (prop === 'border-color') df = DF_BORDER_COLOR;
-  else if (prop === 'border-top' || prop === 'border-right' || prop === 'border-bottom' || prop === 'border-left' ||
-           prop === 'border-top-color' || prop === 'border-right-color' || prop === 'border-bottom-color' || prop === 'border-left-color') {
-    df = DF_BORDER_SIDE;
-  }
+  const df = (prop === 'background' || prop === 'background-color') ? DF_BG
+    : (prop === 'box-shadow' || prop === '-webkit-box-shadow') ? DF_SHADOW
+    : prop === 'stroke' ? DF_STROKE : prop === 'fill' ? DF_FILL
+    : prop === 'border' ? DF_BORDER_FULL : prop === 'border-color' ? DF_BORDER_COLOR
+    : BORDER_SIDES.has(prop) ? DF_BORDER_SIDE : 0;
   SCAN_PROP.set(prop, (df << 4) | 1);
   CANON_PROP.set(prop, prop);
 }
@@ -63,8 +61,7 @@ CANON_PROP.set('text-emphasis', 'text-emphasis');
 SCAN_PROP.set('width', -1);
 SCAN_PROP.set('height', -2);
 for (const mp of ['background-clip', '-webkit-background-clip', 'paint-order', 'color-scheme', 'mask', 'mask-image', '-webkit-mask', '-webkit-mask-image']) {
-  SCAN_PROP.set(mp, -3);
-  CANON_PROP.set(mp, mp);
+  SCAN_PROP.set(mp, -3); CANON_PROP.set(mp, mp);
 }
 
 // Fast 0-slice property-name prefilter for ASCII flat declarations:
@@ -104,6 +101,28 @@ function maybeScanProp(css, ps, pe) {
   if (c0 === 97) return len === 12 && (css.charCodeAt(ps + 1) | 32) === 99; // accent-color
   if (c0 === 108) return len === 14 && (css.charCodeAt(ps + 1) | 32) === 105; // lighting-color
   if (c0 === 45) return len >= 12; // -webkit-*
+  return false;
+}
+
+// Inline charCode prefilter for flat rule bodies (no @, /*, ", ', {): rejects layout-only rules with zero regex/slicing.
+function hasColorPropFast(css, start, end) {
+  for (let pos = start; pos < end; ) {
+    while (pos < end && (css.charCodeAt(pos) <= 32 || css.charCodeAt(pos) === 59)) pos++;
+    if (pos >= end) return false;
+    const semi = css.indexOf(';', pos);
+    const declEnd = (semi === -1 || semi >= end) ? end : semi;
+    const colon = css.indexOf(':', pos);
+    if (colon !== -1 && colon < declEnd) {
+      let pe = colon;
+      while (pe > pos && css.charCodeAt(pe - 1) <= 32) pe--;
+      const len = pe - pos;
+      const c0 = len >= 2 ? css.charCodeAt(pos) : 0;
+      if ((c0 === 45 && css.charCodeAt(pos + 1) === 45) ||
+          (len >= 4 && (c0 | 32) !== 119 && (c0 | 32) !== 104 && maybeScanProp(css, pos, pe))) return true;
+    }
+    if (declEnd >= end) return false;
+    pos = declEnd + 1;
+  }
   return false;
 }
 
@@ -199,23 +218,11 @@ export function stripInlineComments(s) {
 
 function pushMetaDecl(decls, prop, val, imp) {
   const lv = val.toLowerCase();
-  if ((prop === 'background-clip' || prop === '-webkit-background-clip') && lv === 'text') {
-    decls.push([prop, 'text', imp]);
-    return DF_BG_CLIP;
-  }
-  if (prop === 'paint-order' && lv.indexOf('stroke') !== -1) {
-    decls.push([prop, lv, imp]);
-    return DF_PAINT_ORDER;
-  }
-  if (prop === 'color-scheme') {
-    if (lv.indexOf('light') !== -1) decls.push([prop, lv, imp]);
-    return DF_COLOR_SCHEME;
-  }
+  if ((prop === 'background-clip' || prop === '-webkit-background-clip') && lv === 'text') { decls.push([prop, 'text', imp]); return DF_BG_CLIP; }
+  if (prop === 'paint-order' && lv.indexOf('stroke') !== -1) { decls.push([prop, lv, imp]); return DF_PAINT_ORDER; }
+  if (prop === 'color-scheme') { if (lv.indexOf('light') !== -1) decls.push([prop, lv, imp]); return DF_COLOR_SCHEME; }
   if ((prop === 'mask' || prop === 'mask-image' || prop === '-webkit-mask' || prop === '-webkit-mask-image') &&
-      MASK_ICON_VAL_RE.test(val) && lv.indexOf('gradient(') === -1) {
-    decls.push(['_mask-icon', '1', false]);
-    return DF_MASK;
-  }
+      MASK_ICON_VAL_RE.test(val) && lv.indexOf('gradient(') === -1) { decls.push(['_mask-icon', '1', false]); return DF_MASK; }
   return 0;
 }
 
@@ -573,18 +580,41 @@ export function scanCssText(css, streamHooks = null) {
     let i = start;
 
     while (i < end) {
-      // O(1) multi-rule fast-forward across consecutive clean layout-only rules (skips ~40% of giant stylesheets!)
-      if (end - i > 128) {
-        if (nextAt < i) { const p = css.indexOf('@', i); nextAt = p === -1 ? n : p; }
-        if (nextCm < i) { const p = css.indexOf('/*', i); nextCm = p === -1 ? n : p; }
-        if (nextQ1 < i) { const p = css.indexOf('"', i); nextQ1 = p === -1 ? n : p; }
-        if (nextQ2 < i) { const p = css.indexOf("'", i); nextQ2 = p === -1 ? n : p; }
-        const lim = Math.min(end, peekColorHit(i), nextAt, nextCm, nextQ1, nextQ2);
-        if (lim > i + 128 && peekNested(i) >= lim) {
-          const lc = css.lastIndexOf('}', lim - 1);
-          if (lc >= i) { i = lc + 1; continue; }
+      // Fast-segment flat scanner: tight indexOf('{')/indexOf('}') loop + inline charCode prefilter
+      // between `i` and the next @, /*, ", ', or nested {.
+      if (nextAt < i) { const p = css.indexOf('@', i); nextAt = p === -1 ? n : p; }
+      if (nextCm < i) { const p = css.indexOf('/*', i); nextCm = p === -1 ? n : p; }
+      if (nextQ1 < i) { const p = css.indexOf('"', i); nextQ1 = p === -1 ? n : p; }
+      if (nextQ2 < i) { const p = css.indexOf("'", i); nextQ2 = p === -1 ? n : p; }
+      const segEnd = Math.min(end, nextAt, nextCm, nextQ1, nextQ2, peekNested(i));
+      while (i < segEnd) {
+        while (i < segEnd && (css.charCodeAt(i) <= 32 || css.charCodeAt(i) === 59 || css.charCodeAt(i) === 125)) i++;
+        if (i >= segEnd) break;
+        const brace = css.indexOf('{', i);
+        if (brace === -1 || brace >= segEnd) break;
+        const close = css.indexOf('}', i);
+        if (close === -1 || close >= segEnd) break;
+        if (close < brace) { i = close + 1; continue; }
+        const semi = css.indexOf(';', i);
+        if (semi !== -1 && semi < brace) { i = semi + 1; continue; }
+        if (close > brace + 1 && hasColorPropFast(css, brace + 1, close)) {
+          if (streamHooks) {
+            const rCss = streamHooks.emitFlatRule(css, i, brace, true, brace + 1, close, wrappers);
+            if (rCss) { flushAt(); out.push(rCss); }
+          } else {
+            const flatRes = scanFlatBodyDirect(brace + 1, close);
+            const selector = flatRes ? flatSel(css.slice(i, brace).trim()) : '';
+            if (selector) {
+              const node = { t: 'r', s: selector, d: flatRes.decls };
+              if (flatRes.dFlags) node.f = flatRes.dFlags;
+              if (flatRes.gFlags) node.g = flatRes.gFlags;
+              nodes.push(node);
+            }
+          }
         }
+        i = close + 1;
       }
+      if (i >= end) break;
       i = skipCommentAndWs(css, i, end);
       if (i >= end) break;
       const c = css.charCodeAt(i);
@@ -636,21 +666,12 @@ export function scanCssText(css, streamHooks = null) {
           i = blockEnd;
           continue;
         }
-        if (SKIP_AT_BLOCKS.has(name)) {
-          i = blockEnd;
-          continue;
+        if (SKIP_AT_BLOCKS.has(name)) { i = blockEnd; continue; }
+        if (name === 'media' && ((PRINT_MEDIA_RE.test(prelude) && prelude.indexOf(',') === -1) ||
+            (streamHooks && (isPrefersDarkMedia(prelude) || (streamHooks.skipForcedColors && isForcedColorsOnlyMedia(prelude)))))) {
+          i = blockEnd; continue;
         }
-        if (name === 'media') {
-          if ((PRINT_MEDIA_RE.test(prelude) && prelude.indexOf(',') === -1) ||
-              (streamHooks && (isPrefersDarkMedia(prelude) || (streamHooks.skipForcedColors && isForcedColorsOnlyMedia(prelude))))) {
-            i = blockEnd;
-            continue;
-          }
-        }
-        if (name === 'scope' && streamHooks && !prelude) {
-          i = blockEnd;
-          continue;
-        }
+        if (name === 'scope' && streamHooks && !prelude) { i = blockEnd; continue; }
         if (KEYFRAMES_AT_BLOCKS.has(name)) {
           if (prelude) {
             const kfFrames = parseKeyframesBlock(k + 1, blockEnd - 1);
@@ -658,19 +679,13 @@ export function scanCssText(css, streamHooks = null) {
               if (streamHooks) {
                 const kfCss = streamHooks.emitKeyframes(`@${name} ${prelude}`, kfFrames);
                 if (kfCss) { flushAt(); out.push(kfCss); }
-              } else {
-                nodes.push({ t: 'k', h: `@${name} ${prelude}`, c: kfFrames });
-              }
+              } else nodes.push({ t: 'k', h: `@${name} ${prelude}`, c: kfFrames });
             }
           }
-          i = blockEnd;
-          continue;
+          i = blockEnd; continue;
         }
         if (WRAP_AT_BLOCKS.has(name)) {
-          if (peekColorHit(k) >= blockEnd && !hasCommentBefore(k, blockEnd) && !hasAtBefore(k + 1, blockEnd)) {
-            i = blockEnd;
-            continue;
-          }
+          if (peekColorHit(k) >= blockEnd && !hasCommentBefore(k, blockEnd) && !hasAtBefore(k + 1, blockEnd)) { i = blockEnd; continue; }
           const h = prelude ? `@${name} ${prelude}` : `@${name}`;
           if (streamHooks) {
             const innerOut = [];
@@ -682,9 +697,7 @@ export function scanCssText(css, streamHooks = null) {
             }
           } else {
             const inner = parseBlock(k + 1, blockEnd - 1);
-            if (inner.length > 0) {
-              nodes.push({ t: 'a', name, prelude, h, c: inner });
-            }
+            if (inner.length > 0) nodes.push({ t: 'a', name, prelude, h, c: inner });
           }
         }
         i = blockEnd;
@@ -697,6 +710,7 @@ export function scanCssText(css, streamHooks = null) {
         continue;
       }
 
+      const noCmInSel = !hasCommentBefore(i, k);
       const blockEnd = skipBlockFast(k, end);
       const bodyStart = k + 1;
       const bodyEnd = blockEnd - 1;
@@ -713,7 +727,7 @@ export function scanCssText(css, streamHooks = null) {
           }
           if (!hasAtBefore(bodyStart, bodyEnd)) {
             if (streamHooks) {
-              const rCss = streamHooks.emitFlatRule(css, i, k, nextCm >= k, bodyStart, bodyEnd, wrappers);
+              const rCss = streamHooks.emitFlatRule(css, i, k, noCmInSel, bodyStart, bodyEnd, wrappers);
               if (rCss) { flushAt(); out.push(rCss); }
             } else {
               const flatRes = scanFlatBodyDirect(bodyStart, bodyEnd);

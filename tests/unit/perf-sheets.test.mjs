@@ -6,11 +6,18 @@ import { ThemeTransformer, oklabToRgb255Gamut, rgb255ToOklab } from '../../src/c
 import { VarGraph } from '../../src/core/var-graph.js';
 import {
   detachSlice,
+  scanCssText,
   scanFlatBodySlice,
   DF_COLOR_SCHEME,
   DF_URL,
 } from '../../src/core/css-text-parser.js';
-import { compileCssText } from '../../src/core/sheet-text.js';
+import {
+  compileCssText,
+  createPaletteMap,
+  emitPaletteCss,
+  recomputePaletteCss,
+} from '../../src/core/sheet-text.js';
+import { buildBaseCss, buildBasePaletteVarsCss } from '../../src/core/sheet-base-css.js';
 import { compileCssomSheet } from '../../src/core/sheet-engine.js';
 import { remoteMethods } from '../../src/core/engine-remote.js';
 import { sheetMethods } from '../../src/core/engine-sheets.js';
@@ -58,6 +65,7 @@ function makeMockEngine(overrides = {}) {
     _teardownGen: 0,
     orderedEntries: [],
     sheetEntries: new Map(),
+    nextSheetId: 1,
     metrics: { sheetsFailed: 0, lastUpdateMs: 0, remoteMs: 0, varsMapped: 0 },
     _lastVarCss: '',
     varSheet: null,
@@ -360,67 +368,260 @@ test('CSSOM fast path handles initial/currentcolor inline and resumes from i on 
   assert.doesNotMatch(res.css, /outline-color/);
 });
 
-test('flatTemplate re-theme produces exact CSS & VarCSS parity with raw compileCssText', () => {
+test('fast-segment flat scanner matches AST compiler byte-for-byte across quotes, comments, @media, @keyframes, nesting, and tricky selectors', () => {
+  const trickyCss = [
+    '.layout-only { display: flex; margin: 0; padding: 8px; width: 100px; height: 40px; }',
+    '.a { background-color: #ffffff; color: #111111; border: 1px solid #e5e7eb; }',
+    '; } .after-stray { color: #222222; }',
+    'input[data-x="a{b}c"] { background: #f9fafb; color: #1f2937; }',
+    '.quoted-val { content: "hello } world"; background-color: #ffffff; }',
+    '/* comment with { color: #000; } */ .after-cm { color: #333333; }',
+    '.with-cm /* inline */ { background-color: #eeeeee; }',
+    '.nested { color: #111111; .child { background-color: #ffffff; } }',
+    '@media (min-width: 768px) { .m-layout { gap: 4px; } .m-col { background-color: #fafafa; box-shadow: 0 2px 6px rgba(0,0,0,0.1); } }',
+    '@keyframes pulse { from { background-color: #ffffff; } to { background-color: #f3f4f6; } }',
+    '.tail-1 { color: #444444; } .tail-2 { display: grid; } .tail-3 { border-color: #dddddd; }',
+  ].join('\n');
+
+  const trStream = new ThemeTransformer(DEFAULT_CONFIG);
+  const vgStream = new VarGraph();
+  const resStream = compileCssText(trickyCss, 1, trStream, vgStream, { smartIcons: true });
+
+  const trAst = new ThemeTransformer(DEFAULT_CONFIG);
+  const vgAst = new VarGraph();
+  const scanned = scanCssText(trickyCss);
+  const resAst = compileCssText(trickyCss, 1, trAst, vgAst, { smartIcons: true }, '', scanned);
+
+  assert.equal(resStream.css, resAst.css);
+  assert.match(resStream.css, /\.a\{/);
+  assert.match(resStream.css, /\.after-stray\{/);
+  assert.match(resStream.css, /input\[data-x="a\{b\}c"\]\{/);
+  assert.match(resStream.css, /\.nested\{/);
+  assert.match(resStream.css, /@keyframes pulse/);
+  assert.doesNotMatch(resStream.css, /\.layout-only/);
+  assert.doesNotMatch(resStream.css, /\.m-layout/);
+});
+
+test('buildBaseCss palette var mode keeps literal default, stays invariant across theme sliders, and reacts to structural options', () => {
+  const tr1 = new ThemeTransformer(DEFAULT_CONFIG);
+  const tr2 = new ThemeTransformer({ ...DEFAULT_CONFIG, preset: 'sepia', brightness: 108, contrast: 106, sepia: 30 });
+
+  // Default mode (no opts) keeps exact literal colors
+  const lit1 = buildBaseCss(tr1, DEFAULT_CONFIG, '', '', false, false, '');
+  const lit2 = buildBaseCss(tr2, { ...DEFAULT_CONFIG, sepia: 30 }, '', '', false, false, '');
+  assert.doesNotMatch(lit1, /var\(--_dl-bg\)/);
+  assert.notEqual(lit1, lit2);
+
+  // Opt-in palette var mode: identical baseSheet CSS string across pure color/slider/preset changes!
+  const var1 = buildBaseCss(tr1, DEFAULT_CONFIG, '', '', false, false, '', { usePaletteVars: true });
+  const var2 = buildBaseCss(tr2, { ...DEFAULT_CONFIG, preset: 'sepia', brightness: 108, contrast: 106, sepia: 30 }, '', '', false, false, '', { usePaletteVars: true });
+  assert.match(var1, /var\(--_dl-bg\)/);
+  assert.match(var1, /var\(--_dl-fg\)/);
+  assert.match(var1, /var\(--_dl-sel\)/);
+  assert.equal(var1, var2, 'baseSheet structural CSS must stay identical across color/slider/preset changes');
+
+  // Structural changes (imageDim, smartIcons, baseLayerName, customCss) MUST change baseCss
+  assert.notEqual(var1, buildBaseCss(tr1, { ...DEFAULT_CONFIG, imageDim: 80 }, '', '', false, false, '', { usePaletteVars: true }));
+  assert.notEqual(var1, buildBaseCss(tr1, { ...DEFAULT_CONFIG, smartIcons: false }, '', '', false, false, '', { usePaletteVars: true }));
+  assert.notEqual(var1, buildBaseCss(tr1, DEFAULT_CONFIG, '', '', false, false, 'base', { usePaletteVars: true }));
+  assert.notEqual(var1, buildBaseCss(tr1, DEFAULT_CONFIG, '', '.x{color:red}', false, false, '', { usePaletteVars: true }));
+
+  // buildBasePaletteVarsCss emits all 11 theme vars and updates on retheme
+  const pal1 = buildBasePaletteVarsCss(tr1);
+  const pal2 = buildBasePaletteVarsCss(tr2);
+  for (const v of ['--_dl-bg:', '--_dl-fg:', '--_dl-surf:', '--_dl-elev:', '--_dl-bd:', '--_dl-link:', '--_dl-vis:', '--_dl-muted:', '--_dl-ph:', '--_dl-mark:', '--_dl-sel:']) {
+    assert.ok(pal1.includes(v), `missing ${v}`);
+  }
+  assert.notEqual(pal1, pal2);
+});
+
+test('paletteMap hoists repeated declarations, preserves !important & var(), skips @keyframes, and invalidates cleanly on preset polarity change', () => {
   const css = [
-    ':root { --bg: #ffffff; --fg: #1f2937; --sp: 8px; }',
-    '.a { background-color: var(--bg); color: var(--fg); border: 1px solid #e5e7eb; }',
-    '.b { background-color: var(--bg); color: var(--fg); border: 1px solid #e5e7eb; }',
+    ':root { --bg: #ffffff; --fg: #1f2937; }',
+    '.a { background-color: #ffffff; color: #111111 !important; border: 1px solid #e5e7eb; }',
+    '.b { background-color: #ffffff; color: #111111; border: 1px solid #e5e7eb; }',
+    '.v { background-color: var(--bg); color: var(--fg); }',
     '@media (min-width: 768px) { .c { background: linear-gradient(90deg, #fff, #f3f4f6); box-shadow: 0 2px 6px rgba(0,0,0,0.1); } }',
   ].join('\n');
 
   const tr1 = new ThemeTransformer(DEFAULT_CONFIG);
-  const vg1 = new VarGraph();
-  const cold = compileCssText(css, 1, tr1, vg1, { smartIcons: true, buildTemplate: true });
-  assert.ok(cold.flatTemplate && cold.flatTemplate.isFlatTemplate);
+  const pal = createPaletteMap();
+  const cold = compileCssText(css, 1, tr1, new VarGraph(), { smartIcons: true, paletteMap: pal });
+  assert.equal(pal.hasUntracked, false);
+  assert.ok(pal.entries.length >= 4);
+  assert.match(cold.css, /color:var\(--_dl-p\d+\)!important;/);
+  assert.match(cold.css, /var\(--_dl-b-bg/);
+  assert.ok(pal.varUses.has('--bg'));
 
+  // Helper to resolve all var(--_dl-pK) back to literals and compare against direct compileCssText
+  const resolvePalette = (deltaCss, palCss) => {
+    const map = new Map();
+    for (const m of palCss.matchAll(/(--_dl-p\d+):([^;]+);/g)) map.set(m[1], m[2]);
+    return deltaCss.replace(/var\((--_dl-p\d+)\)/g, (_, k) => map.get(k) || `var(${k})`);
+  };
+
+  // Cold parity
+  const raw1 = compileCssText(css, 1, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph(), { smartIcons: true });
+  assert.equal(resolvePalette(cold.css, emitPaletteCss(pal)), raw1.css);
+
+  // Slider drag retheme parity (0 deltaSheet rebuild!)
   const cfg2 = { ...DEFAULT_CONFIG, brightness: 108, contrast: 106, sepia: 10 };
-  const trRaw = new ThemeTransformer(cfg2);
-  const vgRaw = new VarGraph();
-  const resRaw = compileCssText(css, 1, trRaw, vgRaw, { smartIcons: true });
-  const vRaw = vgRaw.emitCss(trRaw, { smartIcons: true });
+  const tr2 = new ThemeTransformer(cfg2);
+  const palCss2 = recomputePaletteCss(pal, tr2, { smartIcons: true });
+  assert.ok(palCss2 !== null && palCss2.includes('--_dl-p0:'));
+  const raw2 = compileCssText(css, 1, new ThemeTransformer(cfg2), new VarGraph(), { smartIcons: true });
+  assert.equal(resolvePalette(cold.css, palCss2), raw2.css);
 
-  const trTpl = new ThemeTransformer(cfg2);
-  const vgTpl = new VarGraph();
-  const resTpl = compileCssText('', 1, trTpl, vgTpl, { smartIcons: true }, '', cold.flatTemplate);
-  const vTpl = vgTpl.emitCss(trTpl, { smartIcons: true });
+  // Preset switch parity across ALL presets (OLED, Sepia, Grayscale, High-Contrast) including dark & chromatic colors
+  const cssMulti = '.panel { background-color: #181a1b; color: #e8e6e3; } .card { background-color: #ffffff; color: #0969da; border: 1px solid #d0d7de; }';
+  const palMulti = createPaletteMap();
+  const coldMulti = compileCssText(cssMulti, 2, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph(), { smartIcons: true, paletteMap: palMulti });
+  for (const presetCfg of [
+    { ...DEFAULT_CONFIG, preset: 'oled' },
+    { ...DEFAULT_CONFIG, preset: 'sepia', sepia: 40, brightness: 110 },
+    { ...DEFAULT_CONFIG, preset: 'grayscale', grayscale: 100 },
+    { ...DEFAULT_CONFIG, preset: 'high-contrast', contrast: 115 },
+  ]) {
+    const trP = new ThemeTransformer(presetCfg);
+    const palCssP = recomputePaletteCss(palMulti, trP, { smartIcons: true });
+    assert.ok(palCssP !== null, `preset ${presetCfg.preset} should recompute via palette vars`);
+    const rawP = compileCssText(cssMulti, 2, new ThemeTransformer(presetCfg), new VarGraph(), { smartIcons: true });
+    assert.equal(resolvePalette(coldMulti.css, palCssP), rawP.css, `exact byte parity for preset ${presetCfg.preset}`);
+  }
+  // Soundness guard: if a previously skipped static color transforms under a new theme, recomputePaletteCss returns null
+  palMulti.skipped.push(['background-color', '#181a1b', 0, 0]);
+  assert.equal(recomputePaletteCss(palMulti, new ThemeTransformer({ ...DEFAULT_CONFIG, preset: 'sepia', sepia: 40 }), { smartIcons: true }), null);
 
-  assert.equal(resTpl.css, resRaw.css);
-  assert.equal(vTpl, vRaw);
+  // @keyframes with color frames marks hasUntracked = true so live retheme rebuilds keyframes accurately
+  const palKf = createPaletteMap();
+  compileCssText('@keyframes pulse { from { background-color: #ffffff; } to { background-color: #eeeeee; } } .x { color: #111; }', 3, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph(), { smartIcons: true, paletteMap: palKf });
+  assert.equal(palKf.hasUntracked, true);
+  assert.equal(recomputePaletteCss(palKf, tr2, { smartIcons: true }), null);
 });
 
-test('flatTemplate records cross-sheet sharedBodyCache===false hits for live re-theme and disables on keyframes', () => {
-  const tr1 = new ThemeTransformer(DEFAULT_CONFIG);
-  const vg1 = new VarGraph();
-  // Sheet 1 seeds tr1._rawBodyCache with `background-color:#181a1b;` => false (already dark on Default theme)
-  compileCssText('.seed { background-color:#181a1b; }', 1, tr1, vg1, { smartIcons: true });
-
-  // Sheet 2 builds flatTemplate and hits sharedBodyCache === false for the same body
-  const css2 = '.panel { background-color:#181a1b; } .card { background-color:#ffffff; color:#111111; }';
-  const cold = compileCssText(css2, 2, tr1, new VarGraph(), { smartIcons: true, buildTemplate: true });
-  assert.ok(cold.flatTemplate && cold.flatTemplate.isFlatTemplate);
-
-  // Live re-theme to Sepia/High-Contrast where #181a1b DOES change
-  const cfg2 = { ...DEFAULT_CONFIG, preset: 'sepia', sepia: 40, brightness: 110 };
-  const trRaw = new ThemeTransformer(cfg2);
-  const resRaw = compileCssText(css2, 2, trRaw, new VarGraph(), { smartIcons: true });
-  const trTpl = new ThemeTransformer(cfg2);
-  const resTpl = compileCssText('', 2, trTpl, new VarGraph(), { smartIcons: true }, '', cold.flatTemplate);
-  assert.equal(resTpl.css, resRaw.css, 'flatTemplate must preserve cross-sheet sharedBodyCache===false rules on re-theme');
-
-  // Keyframes with frames.length > 0 must disable flatTemplate even when no delta is emitted on Default theme
-  const kfCss = '@keyframes pulse { from { background-color: #181a1b; } to { background-color: #181a1b; } } .x { color: #111; }';
-  const kfRes = compileCssText(kfCss, 3, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph(), { smartIcons: true, buildTemplate: true });
-  assert.equal(kfRes.flatTemplate, null, 'keyframes with frames must disable flatTemplate');
-});
-
-test('engine-sheets invalidates _styleTemplateCache when dirtyCssomSheets triggers forceFull', () => {
-  const bigRules = [];
-  for (let i = 0; i < 900; i++) bigRules.push(`.k${i}{background-color:#ffffff;color:#111111;}`);
+test('engine-sheets reuses large deltaSheet with 0 replaceSync on live retheme, replays varGraph, updates tail, and invalidates on deleteRule', () => {
+  const bigRules = [':root { --brand: #ffffff; }'];
+  for (let i = 0; i < 900; i++) {
+    bigRules.push(`.k${i}{background-color:#ffffff;color:#111111;border-color:var(--brand);}`);
+  }
   const initialCss = bigRules.join('\n');
+  assert.ok(initialCss.length >= 32768);
   const owner = { tagName: 'STYLE', textContent: initialCss };
+  const mockRules = new Array(901).fill(0).map((_, idx) => ({
+    type: 1,
+    selectorText: idx === 0 ? ':root' : `.k${idx - 1}`,
+    style: { length: 0, getPropertyValue: () => '', getPropertyPriority: () => '' },
+  }));
+  const src = { ownerNode: owner, cssRules: mockRules };
+
+  let deltaReplaceCalls = 0;
+  const engine = makeMockEngine({
+    doc: { body: null, readyState: 'complete', styleSheets: [src], querySelectorAll: () => [] },
+    dirtyStyleNodes: new WeakSet(),
+    dirtyCssomSheets: new Set(),
+    watchedStyleNodes: new WeakSet(),
+    _watchStyleNode() {},
+    varSheet: { css: '', replaceSync(next) { this.css = next; } },
+    _lastVarCss: '',
+    _makeSheet(css, tag) {
+      const s = {
+        css,
+        tag,
+        replaceSync(next) {
+          if (tag && tag.startsWith('s')) deltaReplaceCalls++;
+          s.css = next;
+        },
+      };
+      return s;
+    },
+  });
+  engine._syncAllDocumentSheets = sheetMethods._syncAllDocumentSheets;
+  engine._flushVarSheet = sheetMethods._flushVarSheet;
+
+  // Cold init: builds palette-mapped deltaSheet + varSheet
+  engine._syncAllDocumentSheets();
+  engine._flushVarSheet(true);
+  const coldEntry = engine.sheetEntries.get(src);
+  assert.ok(coldEntry && coldEntry.deltaSheet);
+  assert.match(coldEntry.deltaSheet.css, /var\(--_dl-p0\)/);
+  assert.match(engine.varSheet.css, /--_dl-bg:/);
+  assert.match(engine.varSheet.css, /--_dl-p0:/);
+  assert.match(engine.varSheet.css, /--_dl-r-brand:/);
+  const coldVarCss = engine.varSheet.css;
+
+  // Simulate CSSOM insertRule tail appended after cold init
+  mockRules.push({
+    type: 1,
+    selectorText: '.tail-added',
+    style: {
+      length: 1,
+      0: 'color',
+      getPropertyValue: (p) => (p === 'color' ? '#222222' : ''),
+      getPropertyPriority: () => '',
+    },
+  });
+
+  // Live theme slider retheme (same as engine.js): MUST hit 0-deltaReplaceSync fast path!
+  engine._reusableSheets = new Map([[src, {
+    deltaSheet: coldEntry.deltaSheet,
+    appendSheet: coldEntry.appendSheet,
+    textHash: coldEntry.textHash,
+    ruleCount: coldEntry.ruleCount,
+    baseRuleCount: coldEntry._baseRuleCount,
+  }]]);
+  engine.transformer = new ThemeTransformer({ ...DEFAULT_CONFIG, brightness: 108, contrast: 106 });
+  engine.varGraph.reset();
+  engine.sheetEntries.clear();
+  engine.orderedEntries = [];
+  engine.nextSheetId = 1;
+  engine._isRetheming = true;
+  engine._syncAllDocumentSheets();
+  engine._isRetheming = false;
+  engine._reusableSheets = null;
+  engine._flushVarSheet(true);
+
+  const reEntry = engine.sheetEntries.get(src);
+  assert.equal(deltaReplaceCalls, 0, 'live slider retheme must NOT call deltaSheet.replaceSync()');
+  assert.equal(reEntry.deltaSheet, coldEntry.deltaSheet);
+  assert.notEqual(engine.varSheet.css, coldVarCss);
+  assert.match(engine.varSheet.css, /--_dl-p0:/);
+  assert.match(engine.varSheet.css, /--_dl-r-brand:/, 'retheme must replay varGraph defs & uses');
+  assert.ok(reEntry.appendSheet && reEntry.appendSheet.css.includes('.tail-added'), 'tail CSSOM rule must compile into appendSheet');
+
+  // CSSOM deleteRule invalidates _sheetPaletteCache cleanly
+  src.cssRules = [{
+    type: 1,
+    selectorText: '.after-delete',
+    style: { length: 1, 0: 'color', getPropertyValue: () => '#222222', getPropertyPriority: () => '' },
+  }];
+  engine.dirtyCssomSheets.add(src);
+  engine._syncAllDocumentSheets();
+  assert.match(engine.sheetEntries.get(src).deltaSheet.css, /\.after-delete/);
+});
+
+test('engine-sheets defers hashString & textContent read on cold init of small <style> until dirtyStyleNodes fires', () => {
+  let textReads = 0;
+  let currentCss = '.sm { color: #111111; }';
+  let currentColor = '#111111';
+  const owner = {
+    tagName: 'STYLE',
+    get textContent() {
+      textReads++;
+      return currentCss;
+    },
+  };
   const src = {
     ownerNode: owner,
-    cssRules: [{ type: 1, selectorText: '.after-delete', style: { length: 1, 0: 'color', getPropertyValue: () => '#222222', getPropertyPriority: () => '' } }],
+    cssRules: [{
+      type: 1,
+      selectorText: '.sm',
+      style: {
+        length: 1,
+        0: 'color',
+        getPropertyValue: (p) => (p === 'color' ? currentColor : ''),
+        getPropertyPriority: () => '',
+      },
+    }],
   };
   const engine = makeMockEngine({
     doc: { body: null, readyState: 'complete', styleSheets: [src], querySelectorAll: () => [] },
@@ -429,19 +630,32 @@ test('engine-sheets invalidates _styleTemplateCache when dirtyCssomSheets trigge
     watchedStyleNodes: new WeakSet(),
     _watchStyleNode() {},
   });
-  // Initial compile populates _styleTemplateCache for src (>= 32 KB)
   engine._syncAllDocumentSheets = sheetMethods._syncAllDocumentSheets;
+
+  // Cold init: small <style> (< 40 rules / < 4 KB) skips textContent read & hashString completely!
   engine._syncAllDocumentSheets();
   const entry = engine.sheetEntries.get(src);
-  assert.ok(entry && entry.cssBytes > 0);
+  assert.equal(textReads, 0, 'cold init of small <style> must not read textContent or hashString');
+  assert.equal(entry.textHash, '');
+  const initialDelta = entry.deltaSheet.css;
+  assert.match(initialDelta, /\.sm\{color:/);
 
-  // Mark src as dirtyCssomSheets (e.g. CSSOM deleteRule) and re-sync
-  engine.dirtyCssomSheets.add(src);
-  engine._syncAllDocumentSheets();
-  // Live re-theme afterwards must NOT replay the stale pre-deleteRule template
-  engine.transformer = new ThemeTransformer({ ...DEFAULT_CONFIG, sepia: 30 });
-  engine.sheetEntries.clear();
-  engine._syncAllDocumentSheets();
-  const afterEntry = engine.sheetEntries.get(src);
-  assert.match(afterEntry.deltaSheet.css, /\.after-delete/);
+  // Idle re-sync: still 0 textContent reads
+  assert.equal(engine._syncAllDocumentSheets(), false);
+  assert.equal(textReads, 0);
+
+  // Mutation fires dirtyStyleNodes (even with same ruleCount = 1!): computes textHash and recompiles!
+  currentCss = '.sm { color: #0055cc; }';
+  currentColor = '#0055cc';
+  engine.dirtyStyleNodes.add(owner);
+  assert.equal(engine._syncAllDocumentSheets(), true);
+  assert.equal(textReads, 1);
+  assert.ok(entry.textHash.length > 0);
+  const updatedDelta = entry.deltaSheet.css;
+  assert.notEqual(updatedDelta, initialDelta);
+
+  // No-op dirtyStyleNodes with identical textContent compares textHash and skips recompile
+  engine.dirtyStyleNodes.add(owner);
+  assert.equal(engine._syncAllDocumentSheets(), false);
+  assert.equal(textReads, 2);
 });

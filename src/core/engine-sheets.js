@@ -2,8 +2,8 @@
 // variable sheet flushing, and lazy shadow base stylesheet creation attached to DarkLiteEngine.prototype.
 
 import /*@lazy*/ { compileCssomSheet } from './sheet-engine.js';
-import /*@lazy*/ { compileCssText } from './sheet-text.js';
-import /*@lazy*/ { buildBaseCss, buildOverlayCss, hashString } from './sheet-base-css.js';
+import /*@lazy*/ { compileCssText, createPaletteMap, emitPaletteCss, recomputePaletteCss } from './sheet-text.js';
+import /*@lazy*/ { buildBaseCss, buildBasePaletteVarsCss, buildOverlayCss, hashString } from './sheet-base-css.js';
 import /*@lazy*/ { readSeenMask, applySeenMask } from './sheet-decl.js';
 import {
   CURTAIN_ID,
@@ -18,7 +18,8 @@ import {
 
 const FIRST_LAYER_CSS_RE = /@layer\s+([a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*)\s*(?:,|;|\{)/;
 const SAFE_LAYER_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*$/;
-const _styleTemplateCache = new WeakMap(); // CSSStyleSheet -> { textHash, template } for instant large-<style> live re-theming
+const _sheetPaletteCache = new WeakMap(); // CSSStyleSheet -> palette & varGraph cache for 0-replaceSync large-<style> live retheme
+let _nextPaletteId = 0;
 
 // Extract earliest named @layer identifier from compiled/raw CSS text
 export function extractFirstLayerFromCss(css) {
@@ -218,6 +219,7 @@ export const sheetMethods = {
     for (const [src, entry] of this.sheetEntries) {
       if (!seen.has(src)) {
         this.varGraph.clearSheet(entry.id);
+        if (entry.paletteCss) this._paletteRev = (this._paletteRev || 0) + 1;
         this.sheetEntries.delete(src);
         anyChanged = true;
         majorChanged = true;
@@ -256,6 +258,7 @@ export const sheetMethods = {
           appendCss: '',
           appendBytes: 0,
           appendRuleCount: 0,
+          paletteCss: '',
           importSheets: [],
           firstLayer: '',
           crossOrigin: false,
@@ -265,20 +268,21 @@ export const sheetMethods = {
         this.sheetEntries.set(src, entry);
       }
 
-      // Avoid reading/hashing massive `<style>.textContent` (e.g. 975 KB) on CSSOM `insertRule()` or live re-theme
-      // unless the `<style>` node's text/children were actually mutated!
+      // Defer reading/hashing `<style>.textContent` on cold init of small `<style>` (< 4 KB)
+      // until `dirtyStyleNodes` actually fires, and skip re-hashing unchanged large `<style>` on live retheme!
       const owner = src.ownerNode;
       let rawStyleText = null;
+      let styleTextChanged = false;
+      const isCssomDirty = this.dirtyCssomSheets.has(src);
       if (owner && owner.tagName === 'STYLE') {
         this._watchStyleNode(owner);
         const isStyleTextDirty = this.dirtyStyleNodes.has(owner);
-        const isCssomDirty = this.dirtyCssomSheets.has(src);
         if (isStyleTextDirty || isCssomDirty) {
           if (isStyleTextDirty) this.dirtyStyleNodes.delete(owner);
-          _styleTemplateCache.delete(src);
+          _sheetPaletteCache.delete(src);
         }
 
-        if (!isStyleTextDirty && entry.textHash && !isCssomDirty) {
+        if (!isStyleTextDirty && !isCssomDirty && entry.ruleCount >= 0) {
           try {
             if (src.cssRules.length === entry.ruleCount) {
               if (entry.css || entry.cssBytes > 0) applySeenMask(docSeen, 127);
@@ -291,13 +295,13 @@ export const sheetMethods = {
         }
 
         if (!entry.textHash && !isStyleTextDirty && !isCssomDirty && entry._reusedHash) {
-          const cachedTpl = _styleTemplateCache.get(src);
-          if (cachedTpl && cachedTpl.textHash === entry._reusedHash) {
+          const cachedPal = _sheetPaletteCache.get(src);
+          if (cachedPal && cachedPal.textHash === entry._reusedHash) {
             entry.textHash = entry._reusedHash;
           }
         }
 
-        if (!entry.textHash || isStyleTextDirty || isCssomDirty) {
+        if (isStyleTextDirty || isCssomDirty) {
           rawStyleText = owner.textContent || '';
           const th = hashString(rawStyleText);
           if (entry.textHash && entry.textHash === th && !isCssomDirty) {
@@ -309,11 +313,12 @@ export const sheetMethods = {
               }
             } catch {}
           }
+          if (isStyleTextDirty && th !== entry.textHash) styleTextChanged = true;
           entry.textHash = th;
         }
       }
 
-      if (this._compileEntry(entry, opts, this.dirtyCssomSheets.has(src), rawStyleText)) {
+      if (this._compileEntry(entry, opts, isCssomDirty, rawStyleText, styleTextChanged)) {
         anyChanged = true;
         if (!majorChanged) {
           const isSmallRuntimeStyle = !!(owner && owner.tagName === 'STYLE' && !entry.crossOrigin && (entry.stats?.rewrittenRules || 0) < 30);
@@ -365,19 +370,23 @@ export const sheetMethods = {
       this._customCssForHost || '',
       false,
       this.isSubframe,
-      firstLayer
+      firstLayer,
+      { usePaletteVars: true }
     );
-    updateStyleSheet(this.baseSheet, baseCss);
+    if (baseCss !== this._lastBaseCss) {
+      updateStyleSheet(this.baseSheet, baseCss);
+      this._lastBaseCss = baseCss;
+    }
   },
 
-  _compileEntry(entry, opts, forceFull = false, preReadStyleText = null) {
+  _compileEntry(entry, opts, forceFull = false, preReadStyleText = null, styleTextChanged = false) {
     const src = entry.src;
     try {
       const rules = src.cssRules; // throws SecurityError on cross-origin
       const newLen = rules.length;
 
       // Incremental append fast path (e.g. Emotion / styled-components / MUI insertRule at end!)
-      if (!forceFull && entry.ruleCount > 0 && newLen > entry.ruleCount && entry.deltaSheet && !entry.crossOrigin) {
+      if (!forceFull && !styleTextChanged && entry.ruleCount > 0 && newLen > entry.ruleCount && entry.deltaSheet && !entry.crossOrigin) {
         const delta = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, entry.ruleCount);
         entry.ruleCount = newLen;
         entry.stats.totalRules += delta.stats.totalRules;
@@ -426,7 +435,7 @@ export const sheetMethods = {
         return true;
       }
 
-      if (!forceFull && entry.ruleCount === newLen && entry.ruleCount >= 0 && !entry.crossOrigin) {
+      if (!forceFull && !styleTextChanged && entry.ruleCount === newLen && entry.ruleCount >= 0 && !entry.crossOrigin) {
         if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) applySeenMask(opts.seen, 127);
         return false;
       }
@@ -463,34 +472,111 @@ export const sheetMethods = {
       }
 
       // High-speed pure-JS streaming path for medium/large inline <style> sheets (>= 40 rules & >= 4 KB)
-      // Small sheets (< 40 rules or < 4 KB) compile via direct CSSOM without even initializing css-text-parser!
+      // Small sheets (< 40 rules or < 4 KB) compile via direct CSSOM without initializing css-text-parser or hashing!
       let res;
       if (isStyleOwner && !forceFull && newLen >= 40) {
         if (!sheetMedia || sheetMedia === 'all' || sheetMedia === 'screen') {
-          const cachedTpl = entry.textHash ? _styleTemplateCache.get(src) : null;
-          if (cachedTpl && cachedTpl.textHash === entry.textHash && cachedTpl.template) {
-            res = compileCssText('', entry.id, this.transformer, this.varGraph, opts, this.win.location.href, cachedTpl.template);
-            if (entry._baseRuleCount > 0 && newLen > entry._baseRuleCount) {
-              const tail = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, entry._baseRuleCount);
-              if (tail.css) res.css = res.css ? res.css + '\n' + tail.css : tail.css;
-              res.stats.totalRules += tail.stats.totalRules;
-              res.stats.rewrittenRules += tail.stats.rewrittenRules;
-              res.stats.skippedRules += tail.stats.skippedRules;
-            }
-          } else {
-            const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
-            if (rawText.length >= 4096) {
-              const textOpts = rawText.length >= 32768 ? (opts ? { ...opts, buildTemplate: true } : { buildTemplate: true }) : opts;
-              res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, textOpts, this.win.location.href, null);
-              if (res.flatTemplate && entry.textHash) {
-                _styleTemplateCache.set(src, { textHash: entry.textHash, template: res.flatTemplate });
+          const cachedPal = (!styleTextChanged && entry.textHash) ? _sheetPaletteCache.get(src) : null;
+          if (
+            cachedPal &&
+            cachedPal.textHash === entry.textHash &&
+            entry.deltaSheet &&
+            cachedPal.smartIcons === !!(opts && opts.smartIcons) &&
+            cachedPal.forcedColors === !!(opts && opts.forcedColors) &&
+            cachedPal.isSubframe === !!(opts && opts.isSubframe)
+          ) {
+            const paletteCss = recomputePaletteCss(cachedPal.palette, this.transformer, opts);
+            if (paletteCss !== null) {
+              // Zero-deltaReplaceSync live retheme: deltaSheet stays 100% untouched; update only varSheet + any CSSOM tail!
+              if (cachedPal.varDefs && cachedPal.varDefs.length > 0) {
+                this.varGraph.importSheetDefs(entry.id, cachedPal.varDefs);
               }
-              entry._baseRuleCount = newLen;
+              if (cachedPal.palette.varUses.size > 0) {
+                for (const [vn, mask] of cachedPal.palette.varUses) {
+                  let rem = mask;
+                  while (rem) {
+                    const bit = rem & -rem;
+                    rem ^= bit;
+                    this.varGraph.addUse(vn, bit);
+                  }
+                }
+              }
+              if (cachedPal.seenMask && opts && opts.seen) applySeenMask(opts.seen, cachedPal.seenMask);
+              entry.paletteCss = paletteCss;
+              this._paletteRev = (this._paletteRev || 0) + 1;
+              entry.ruleCount = newLen;
+              entry._baseRuleCount = cachedPal.baseRuleCount;
+              entry.crossOrigin = false;
+              entry.cached = true;
+              entry.firstLayer = cachedPal.firstLayer;
+              entry.cssBytes = cachedPal.cssBytes;
+              entry.css = '';
+              entry.stats = { ...cachedPal.stats };
+              if (cachedPal.baseRuleCount > 0 && newLen > cachedPal.baseRuleCount) {
+                const tail = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, cachedPal.baseRuleCount);
+                entry.stats.totalRules += tail.stats.totalRules;
+                entry.stats.rewrittenRules += tail.stats.rewrittenRules;
+                entry.stats.skippedRules += tail.stats.skippedRules;
+                if (tail.css) {
+                  if (!entry.appendSheet) entry.appendSheet = this._makeSheet(tail.css, 'a' + entry.id);
+                  else updateStyleSheet(entry.appendSheet, tail.css);
+                  entry.appendCss = tail.css;
+                  entry.appendBytes = tail.css.length;
+                  entry.appendRuleCount = 0;
+                } else {
+                  this._clearAppendSheet(entry);
+                }
+              } else {
+                this._clearAppendSheet(entry);
+              }
+              return true;
+            }
+            _sheetPaletteCache.delete(src);
+          }
+          const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
+          if (rawText.length >= 4096) {
+            if (!entry.textHash) entry.textHash = hashString(rawText);
+            let pal = null;
+            let textOpts = opts;
+            if (rawText.length >= 32768) {
+              const pfx = _nextPaletteId === 0 ? '--_dl-p' : `--_dl-q${_nextPaletteId}-`;
+              _nextPaletteId++;
+              pal = createPaletteMap(pfx);
+              textOpts = opts ? { ...opts, paletteMap: pal } : { paletteMap: pal };
+            }
+            res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, textOpts, this.win.location.href, null);
+            entry._baseRuleCount = newLen;
+            if (pal) {
+              entry.paletteCss = emitPaletteCss(pal);
+              if (entry.paletteCss) this._paletteRev = (this._paletteRev || 0) + 1;
+              if (!pal.hasUntracked && entry.textHash) {
+                const sm = opts && opts.seen ? readSeenMask(opts.seen) : 0;
+                const firstLayer =
+                  (res.layerStatements && res.layerStatements.length > 0 ? extractFirstLayerFromCss(res.layerStatements[0]) : '') ||
+                  extractFirstLayerFromRules(rules) ||
+                  extractFirstLayerFromCss(res.css);
+                _sheetPaletteCache.set(src, {
+                  textHash: entry.textHash,
+                  palette: pal,
+                  varDefs: this.varGraph.exportSheetDefs(entry.id),
+                  baseRuleCount: newLen,
+                  firstLayer,
+                  cssBytes: res.css.length,
+                  seenMask: sm,
+                  stats: { ...res.stats },
+                  smartIcons: !!(opts && opts.smartIcons),
+                  forcedColors: !!(opts && opts.forcedColors),
+                  isSubframe: !!(opts && opts.isSubframe),
+                });
+              }
+            } else {
+              entry.paletteCss = '';
             }
           }
         }
       }
       if (!res) {
+        if (entry.paletteCss) { entry.paletteCss = ''; this._paletteRev = (this._paletteRev || 0) + 1; }
         res = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, 0);
         // Blink CSSOM drops pending-substitution shorthands when a longhand overrides them (e.g. Wikipedia `background: linear-gradient(..., var(--bg)); background-repeat: no-repeat;`).
         // Recompile from lossless CSS text (sync for <style>, cached non-veiled fetch for <link>).
@@ -633,8 +719,17 @@ export const sheetMethods = {
 
   _flushVarSheet(skipCommit = false) {
     if (!this.varSheet || !this.transformer) return;
-    if (!this.varGraph.dirty && this._lastVarCss !== undefined) return;
-    const css = this.varGraph.emitCss(this.transformer, { smartIcons: this.transformer.theme.smartIcons });
+    const varThemeKey = `${this.transformer.hash}|${this._paletteRev || 0}`;
+    if (!this.varGraph.dirty && this._lastVarCss !== undefined && this._lastVarThemeKey === varThemeKey) return;
+    this._lastVarThemeKey = varThemeKey;
+    const parts = [buildBasePaletteVarsCss(this.transformer)];
+    for (let i = 0; i < this.orderedEntries.length; i++) {
+      const pc = this.orderedEntries[i].paletteCss;
+      if (pc) parts.push(pc);
+    }
+    const vgCss = this.varGraph.emitCss(this.transformer, { smartIcons: this.transformer.theme.smartIcons });
+    if (vgCss) parts.push(vgCss);
+    const css = parts.length === 1 ? parts[0] : parts.join('\n');
     this.metrics.varsMapped = this.varGraph.varCount;
     if (css === this._lastVarCss) return;
     this._lastVarCss = css;

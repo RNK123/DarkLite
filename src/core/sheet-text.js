@@ -52,6 +52,119 @@ import {
 } from './sheet-decl.js';
 
 const NOOP_RESET_RE = /transparent|none|initial|currentcolor/i;
+const STATIC_PALETTE_KW = new Set(['transparent', 'none', 'initial', 'inherit', 'currentcolor', 'unset', 'revert', 'revert-layer', 'auto']);
+
+export function createPaletteMap(prefix = '--_dl-p') {
+  return {
+    prefix,
+    byKey: new Map(),
+    entries: [],      // [varName, prop, rawVal, outProp, roleOverride, shadowFlags]
+    values: [],       // transformed values parallel to entries
+    skippedByKey: new Set(),
+    skipped: [],      // [prop, rawVal, roleOverride, shadowFlags]
+    varUses: new Map(), // varName -> role bitmask (replayed on live retheme after varGraph.reset())
+    hasUntracked: false,
+  };
+}
+
+export function emitPaletteCss(palette) {
+  if (!palette || palette.entries.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < palette.entries.length; i++) {
+    out += `${palette.entries[i][0]}:${palette.values[i]};`;
+  }
+  return `:root{${out}}`;
+}
+
+export function recomputePaletteCss(palette, transformer, opts = null) {
+  if (!palette || palette.hasUntracked) return null;
+  const baseOpts = opts ? { smartIcons: opts.smartIcons, isSubframe: opts.isSubframe, forcedColors: opts.forcedColors } : null;
+  const getDeclOpts = (sFlags) => {
+    if (!sFlags) return baseOpts;
+    return baseOpts
+      ? { ...baseOpts, _hasSolidBorder: (sFlags & 1) !== 0, _thinBarShadow: (sFlags & 2) !== 0 }
+      : { _hasSolidBorder: (sFlags & 1) !== 0, _thinBarShadow: (sFlags & 2) !== 0 };
+  };
+  for (let i = 0; i < palette.skipped.length; i++) {
+    const sk = palette.skipped[i];
+    if (rewriteDeclaration(sk[0], sk[1], false, transformer, null, getDeclOpts(sk[3]), sk[2], null)) {
+      return null;
+    }
+  }
+  let out = '';
+  for (let i = 0; i < palette.entries.length; i++) {
+    const e = palette.entries[i];
+    const rew = rewriteDeclaration(e[1], e[2], false, transformer, null, getDeclOpts(e[5]), e[4], null);
+    let val;
+    if (!rew) {
+      if (e[3] !== e[1]) return null;
+      val = e[2];
+    } else {
+      const semi = rew.indexOf(';');
+      const colon = rew.indexOf(':');
+      if (semi === -1 || colon === -1 || rew.slice(0, colon) !== e[3]) return null;
+      if (semi !== rew.length - 1) {
+        const rest = rew.slice(semi + 1);
+        if (rest !== 'background-image:none;' && rest !== 'background-color:transparent;') return null;
+      }
+      val = rew.slice(colon + 1, semi);
+    }
+    palette.values[i] = val;
+    out += `${e[0]}:${val};`;
+  }
+  return out ? `:root{${out}}` : '';
+}
+
+function hoistDeclToPalette(rew, prop, rawVal, roleOverride, declOpts, palette) {
+  if (rawVal.indexOf('var(') !== -1 || rawVal.indexOf('VAR(') !== -1) return rew;
+  const sFlags = (declOpts && declOpts._hasSolidBorder ? 1 : 0) | (declOpts && declOpts._thinBarShadow ? 2 : 0);
+  if (!rew) {
+    if (PROP_ROLE.has(prop) && !STATIC_PALETTE_KW.has(rawVal.toLowerCase()) && !NOOP_RESET_RE.test(rawVal)) {
+      const skKey = `${prop}\x01${rawVal}\x01${roleOverride}\x01${sFlags}`;
+      if (!palette.skippedByKey.has(skKey)) {
+        if (palette.skipped.length >= 128) palette.hasUntracked = true;
+        else {
+          palette.skippedByKey.add(skKey);
+          palette.skipped.push([prop, detachSlice(rawVal), roleOverride, sFlags]);
+        }
+      }
+    }
+    return '';
+  }
+  if (rew.indexOf('var(') !== -1) return rew;
+  if (rew.indexOf('filter:') !== -1) { palette.hasUntracked = true; return rew; }
+  const semi = rew.indexOf(';');
+  if (semi === -1) { palette.hasUntracked = true; return rew; }
+  let tail = '';
+  if (semi !== rew.length - 1) {
+    const rest = rew.slice(semi + 1);
+    if (rest === 'background-image:none;' || rest === 'background-image:none!important;' ||
+        rest === 'background-color:transparent;' || rest === 'background-color:transparent!important;') {
+      tail = rest;
+    } else {
+      palette.hasUntracked = true;
+      return rew;
+    }
+  }
+  const firstDecl = semi === rew.length - 1 ? rew : rew.slice(0, semi + 1);
+  const colon = firstDecl.indexOf(':');
+  if (colon === -1) { palette.hasUntracked = true; return rew; }
+  const outProp = firstDecl.slice(0, colon);
+  if (outProp === 'color-scheme' || outProp === 'filter') return rew;
+  const hasImp = firstDecl.endsWith('!important;');
+  const outVal = hasImp ? firstDecl.slice(colon + 1, -11) : firstDecl.slice(colon + 1, -1);
+  if (STATIC_PALETTE_KW.has(outVal)) return rew;
+  const key = `${prop}\x01${rawVal}\x01${outProp}\x01${roleOverride}\x01${sFlags}`;
+  let varName = palette.byKey.get(key);
+  if (varName === undefined) {
+    if (palette.entries.length >= 512) { palette.hasUntracked = true; return rew; }
+    varName = palette.prefix + palette.entries.length;
+    palette.byKey.set(key, varName);
+    palette.entries.push([varName, prop, detachSlice(rawVal), outProp, roleOverride, sFlags]);
+    palette.values.push(outVal);
+  }
+  return `${outProp}:var(${varName})${hasImp ? '!important' : ''};${tail}`;
+}
 
 function computeBodySeenMask(body, dFlags) {
   let m = 0;
@@ -66,10 +179,16 @@ function computeBodySeenMask(body, dFlags) {
 
 
 /**
- * Compile raw CSS text (or a pre-scanned `scanCssText()` / `flatTemplate` object for instant live re-theming).
+ * Compile raw CSS text (or a pre-scanned `scanCssText()` object).
  */
 export function compileCssText(cssText, sheetId, transformer, varGraph, opts = null, baseHref = '', preScanned = null) {
-  const onVarUse = varGraph ? (name, role) => varGraph.addUse(name, role) : null;
+  const palette = (opts && opts.paletteMap) || null;
+  const onVarUse = (varGraph || palette)
+    ? (name, role) => {
+        if (varGraph) varGraph.addUse(name, role);
+        if (palette) palette.varUses.set(name, (palette.varUses.get(name) || 0) | role);
+      }
+    : null;
   if (varGraph && (!opts || opts.varGraph !== varGraph)) {
     opts = opts ? { ...opts, varGraph } : { varGraph };
   }
@@ -126,7 +245,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(d[1])) {
           seen.bg = true;
-          body += `background-color:${transformer.elevatedCss}${d[2] ? '!important' : ''};`;
+          body += `background-color:${palette ? 'var(--_dl-elev)' : transformer.elevatedCss}${d[2] ? '!important' : ''};`;
           continue;
         }
         let declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow') ? fastShadowOpts : opts;
@@ -141,7 +260,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           }
           declOpts = bgImgOpts;
         }
-        body += rewriteDeclaration(prop, d[1], d[2], transformer, varUseCb, declOpts, 0, seen);
+        const rew = rewriteDeclaration(prop, d[1], d[2], transformer, varUseCb, declOpts, 0, seen);
+        body += palette ? hoistDeclToPalette(rew, prop, d[1], 0, declOpts, palette) : rew;
       }
       return body;
     }
@@ -234,7 +354,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(val)) {
         seen.bg = true;
-        body += `background-color:${transformer.elevatedCss}${imp ? '!important' : ''};`;
+        body += `background-color:${palette ? 'var(--_dl-elev)' : transformer.elevatedCss}${imp ? '!important' : ''};`;
         continue;
       }
       if (prop === 'border-color') {
@@ -246,6 +366,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             const triVal = rewriteTriangleBorderVal(val, transformer, varUseCb, opts);
             if (triVal) {
               seen.border = true;
+              if (palette) palette.hasUntracked = true;
               body += `border-color:${triVal}${imp ? '!important' : ''};`;
               continue;
             }
@@ -256,6 +377,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         const triVal = rewriteTriangleBorderVal(val, transformer, varUseCb, opts);
         if (triVal) {
           seen.border = true;
+          if (palette) palette.hasUntracked = true;
           const declVal = `${triVal}${imp ? '!important' : ''};`;
           const si = BORDER_SIDE_IDX[prop];
           if (si !== undefined) b[si] = declVal;
@@ -268,7 +390,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         if (elevateWhite && isPureWhiteBg(ruleBgRaw)) {
           seen.border = true;
           const targetProp = prop === 'border' ? 'border-color' : (prop.endsWith('-color') ? prop : prop + '-color');
-          const declVal = `${transformer.elevatedCss}${imp ? '!important' : ''};`;
+          const declVal = `${palette ? 'var(--_dl-elev)' : transformer.elevatedCss}${imp ? '!important' : ''};`;
           const si = BORDER_SIDE_IDX[targetProp];
           if (si !== undefined) b[si] = declVal;
           else body += `${targetProp}:${declVal}`;
@@ -281,7 +403,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         : (prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, decls.some((x) => x[0] === 'background-color' || x[0] === 'color'))
           ? { ...opts, _skipIconFilter: true }
           : opts;
-      const decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
+      const rawDecl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
+      const decl = palette ? hoistDeclToPalette(rawDecl, prop, val, roleOverride, declOpts, palette) : rawDecl;
       if (!decl) continue;
       if (prop === 'background' && decl.startsWith('background:')) {
         emittedBgShorthand = true;
@@ -428,168 +551,17 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     return crossOriginImports;
   }
 
-  // Fast re-theme path: compile from a body-deduplicated flat template (~15-20x faster than re-scanning 975 KB CSS!)
-  if (preScanned && preScanned.isFlatTemplate) {
-    const { bodies, itemBody, itemSel, itemWrap, layerStatements, imports, skippedCount } = preScanned;
-    stats.totalRules = skippedCount;
-    stats.skippedRules = skippedCount;
-    const bodyCache = new Array(bodies.length);
-    const out = [];
-    let openWrapKey = '';
-    let openWrapStack = null;
-    let openWrapBody = '';
-    const flushWrap = () => {
-      if (openWrapStack) {
-        let inner = openWrapBody;
-        for (let w = openWrapStack.length - 1; w >= 0; w--) {
-          inner = `${openWrapStack[w]}{${inner}}`;
-        }
-        out.push(inner);
-        openWrapKey = '';
-        openWrapStack = null;
-        openWrapBody = '';
-      }
-    };
-    const pushRule = (ruleCss, wrappers) => {
-      if (!wrappers || wrappers.length === 0) {
-        flushWrap();
-        out.push(ruleCss);
-      } else {
-        const wk = wrappers.length === 1 ? wrappers[0] : wrappers.join('\x01');
-        if (wk === openWrapKey) {
-          openWrapBody += ruleCss;
-        } else {
-          flushWrap();
-          openWrapKey = wk;
-          openWrapStack = wrappers;
-          openWrapBody = ruleCss;
-        }
-      }
-    };
-
-    for (let idx = 0; idx < itemBody.length; idx++) {
-      const bIdx = itemBody[idx];
-      const sel = itemSel[idx];
-      const wrappers = itemWrap ? itemWrap[idx] : null;
-      const b = bodies[bIdx];
-      stats.totalRules++;
-
-      let hit = bodyCache[bIdx];
-      if (hit !== undefined) {
-        if (hit === false) {
-          stats.skippedRules++;
-          continue;
-        }
-        if ((!hit.as || seen._all) && (!hit.nc || !isNonCardShadowSelector(sel))) {
-          if (hit.m) applySeenMask(seen, hit.m);
-          stats.rewrittenRules++;
-          pushRule(`${sel}{${hit.b}}`, wrappers);
-          continue;
-        }
-      }
-
-      const hasShadowOnly = (b.dFlags & DF_SHADOW) !== 0;
-      const canMemo = !b.hasVarDef &&
-        b.gFlags === 0 &&
-        (b.dFlags & (DF_STROKE | DF_FILL | DF_COLOR_SCHEME | DF_URL)) === 0 &&
-        (!hasShadowOnly || !isNonCardShadowSelector(sel));
-      let body;
-      if (canMemo) {
-        body = emitDecls(b.decls, sel, wrappers || [], 0, b.dFlags, onVarUse);
-        if (body) {
-          if (body.indexOf('filter:') === -1) {
-            const hasResetWord = body.indexOf('transparent') !== -1 || body.indexOf(':none') !== -1 || body.indexOf(':initial') !== -1 || body.indexOf('currentcolor') !== -1;
-            if (!hasResetWord || seen._all) {
-              bodyCache[bIdx] = {
-                b: body,
-                m: computeBodySeenMask(body, b.dFlags),
-                as: hasResetWord,
-                nc: hasShadowOnly,
-              };
-            }
-          }
-        } else if (!b.hasReset) {
-          bodyCache[bIdx] = false;
-        }
-      } else {
-        body = emitDecls(b.decls, sel, wrappers || [], b.gFlags, b.dFlags, onVarUse);
-      }
-      if (body) {
-        stats.rewrittenRules++;
-        pushRule(`${sel}{${body}}`, wrappers);
-      } else {
-        stats.skippedRules++;
-      }
-    }
-    flushWrap();
-    let css = out.join('');
-    if (layerStatements.length > 0) {
-      css = layerStatements.join('\n') + (css ? '\n' + css : '');
-    }
-    return {
-      css,
-      scanned: null,
-      flatTemplate: preScanned,
-      layerStatements,
-      crossOriginImports: resolveImports(imports),
-      stats,
-    };
-  }
-
   // Single-pass zero-AST direct streaming compiler for stylesheets (handles @media, quotes, comments, nesting):
-  // Uses C++ Irregexp next-color O(1) skipping + cross-sheet `transformer._rawBodyCache` deduplication!
+  // Uses fast-segment flat scanner + rawBody deduplication (local Map when paletteMap is active, else cross-sheet cache)!
   if (!preScanned && cssText) {
-    const sharedBodyCache = transformer._rawBodyCache || null;
-    const wantTpl = !!(opts && opts.buildTemplate);
-    let tplOk = wantTpl;
-    const tplBodies = wantTpl ? [] : null;
-    const tplBodyMap = wantTpl ? new Map() : null;
-    const tplItemBody = wantTpl ? [] : null;
-    const tplItemSel = wantTpl ? [] : null;
-    let tplItemWrap = null;
-    let tplSkipped = 0;
-
-    const recordTplRule = (rawKey, flatRes, sel, wrappers, bodyStart, bodyEnd, css) => {
-      if (!tplOk) return;
-      if (tplItemBody.length >= 20000) { tplOk = false; return; }
-      let bIdx = rawKey !== null ? tplBodyMap.get(rawKey) : undefined;
-      if (bIdx === undefined) {
-        if (tplBodies.length >= 2048) { tplOk = false; return; }
-        const parsed = flatRes || scanFlatBodySlice(css, bodyStart, bodyEnd, null, null);
-        if (!parsed) { tplSkipped++; return; }
-        const decls = new Array(parsed.decls.length);
-        for (let k = 0; k < parsed.decls.length; k++) {
-          const d = parsed.decls[k];
-          decls[k] = [detachSlice(d[0]), detachSlice(d[1]), d[2]];
-        }
-        bIdx = tplBodies.length;
-        tplBodies.push({
-          decls,
-          dFlags: parsed.dFlags,
-          gFlags: parsed.gFlags,
-          hasVarDef: parsed.hasVarDef,
-          hasReset: rawKey !== null ? NOOP_RESET_RE.test(rawKey) : true,
-        });
-        if (rawKey !== null) tplBodyMap.set(detachSlice(rawKey), bIdx);
-      }
-      if (wrappers && wrappers.length > 0) {
-        if (!tplItemWrap) tplItemWrap = new Array(tplItemBody.length).fill(null);
-        tplItemWrap.push(wrappers.slice());
-      } else if (tplItemWrap) {
-        tplItemWrap.push(null);
-      }
-      tplItemBody.push(bIdx);
-      tplItemSel.push(detachSlice(sel));
-    };
-
+    const sharedBodyCache = palette ? new Map() : (transformer._rawBodyCache || null);
     const streamRes = scanCssText(cssText, {
       skipForcedColors: !(opts && opts.forcedColors),
       onProperty(name, initVal, wrappers) {
-        tplOk = false;
         if (varGraph && !isShadowVar(name)) varGraph.addDef(sheetId, ':root', wrappers, name, initVal, false);
       },
       emitKeyframes(header, frames) {
-        if (frames && frames.length > 0) tplOk = false;
+        if (palette && frames && frames.length > 0) palette.hasUntracked = true;
         return emitKeyframesList(header, frames);
       },
       emitFlatRule(css, selStart, selEnd, noCmInSel, bodyStart, bodyEnd, wrappers) {
@@ -602,10 +574,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             if (hit === false) {
               stats.totalRules++;
               stats.skippedRules++;
-              if (tplOk) {
-                const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
-                if (sel) recordTplRule(rawBody, null, sel, wrappers, bodyStart, bodyEnd, css);
-              }
               return '';
             }
             if (!hit.as || seen._all) {
@@ -618,7 +586,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                 }
                 if (hit.m) applySeenMask(seen, hit.m);
                 stats.rewrittenRules++;
-                if (tplOk) recordTplRule(rawBody, null, sel, wrappers, bodyStart, bodyEnd, css);
                 return `${sel}{${hit.b}}`;
               }
             }
@@ -632,7 +599,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         stats.totalRules++;
         const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
         if (!sel) return '';
-        if (tplOk) recordTplRule(rawBody, flatRes, sel, wrappers, bodyStart, bodyEnd, css);
         const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
         const canCacheBody = rawBody !== null &&
           !flatRes.hasVarDef &&
@@ -676,7 +642,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         return '';
       },
       emitParsedRule(selector, parsed, wrappers) {
-        tplOk = false;
         stats.totalRules++;
         const body = emitDecls(parsed.decls, selector, wrappers, parsed.gFlags || 0, parsed.dFlags || 0);
         const childCss = parsed.children ? emitNodes(parsed.children, wrappers, selector) : '';
@@ -692,20 +657,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     if (streamRes.layerStatements.length > 0) {
       css = streamRes.layerStatements.join('\n') + (css ? '\n' + css : '');
     }
-    const flatTemplate = tplOk && tplItemBody.length > 0 ? {
-      isFlatTemplate: true,
-      bodies: tplBodies,
-      itemBody: tplItemBody,
-      itemSel: tplItemSel,
-      itemWrap: tplItemWrap,
-      layerStatements: streamRes.layerStatements,
-      imports: streamRes.imports,
-      skippedCount: tplSkipped,
-    } : null;
     return {
       css,
       scanned: null,
-      flatTemplate,
       layerStatements: streamRes.layerStatements,
       crossOriginImports: resolveImports(streamRes.imports),
       stats,

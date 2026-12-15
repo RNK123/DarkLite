@@ -387,3 +387,61 @@ test('flatTemplate re-theme produces exact CSS & VarCSS parity with raw compileC
   assert.equal(resTpl.css, resRaw.css);
   assert.equal(vTpl, vRaw);
 });
+
+test('flatTemplate records cross-sheet sharedBodyCache===false hits for live re-theme and disables on keyframes', () => {
+  const tr1 = new ThemeTransformer(DEFAULT_CONFIG);
+  const vg1 = new VarGraph();
+  // Sheet 1 seeds tr1._rawBodyCache with `background-color:#181a1b;` => false (already dark on Default theme)
+  compileCssText('.seed { background-color:#181a1b; }', 1, tr1, vg1, { smartIcons: true });
+
+  // Sheet 2 builds flatTemplate and hits sharedBodyCache === false for the same body
+  const css2 = '.panel { background-color:#181a1b; } .card { background-color:#ffffff; color:#111111; }';
+  const cold = compileCssText(css2, 2, tr1, new VarGraph(), { smartIcons: true, buildTemplate: true });
+  assert.ok(cold.flatTemplate && cold.flatTemplate.isFlatTemplate);
+
+  // Live re-theme to Sepia/High-Contrast where #181a1b DOES change
+  const cfg2 = { ...DEFAULT_CONFIG, preset: 'sepia', sepia: 40, brightness: 110 };
+  const trRaw = new ThemeTransformer(cfg2);
+  const resRaw = compileCssText(css2, 2, trRaw, new VarGraph(), { smartIcons: true });
+  const trTpl = new ThemeTransformer(cfg2);
+  const resTpl = compileCssText('', 2, trTpl, new VarGraph(), { smartIcons: true }, '', cold.flatTemplate);
+  assert.equal(resTpl.css, resRaw.css, 'flatTemplate must preserve cross-sheet sharedBodyCache===false rules on re-theme');
+
+  // Keyframes with frames.length > 0 must disable flatTemplate even when no delta is emitted on Default theme
+  const kfCss = '@keyframes pulse { from { background-color: #181a1b; } to { background-color: #181a1b; } } .x { color: #111; }';
+  const kfRes = compileCssText(kfCss, 3, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph(), { smartIcons: true, buildTemplate: true });
+  assert.equal(kfRes.flatTemplate, null, 'keyframes with frames must disable flatTemplate');
+});
+
+test('engine-sheets invalidates _styleTemplateCache when dirtyCssomSheets triggers forceFull', () => {
+  const bigRules = [];
+  for (let i = 0; i < 900; i++) bigRules.push(`.k${i}{background-color:#ffffff;color:#111111;}`);
+  const initialCss = bigRules.join('\n');
+  const owner = { tagName: 'STYLE', textContent: initialCss };
+  const src = {
+    ownerNode: owner,
+    cssRules: [{ type: 1, selectorText: '.after-delete', style: { length: 1, 0: 'color', getPropertyValue: () => '#222222', getPropertyPriority: () => '' } }],
+  };
+  const engine = makeMockEngine({
+    doc: { body: null, readyState: 'complete', styleSheets: [src], querySelectorAll: () => [] },
+    dirtyStyleNodes: new WeakSet(),
+    dirtyCssomSheets: new Set(),
+    watchedStyleNodes: new WeakSet(),
+    _watchStyleNode() {},
+  });
+  // Initial compile populates _styleTemplateCache for src (>= 32 KB)
+  engine._syncAllDocumentSheets = sheetMethods._syncAllDocumentSheets;
+  engine._syncAllDocumentSheets();
+  const entry = engine.sheetEntries.get(src);
+  assert.ok(entry && entry.cssBytes > 0);
+
+  // Mark src as dirtyCssomSheets (e.g. CSSOM deleteRule) and re-sync
+  engine.dirtyCssomSheets.add(src);
+  engine._syncAllDocumentSheets();
+  // Live re-theme afterwards must NOT replay the stale pre-deleteRule template
+  engine.transformer = new ThemeTransformer({ ...DEFAULT_CONFIG, sepia: 30 });
+  engine.sheetEntries.clear();
+  engine._syncAllDocumentSheets();
+  const afterEntry = engine.sheetEntries.get(src);
+  assert.match(afterEntry.deltaSheet.css, /\.after-delete/);
+});

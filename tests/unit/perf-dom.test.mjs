@@ -285,6 +285,26 @@ describe('Phase 2 DOM / Inline Engine / Observer performance optimizations', () 
     assert.equal(eng._isCrossOriginHref('https://example.com/app.css'), false);
     assert.equal(typeof eng._processShadowRoot, 'function');
     assert.equal(typeof eng._scanShadowSubtree, 'function');
+
+    // Regression: fresh DarkLiteEngine before remote hydration supports all 4 cache methods and forwards deferCommit
+    const freshEng = new DarkLiteEngine({ doc, win });
+    freshEng.active = true;
+    freshEng.mode = 'dynamic';
+    freshEng._setRemoteRawCache('https://cdn.other.org/a.css', '.a{color:#111}');
+    assert.equal(freshEng._getRemoteRawCache('https://cdn.other.org/a.css'), '.a{color:#111}');
+    freshEng._setRemoteCompiledCache('https://cdn.other.org/b.css', 'h1', '\x01.b{color:#eee}', false);
+    assert.equal(freshEng._takeRemoteCompiled('https://cdn.other.org/b.css', 'h1', true), '.b{color:#eee}');
+
+    const freshPrefetch = new DarkLiteEngine({ doc, win, fetchCss: () => new Promise(() => {}) });
+    freshPrefetch.active = true;
+    freshPrefetch.mode = 'dynamic';
+    freshPrefetch.transformer = makeTransformer();
+    freshPrefetch._makeSheet = (css, tag) => ({ css, tag, replaceSync() {} });
+    let commitCalls = 0;
+    freshPrefetch._commitAdoptedOrder = () => { commitCalls++; };
+    freshPrefetch._prefetchRemoteUrl('https://cdn.other.org/c.css', null, true);
+    clearTimeout(freshPrefetch.remoteVeilTimer);
+    assert.equal(commitCalls, 0, '_prefetchRemoteUrl stub must forward deferCommit=true');
   });
 
   it('skips scanUiIcons & _scanDarkIndicatorDots for control-only roots and respects dot deadline', async () => {

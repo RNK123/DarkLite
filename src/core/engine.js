@@ -769,7 +769,11 @@ export class DarkLiteEngine {
   }
 
   _isCrossOriginHref(href) { this._ensureRemoteMixin(); return this._isCrossOriginHref(href); }
-  _prefetchRemoteUrl(href, link) { this._ensureRemoteMixin(); return this._prefetchRemoteUrl(href, link); }
+  _setRemoteRawCache(url, css) { this._ensureRemoteMixin(); return this._setRemoteRawCache(url, css); }
+  _getRemoteRawCache(url) { this._ensureRemoteMixin(); return this._getRemoteRawCache(url); }
+  _setRemoteCompiledCache(url, themeHash, compiledCss, hasVars) { this._ensureRemoteMixin(); return this._setRemoteCompiledCache(url, themeHash, compiledCss, hasVars); }
+  _takeRemoteCompiled(url, themeHash, hasPriorDelta) { this._ensureRemoteMixin(); return this._takeRemoteCompiled(url, themeHash, hasPriorDelta); }
+  _prefetchRemoteUrl(href, link, deferCommit) { this._ensureRemoteMixin(); return this._prefetchRemoteUrl(href, link, deferCommit); }
   _watchStylesheetLink(link) { this._ensureRemoteMixin(); return this._watchStylesheetLink(link); }
   _readStorageDeltaStore(storage) { this._ensureRemoteMixin(); return this._readStorageDeltaStore(storage); }
   _flushSessionDeltaStore() { this._ensureRemoteMixin(); return this._flushSessionDeltaStore(); }

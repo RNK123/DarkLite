@@ -272,12 +272,13 @@ export const sheetMethods = {
       if (owner && owner.tagName === 'STYLE') {
         this._watchStyleNode(owner);
         const isStyleTextDirty = this.dirtyStyleNodes.has(owner);
-        if (isStyleTextDirty) {
-          this.dirtyStyleNodes.delete(owner);
+        const isCssomDirty = this.dirtyCssomSheets.has(src);
+        if (isStyleTextDirty || isCssomDirty) {
+          if (isStyleTextDirty) this.dirtyStyleNodes.delete(owner);
           _styleTemplateCache.delete(src);
         }
 
-        if (!isStyleTextDirty && entry.textHash && !this.dirtyCssomSheets.has(src)) {
+        if (!isStyleTextDirty && entry.textHash && !isCssomDirty) {
           try {
             if (src.cssRules.length === entry.ruleCount) {
               if (entry.css || entry.cssBytes > 0) applySeenMask(docSeen, 127);
@@ -289,17 +290,17 @@ export const sheetMethods = {
           // fall straight through to `_compileEntry` incremental append fast path with zero `textContent` read!
         }
 
-        if (!entry.textHash && !isStyleTextDirty && !this.dirtyCssomSheets.has(src) && entry._reusedHash) {
+        if (!entry.textHash && !isStyleTextDirty && !isCssomDirty && entry._reusedHash) {
           const cachedTpl = _styleTemplateCache.get(src);
           if (cachedTpl && cachedTpl.textHash === entry._reusedHash) {
             entry.textHash = entry._reusedHash;
           }
         }
 
-        if (!entry.textHash || isStyleTextDirty || this.dirtyCssomSheets.has(src)) {
+        if (!entry.textHash || isStyleTextDirty || isCssomDirty) {
           rawStyleText = owner.textContent || '';
           const th = hashString(rawStyleText);
-          if (entry.textHash && entry.textHash === th && !this.dirtyCssomSheets.has(src)) {
+          if (entry.textHash && entry.textHash === th && !isCssomDirty) {
             try {
               if (src.cssRules.length === entry.ruleCount) {
                 if (entry.css || entry.cssBytes > 0) applySeenMask(docSeen, 127);

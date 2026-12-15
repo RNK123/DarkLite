@@ -150,12 +150,15 @@ describe('Extension Shell & Background Performance Optimizations (perf-ext)', ()
     await mod.clearTelemetry();
   });
 
-  it('content.js skips ND_STORE_KEY in subframes and defers DarkLiteEngine instantiation', () => {
+  it('content.js skips ND_STORE_KEY in subframes, defers DarkLiteEngine for disabled sites, and still instantiates engine on native-dark', () => {
     const contentSrc = fs.readFileSync(path.join(ROOT, 'src/extension/content.js'), 'utf8');
     assert.match(contentSrc, /IS_TOP\s*\?\s*\[STORAGE_KEY,\s*ND_STORE_KEY\]\s*:\s*\[STORAGE_KEY\]/);
     assert.match(contentSrc, /const getEngine\s*=\s*\(\)\s*=>/);
     assert.match(contentSrc, /ensureContextMenu\(\)/);
     assert.match(contentSrc, /getLightweightState\(\)/);
+    // Regression: native-dark / native-dark-cache must NOT skip DarkLiteEngine instantiation
+    assert.match(contentSrc, /const bootNativeDark = bootSkipReason\.startsWith\('native-dark'\)/);
+    assert.doesNotMatch(contentSrc, /status:\s*'native-dark'/);
   });
 
   it('background.js short-circuits L2 raw read on compiled hit, syncContentScripts, and lazy-imports submodules', () => {

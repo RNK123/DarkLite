@@ -281,18 +281,11 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     return engine;
   };
 
-  const resolveSkipState = (cfg, bootSkipReason) => {
+  const resolveSkipState = (cfg) => {
     const prefersDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     const site = resolveSiteState(cfg, pageHost, { prefersDark });
     if (!site.active) {
       return { status: 'disabled', reason: site.reason, mode: site.theme.mode };
-    }
-    if (
-      (bootSkipReason === 'native-dark-cache' || bootSkipReason === 'native-dark') &&
-      site.theme.autoDetectDark &&
-      site.reason !== 'site-forced'
-    ) {
-      return { status: 'native-dark', reason: bootSkipReason, mode: site.theme.mode };
     }
     return null;
   };
@@ -325,16 +318,19 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   // 1. Synchronous zero-FOUC curtain + synchronous warm start from sessionStorage (eliminates storage IPC waterfall!)
   const bootState = window.__dlBootState;
   const bootSkipReason = bootState && bootState.skip ? String(bootState.reason || '') : '';
+  const bootNativeDark = bootSkipReason.startsWith('native-dark');
   const cached = readSyncCache();
   let startedFromCache = false;
-  if (bootSkipReason) {
+  if (bootSkipReason && !bootNativeDark) {
     skipState = {
-      status: bootSkipReason.startsWith('native-dark') ? 'native-dark' : 'disabled',
+      status: 'disabled',
       reason: bootSkipReason,
       mode: (cached && cached.mode) || DEFAULT_CONFIG.mode,
     };
+  } else if (bootNativeDark) {
+    // Suppress applyEarlyCurtain() on native-dark hints; loadConfig() will instantiate & start DarkLiteEngine.
   } else if (cached) {
-    const cachedSkip = resolveSkipState(cached, '');
+    const cachedSkip = resolveSkipState(cached);
     if (cachedSkip) {
       skipState = cachedSkip;
       clearBootCurtain();
@@ -366,7 +362,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     latestConfig = cfg;
     const changed = writeSyncCache(cfg, pageHost);
     if (!engine) {
-      const skip = resolveSkipState(cfg, bootSkipReason);
+      const skip = resolveSkipState(cfg);
       if (skip) {
         skipState = skip;
         clearBootCurtain();
@@ -447,7 +443,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     if (engine) {
       engine.applyConfig(next);
     } else {
-      const skip = resolveSkipState(next, '');
+      const skip = resolveSkipState(next);
       if (skip) {
         skipState = skip;
         reportTabState({ active: false, status: skip.status, reason: skip.reason });
@@ -469,7 +465,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       if (engine) {
         engine.applyConfig(engine.config);
       } else if (latestConfig) {
-        const skip = resolveSkipState(latestConfig, '');
+        const skip = resolveSkipState(latestConfig);
         if (!skip) {
           skipState = null;
           getEngine().start(latestConfig);

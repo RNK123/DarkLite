@@ -589,9 +589,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         if (varGraph && !isShadowVar(name)) varGraph.addDef(sheetId, ':root', wrappers, name, initVal, false);
       },
       emitKeyframes(header, frames) {
-        const kf = emitKeyframesList(header, frames);
-        if (kf) tplOk = false;
-        return kf;
+        if (frames && frames.length > 0) tplOk = false;
+        return emitKeyframesList(header, frames);
       },
       emitFlatRule(css, selStart, selEnd, noCmInSel, bodyStart, bodyEnd, wrappers) {
         const bodyLen = bodyEnd - bodyStart;
@@ -604,13 +603,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
               stats.totalRules++;
               stats.skippedRules++;
               if (tplOk) {
-                const bIdx = tplBodyMap.get(rawBody);
-                if (bIdx !== undefined) {
-                  const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
-                  if (sel) recordTplRule(rawBody, null, sel, wrappers, bodyStart, bodyEnd, css);
-                } else {
-                  tplSkipped++;
-                }
+                const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
+                if (sel) recordTplRule(rawBody, null, sel, wrappers, bodyStart, bodyEnd, css);
               }
               return '';
             }

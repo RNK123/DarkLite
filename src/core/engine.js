@@ -524,6 +524,7 @@ export class DarkLiteEngine {
       return;
     }
     this.pendingUiIconScan = false;
+    if (target === this.doc.body) this.inlineEngine.checkedDots = new WeakSet();
     this.inlineEngine.scheduleUiIconScan(target);
   }
 

@@ -312,7 +312,12 @@ export class InlineEngine {
         for (let i = 0; i < roots.length; i++) {
           if (!roots[i].isConnected) continue;
           this.scanUiIcons(roots[i]);
-          if (i + 1 < roots.length && performance.now() >= passDeadline) break;
+          if (i + 1 < roots.length && performance.now() >= passDeadline) {
+            for (let j = i + 1; j < roots.length; j++) {
+              if (roots[j].isConnected) this.scheduleUiIconScan(roots[j]);
+            }
+            break;
+          }
         }
       }
     };

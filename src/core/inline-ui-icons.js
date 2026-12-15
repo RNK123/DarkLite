@@ -2,8 +2,8 @@
 // mask icons, and dark-surface verification attached to InlineEngine.prototype.
 
 import { ROLE } from './constants.js';
-import { parseColor } from './color-parse.js';
-import { relativeLuminance } from './color-math.js';
+import { parseColor, formatCssColor } from './color-parse.js';
+import { relativeLuminance, rgb255ToOklab, oklabToRgb255Gamut } from './color-math.js';
 import { rewriteCssValue } from './css-value.js';
 import { UI_CHROME_SELECTOR } from './inline-engine.js';
 export { UI_CHROME_SELECTOR };
@@ -11,7 +11,57 @@ export { UI_CHROME_SELECTOR };
 const UI_ICON_BUDGET_MS = 8.0;
 const MAX_UI_ICON_CHECKS = 650;
 const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
-const INDICATOR_DOT_SELECTOR = '[class*="rounded-full"],[class*="rounded-circle"],[class*="dot" i],[class*="bullet" i]';
+const INDICATOR_DOT_SELECTOR =
+  '[class*="rounded-full"],[class*="rounded-circle"],[class*="dot" i],[class*="bullet" i],' +
+  'div:empty[class*="bg-"],span:empty[class*="bg-"],' +
+  'div:empty[style*="background"],span:empty[style*="background"]';
+const REPEATING_PATTERN_GRAD_RE = /repeating-(?:conic|linear)-gradient\(/i;
+const GRAD_COLOR_TOKEN_RE = /rgba?\(\s*[^)]+\)|#[0-9a-f]{3,8}\b/gi;
+
+function liftDarkSwatchColor(r, g, b, a = 1) {
+  const [L, oa, ob] = rgb255ToOklab(r, g, b);
+  const C = Math.hypot(oa, ob);
+  const targetL = C > 0.04 ? Math.max(L, 0.78) : 0.68;
+  const scale = C > 0.04 ? Math.min(2.6, targetL / Math.max(L, 0.18)) : 1;
+  const maxC = 0.19;
+  const effScale = C * scale > maxC ? (maxC / C) : scale;
+  const [nr, ng, nb] = oklabToRgb255Gamut(targetL, oa * effScale, ob * effScale);
+  return formatCssColor(nr, ng, nb, a);
+}
+
+function liftDarkPatternGradient(bgImg) {
+  if (!bgImg || !REPEATING_PATTERN_GRAD_RE.test(bgImg) || /\burl\(/i.test(bgImg)) return null;
+  const opaqueStops = [];
+  let m;
+  GRAD_COLOR_TOKEN_RE.lastIndex = 0;
+  while ((m = GRAD_COLOR_TOKEN_RE.exec(bgImg)) !== null) {
+    const p = parseColor(m[0]);
+    if (!p || p[3] < 0.2) continue;
+    const lum = relativeLuminance(p[0], p[1], p[2]);
+    if (lum >= 0.14) return null; // Already has a visible bright stop
+    opaqueStops.push({ start: m.index, end: m.index + m[0].length, p, lum });
+  }
+  if (opaqueStops.length === 0) return null;
+  let minLum = opaqueStops[0].lum;
+  let maxLum = minLum;
+  for (let i = 1; i < opaqueStops.length; i++) {
+    if (opaqueStops[i].lum < minLum) minLum = opaqueStops[i].lum;
+    if (opaqueStops[i].lum > maxLum) maxLum = opaqueStops[i].lum;
+  }
+  const hasMultipleTones = (maxLum - minLum) > 0.004;
+  let out = '';
+  let last = 0;
+  let changed = false;
+  for (let i = 0; i < opaqueStops.length; i++) {
+    const s = opaqueStops[i];
+    if (hasMultipleTones && s.lum <= minLum + 0.002) continue;
+    out += bgImg.slice(last, s.start) + liftDarkSwatchColor(s.p[0], s.p[1], s.p[2], s.p[3]);
+    last = s.end;
+    changed = true;
+  }
+  if (!changed) return null;
+  return out + bgImg.slice(last);
+}
 
 const isThinBarDim = (w, h) => (h >= 0.5 && h <= 5 && w >= 6 && w <= 44) || (w >= 0.5 && w <= 5 && h >= 6 && h <= 44);
 const isRoundedRadius = (brStr) => (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
@@ -246,33 +296,51 @@ export const inlineUiIconMethods = {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
     const dots = scope.querySelectorAll(INDICATOR_DOT_SELECTOR);
     if (!dots.length) return;
+    let dotDeadline = 0;
     let dotChecks = 0;
-    for (let i = 0; i < dots.length; i++) {
-      if (dotChecks >= 120 || ((i & 31) === 31 && performance.now() >= deadline)) break;
+    const maxIter = Math.min(dots.length, 1500);
+    for (let i = 0; i < maxIter; i++) {
+      if (dotChecks >= 300 || (dotDeadline > 0 && (i & 63) === 63 && performance.now() >= dotDeadline)) break;
       const el = dots[i];
       if (!el || !el.isConnected || el.childElementCount > 0 || el.firstChild) continue;
       if (this.checkedDots && this.checkedDots.has(el)) continue;
       const tag = el.tagName;
       if (tag === 'IMG' || tag === 'SVG' || tag === 'INPUT' || tag === 'HR' || tag === 'BR') continue;
+      const cls = typeof el.className === 'string' ? el.className : '';
+      if (cls && (cls.includes('w-full') || cls.includes('inset-0') || cls.includes('h-px') || cls.includes('w-px'))) continue;
       if (!el.getBoundingClientRect) continue;
-      dotChecks++;
       const rect = el.getBoundingClientRect();
+      if (dotDeadline === 0) dotDeadline = Math.max(deadline, performance.now() + 14.0);
       if (rect.width === 0 && rect.height === 0) continue;
       if (this.checkedDots) this.checkedDots.add(el);
-      if (rect.width < 5 || rect.width > 20 || rect.height < 5 || rect.height > 20 || Math.abs(rect.width - rect.height) > 4) continue;
+      if (rect.width < 5 || rect.width > 36 || rect.height < 5 || rect.height > 28) continue;
+      dotChecks++;
       let cs;
       try { cs = window.getComputedStyle(el); } catch { continue; }
-      if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.1) continue;
-      if (!isRoundedRadius(cs.borderRadius || '')) continue;
-      if (cs.backgroundImage && cs.backgroundImage !== 'none') continue;
+      if (!cs) continue;
+      const bgImg = cs.backgroundImage;
+      if (bgImg && bgImg !== 'none') {
+        const liftedGrad = liftDarkPatternGradient(bgImg);
+        if (liftedGrad && liftedGrad !== bgImg && this._isOnDarkSurface(el, false, surfaceCache)) {
+          writeUiProp(this, writes, el, 'background-image', liftedGrad);
+        }
+        continue;
+      }
+      if (rect.width > 24 || rect.height > 24 || Math.abs(rect.width - rect.height) > 8) continue;
       const bg = cs.backgroundColor ? parseColor(cs.backgroundColor.trim()) : null;
       if (!bg || bg[3] < 0.5) continue;
       const lum = relativeLuminance(bg[0], bg[1], bg[2]);
-      if (lum >= 0.055) continue;
-      if (!this._isOnDarkSurface(el, false, surfaceCache)) continue;
       const spread = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
-      const targetBg = spread >= 24
-        ? (this.transformer.transformCss(cs.backgroundColor, ROLE.TEXT) || this.transformer.textCss)
+      const isChromatic = spread >= 24;
+      if (isChromatic) {
+        if (lum >= 0.075) continue;
+      } else {
+        if (lum >= 0.055) continue;
+        if (!isRoundedRadius(cs.borderRadius || '') || rect.width > 20 || rect.height > 20 || Math.abs(rect.width - rect.height) > 4) continue;
+      }
+      if (!this._isOnDarkSurface(el, false, surfaceCache)) continue;
+      const targetBg = isChromatic
+        ? liftDarkSwatchColor(bg[0], bg[1], bg[2], bg[3])
         : this.transformer.textCss;
       if (targetBg && targetBg !== cs.backgroundColor) {
         writeUiProp(this, writes, el, 'background-color', targetBg);

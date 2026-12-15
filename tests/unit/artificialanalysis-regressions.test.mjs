@@ -470,4 +470,87 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
     assert.ok(relativeLuminance(dotRgb[0], dotRgb[1], dotRgb[2]) > 0.50,
       `Small scatter marker must remain bright on dark charts, got ${scatterDot.getAttribute('fill')}`);
   });
+
+  it('lifts darkened square brand swatches & checkerboard repeating-conic-gradient legends without touching neutral cursors', () => {
+    const vg = new VarGraph();
+    const inline = new InlineEngine(tr, vg, { smartIcons: true });
+    inline._ensurePostPaintMixins();
+    inline._isOnDarkSurface = () => true;
+
+    const makeSwatch = (cls, w, h, cs) => ({
+      tagName: 'DIV',
+      nodeType: 1,
+      isConnected: true,
+      childElementCount: 0,
+      firstChild: null,
+      style: makeMockStyle(),
+      getAttribute(n) { return n === 'class' ? cls : null; },
+      getBoundingClientRect() { return { width: w, height: h }; },
+      _cs: cs,
+    });
+
+    const yellowSq = makeSwatch('w-4 h-4 shrink-0 bg-brand-yellow', 16, 16, {
+      visibility: 'visible', opacity: '1', borderRadius: '0px',
+      backgroundImage: 'none', backgroundColor: 'rgb(71, 55, 0)',
+    });
+    const orangeSq = makeSwatch('w-4 h-4 shrink-0 bg-brand-orange', 16, 16, {
+      visibility: 'visible', opacity: '1', borderRadius: '0px',
+      backgroundImage: 'none', backgroundColor: 'rgb(126, 46, 0)',
+    });
+    const purpleSq = makeSwatch('w-4 h-4 shrink-0 bg-brand-purple', 16, 16, {
+      visibility: 'visible', opacity: '1', borderRadius: '0px',
+      backgroundImage: 'none', backgroundColor: 'rgb(105, 34, 205)',
+    });
+    const neutralCursor = makeSwatch('bg-neutral-600', 8, 16, {
+      visibility: 'visible', opacity: '1', borderRadius: '0px',
+      backgroundImage: 'none', backgroundColor: 'rgb(61, 62, 63)',
+    });
+    const checkerSwatch = makeSwatch('flex-shrink-0 w-3 h-2 rounded-sm bg-neutral-100', 12, 8, {
+      visibility: 'visible', opacity: '1', borderRadius: '2px',
+      backgroundImage: 'repeating-conic-gradient(rgb(52, 54, 55) 0%, rgb(52, 54, 55) 25%, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0) 50%)',
+      backgroundColor: 'rgb(35, 36, 37)',
+    });
+    const twoToneChecker = makeSwatch('w-4 h-3 rounded-sm', 16, 12, {
+      visibility: 'visible', opacity: '1', borderRadius: '2px',
+      backgroundImage: 'repeating-conic-gradient(rgb(30, 31, 32) 0% 25%, rgb(52, 54, 55) 0% 50%)',
+      backgroundColor: 'rgba(0, 0, 0, 0)',
+    });
+
+    const scope = {
+      querySelectorAll() { return [yellowSq, orangeSq, purpleSq, neutralCursor, checkerSwatch, twoToneChecker]; },
+    };
+
+    const origWin = globalThis.window;
+    globalThis.window = { getComputedStyle(el) { return el._cs; } };
+    try {
+      const writes = [];
+      inline._scanDarkIndicatorDots(scope, new Map(), writes, performance.now() + 50);
+
+      const byEl = new Map(writes.map(w => [w[1], w]));
+      assert.ok(byEl.has(yellowSq), 'Darkened .bg-brand-yellow square must be lifted');
+      const yRgb = parseColor(byEl.get(yellowSq)[3]);
+      assert.ok(relativeLuminance(yRgb[0], yRgb[1], yRgb[2]) > 0.40, `Lifted yellow must be bright, got ${byEl.get(yellowSq)[3]}`);
+      assert.ok(yRgb[0] > 180 && yRgb[1] > 140 && yRgb[2] < 80, `Lifted yellow must stay vivid golden-yellow, got ${byEl.get(yellowSq)[3]}`);
+
+      assert.ok(byEl.has(orangeSq), 'Darkened .bg-brand-orange square must be lifted');
+      const oRgb = parseColor(byEl.get(orangeSq)[3]);
+      assert.ok(relativeLuminance(oRgb[0], oRgb[1], oRgb[2]) > 0.35, `Lifted orange must be bright, got ${byEl.get(orangeSq)[3]}`);
+
+      assert.ok(!byEl.has(purpleSq), 'Already-vibrant .bg-brand-purple square must stay untouched');
+      assert.ok(!byEl.has(neutralCursor), 'Rectangular neutral cursor/spacer must stay untouched');
+
+      assert.ok(byEl.has(checkerSwatch), 'Darkened repeating-conic-gradient checkerboard swatch must be lifted');
+      assert.equal(byEl.get(checkerSwatch)[2], 'background-image');
+      const outGrad = byEl.get(checkerSwatch)[3];
+      assert.ok(!outGrad.includes('rgb(52, 54, 55)'), `Dark stop must be replaced, got ${outGrad}`);
+      assert.ok(outGrad.includes('rgba(0, 0, 0, 0)'), `Transparent stop must be preserved, got ${outGrad}`);
+
+      assert.ok(byEl.has(twoToneChecker), 'Two-opaque-stop dark checkerboard must be lifted');
+      const twoGrad = byEl.get(twoToneChecker)[3];
+      assert.ok(twoGrad.includes('rgb(30, 31, 32)'), `Darker stop in 2-tone checkerboard must stay dark for contrast, got ${twoGrad}`);
+      assert.ok(!twoGrad.includes('rgb(52, 54, 55)'), `Lighter stop in 2-tone checkerboard must be lifted, got ${twoGrad}`);
+    } finally {
+      globalThis.window = origWin;
+    }
+  });
 });

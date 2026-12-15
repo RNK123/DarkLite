@@ -854,7 +854,11 @@ export const domMethods = {
 
     this._flushVarSheet();
     if (sheetsSynced && this._lastSyncMajor !== false) this._scheduleUiIconScan(this.doc.body);
-    this.metrics.lastUpdateMs = Math.round((performance.now() - t0) * 100) / 100;
+    const updateElapsed = Math.round((performance.now() - t0) * 100) / 100;
+    this.metrics.lastUpdateMs = updateElapsed;
+    this.metrics.mutationPasses = (this.metrics.mutationPasses || 0) + 1;
+    this.metrics.totalUpdateMs = Math.round(((this.metrics.totalUpdateMs || 0) + updateElapsed) * 100) / 100;
+    if (updateElapsed > (this.metrics.maxUpdateMs || 0)) this.metrics.maxUpdateMs = updateElapsed;
     if (sheetsSynced) this._recomputeDeltaMetrics();
   },
 };

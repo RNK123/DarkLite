@@ -11,7 +11,7 @@ import { mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.j
 import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
 import /*@lazy*/ { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
-import /*@lazy*/ { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
+import /*@lazy*/ { ingestTelemetryEvent, ingestTelemetryUpdate, trackConfigUserSignals, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
 import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
 
 try {
@@ -565,10 +565,10 @@ function updateTabBadge(tabId, state) {
   if (!tabId || tabId < 0 || !api.action) return;
   try {
     if (state && state.reason === 'canvas-app') {
-      api.action.setBadgeText({ tabId, text: 'CAN' });
-      api.action.setBadgeBackgroundColor({ tabId, color: '#475569' });
+      Promise.resolve(api.action.setBadgeText({ tabId, text: 'CAN' })).catch(() => {});
+      Promise.resolve(api.action.setBadgeBackgroundColor({ tabId, color: '#475569' })).catch(() => {});
     } else {
-      api.action.setBadgeText({ tabId, text: '' });
+      Promise.resolve(api.action.setBadgeText({ tabId, text: '' })).catch(() => {});
     }
   } catch {}
 }
@@ -741,6 +741,7 @@ api.storage.onChanged.addListener(async (changes, area) => {
     if (pickLang(prev.language) !== pickLang(next.language)) {
       syncContextMenus(next);
     }
+    trackConfigUserSignals(prev, next);
     // If DarkLite was just turned ON globally, hot-inject open matching tabs immediately
     if (!prev.enabled && next.enabled) {
       await hotInjectMatchingTabs(next);
@@ -762,7 +763,7 @@ if (api.alarms) {
       const tabs = await api.tabs.query({});
       for (const tab of tabs) {
         if (tab.id && tab.url && /^https?:|^file:/i.test(tab.url)) {
-          try { api.tabs.sendMessage(tab.id, { type: 'RECHECK_SCHEDULE' }); } catch {}
+          try { Promise.resolve(api.tabs.sendMessage(tab.id, { type: 'RECHECK_SCHEDULE' })).catch(() => {}); } catch {}
         }
       }
     } catch {}
@@ -857,6 +858,11 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'TELEMETRY_EVENT') {
     ingestTelemetryEvent(msg.sample).then((ok) => sendResponse({ ok }));
+    return true;
+  }
+
+  if (msg.type === 'TELEMETRY_UPDATE') {
+    ingestTelemetryUpdate(msg.sample).then((ok) => sendResponse({ ok }));
     return true;
   }
 

@@ -417,12 +417,28 @@ function readChromiumTelemetry(browserName, userDataDir, key) {
   return results;
 }
 
+function parseSince(val) {
+  if (!val) return 0;
+  const rel = /^(\d+(?:\.\d+)?)([mhdw])$/i.exec(val.trim());
+  if (rel) {
+    const num = Number(rel[1]);
+    const unit = rel[2].toLowerCase();
+    const mult = unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : unit === 'd' ? 86_400_000 : 604_800_000;
+    return Date.now() - Math.round(num * mult);
+  }
+  const parsed = Date.parse(val);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 function parseArgs(argv) {
-  const opts = { browser: 'all', json: false, raw: false };
+  const opts = { browser: 'all', json: false, raw: false, top: 10, version: '', since: 0 };
   for (const arg of argv) {
     if (arg === '--json') opts.json = true;
     else if (arg === '--raw') opts.raw = true;
     else if (arg.startsWith('--browser=')) opts.browser = arg.split('=')[1].toLowerCase();
+    else if (arg.startsWith('--top=')) opts.top = Math.max(1, parseInt(arg.split('=')[1], 10) || 10);
+    else if (arg.startsWith('--version=')) opts.version = arg.split('=')[1].trim();
+    else if (arg.startsWith('--since=')) opts.since = parseSince(arg.split('=')[1]);
   }
   return opts;
 }
@@ -441,11 +457,12 @@ function main() {
     items.push(...readChromiumTelemetry('helium', path.join(HOME, '.config', 'net.imput.helium'), TELEMETRY_STORE_KEY));
   }
 
+  const reportOpts = { topN: opts.top, version: opts.version, since: opts.since };
   const reports = items.map((it) => ({
     browser: it.browser,
     profile: it.profile,
     extId: it.extId,
-    report: buildTelemetryReport(hydrateTelemetry(it.raw)),
+    report: buildTelemetryReport(hydrateTelemetry(it.raw), reportOpts),
     ...(opts.raw ? { raw: it.raw } : {}),
   }));
 
@@ -462,28 +479,39 @@ function main() {
   for (const entry of reports) {
     const s = entry.report.summary || {};
     const errs = entry.report.recentErrors || [];
-    const sites = (entry.report.slowestSites || []).slice(0, 5);
-    console.log(`\n=== DarkLite Telemetry [${entry.browser} / ${entry.profile}] (${entry.extId}) ===`);
+    const sites = (entry.report.slowestSites || []).slice(0, opts.top);
+    const verSuffix = entry.report.lastVersion ? ` v${entry.report.lastVersion}` : '';
+    console.log(`\n=== DarkLite Telemetry [${entry.browser} / ${entry.profile}] (${entry.extId}${verSuffix}) ===`);
     console.log(
-      `  Visits: ${s.visits ?? 0} (${s.uniqueSites ?? 0} sites) | Active: ${s.active ?? 0} | NativeDark: ${s.nativeDark ?? 0}`
+      `  Visits: ${s.visits ?? 0} (${s.uniqueSites ?? 0} sites) | Active: ${s.active ?? 0} | NativeDark: ${s.nativeDark ?? 0} | Disabled: ${s.disabled ?? 0}`
     );
+    const activeInitStr = s.activeAvgInitMs > 0
+      ? `Active init: avg=${s.activeAvgInitMs}ms p50=${s.p50InitMs}ms p95=${s.p95InitMs}ms max=${s.activeMaxInitMs}ms`
+      : `Init: avg=${s.avgInitMs ?? 0}ms max=${s.maxInitMs ?? 0}ms`;
+    console.log(`  ${activeInitStr} | MaxUpdate: ${s.maxUpdateMs ?? 0}ms`);
     console.log(
-      `  Avg init: ${s.avgInitMs ?? 0} ms | Max init: ${s.maxInitMs ?? 0} ms | Cache hit: ${s.cacheHitPct ?? 0}% | Anomalies: ${s.anomalies ?? 0} | Errors: ${s.errors ?? 0} | RemoteFailed: ${s.remoteFailed ?? 0} | CurtainTimeouts: ${s.curtainTimeouts ?? 0}`
+      `  Cache hit: ${s.cacheHitPct ?? 0}% | Anomalies: ${s.anomalies ?? 0} | Errors: ${s.errors ?? 0} | RemoteFailed: ${s.remoteFailed ?? 0} | CurtainTimeouts: ${s.curtainTimeouts ?? 0} | UserDisabled: ${s.userDisabled ?? 0} | UserFilter: ${s.userFilter ?? 0}`
     );
     if (errs.length > 0) {
       console.log(`  Recent errors (${errs.length}):`);
       for (const e of errs.slice(0, 10)) {
         const when = e.ts ? new Date(e.ts).toISOString() : '';
-        console.log(`    - [${when}] ${e.host || '?'} (${e.phase || 'engine'}): ${e.msg}`);
+        const vTag = e.v ? ` v${e.v}` : '';
+        console.log(`    - [${when}${vTag}] ${e.host || '?'} (${e.phase || 'engine'}): ${e.msg}`);
       }
     } else {
       console.log('  Recent errors: 0');
     }
     if (sites.length > 0) {
-      console.log('  Top slowest/problem sites:');
+      console.log(`  Top ${sites.length} impact/problem sites:`);
       for (const site of sites) {
+        const initAvg = site.activeAvgInitMs > 0 ? site.activeAvgInitMs : site.avgInitMs;
+        const kb = (site.avgDeltaBytes / 1024).toFixed(0);
+        const tags = (site.lastAnomalies && site.lastAnomalies.length) ? ` [${site.lastAnomalies.join(',')}]` : '';
+        const vTag = site.lastVersion ? ` v${site.lastVersion}` : '';
+        const upStr = site.maxUpdateMs > 0 ? ` upd=${site.maxUpdateMs}ms` : '';
         console.log(
-          `    - ${site.host}: visits=${site.visits ?? '?'} avgInit=${site.avgInitMs ?? '-'}ms maxInit=${site.maxInitMs ?? '-'}ms anomalies=${site.anomalies ?? 0} errors=${site.errors ?? 0}`
+          `    - ${site.host}${vTag}: ${site.visits}x (${site.anomalies} anom) init=${initAvg}/${site.maxInitMs}ms sheets=${site.avgSheetsMs}ms inl=${site.avgInlineMs}ms delta=${kb}KB${upStr}${tags}`
         );
       }
     }

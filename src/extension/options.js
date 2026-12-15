@@ -278,10 +278,17 @@ function renderTelemetry(report) {
   if (!report || !report.summary) return;
   const s = report.summary;
   $('telVisits').textContent = `${s.visits} (${s.uniqueSites} sites)`;
-  $('telInit').textContent = `${s.avgInitMs} / ${s.maxInitMs} ms`;
+  const initLabel = s.activeAvgInitMs > 0
+    ? `${s.activeAvgInitMs} ms (p95: ${s.p95InitMs} / max: ${s.activeMaxInitMs})`
+    : `${s.avgInitMs} / ${s.maxInitMs} ms`;
+  $('telInit').textContent = initLabel;
   $('telCache').textContent = `${s.cacheHitPct}%`;
   $('telAnom').textContent = `${s.anomalies} / ${s.errors}`;
-  $('telBreakdown').textContent = `Actif: ${s.active} · Natif sombre: ${s.nativeDark} · Désactivé: ${s.disabled} · CORS KO: ${s.remoteFailed} · Timeouts rideau: ${s.curtainTimeouts}`;
+  const uxStr = (s.userDisabled || s.userFilter)
+    ? ` · Exclusions manuelles: ${s.userDisabled || 0} · Filtre: ${s.userFilter || 0}`
+    : '';
+  const updStr = s.maxUpdateMs > 0 ? ` · Max update: ${s.maxUpdateMs} ms` : '';
+  $('telBreakdown').textContent = `Actif: ${s.active} · Natif sombre: ${s.nativeDark} · Désactivé: ${s.disabled} · CORS KO: ${s.remoteFailed} · Timeouts rideau: ${s.curtainTimeouts}${updStr}${uxStr}`;
 
   const listEl = $('telSitesList');
   listEl.replaceChildren();
@@ -297,18 +304,20 @@ function renderTelemetry(report) {
       row.className = 'kv-row';
       const left = document.createElement('div');
       const b = document.createElement('b');
-      b.textContent = site.host;
+      b.textContent = site.lastVersion ? `${site.host} (v${site.lastVersion})` : site.host;
       left.appendChild(b);
       for (const tag of (site.lastAnomalies || [])) {
         const badge = document.createElement('span');
-        badge.className = tag === 'runtime-error' || tag === 'cors-fail' ? 'badge' : 'badge warn';
+        badge.className = tag === 'runtime-error' || tag === 'cors-fail' || tag === 'user-disabled' ? 'badge' : 'badge warn';
         badge.textContent = tag;
         left.appendChild(badge);
       }
       const right = document.createElement('span');
       right.className = 'muted small';
       const kb = (site.avgDeltaBytes / 1024).toFixed(1);
-      right.textContent = `${site.visits}× · ${site.avgInitMs}/${site.maxInitMs} ms · ${site.maxInlineTouched} inl · ${kb} Ko`;
+      const avgInit = site.activeAvgInitMs > 0 ? site.activeAvgInitMs : site.avgInitMs;
+      const upd = site.maxUpdateMs > 0 ? ` · upd ${site.maxUpdateMs} ms` : '';
+      right.textContent = `${site.visits}× · ${avgInit}/${site.maxInitMs} ms${upd} · ${site.maxInlineTouched} inl · ${kb} Ko`;
       row.append(left, right);
       listEl.appendChild(row);
     }

@@ -6,7 +6,7 @@
 
 import { parseColor, findMatchingParen, splitTopLevel, relativeLuminance, compositeOver } from './color-parse.js';
 
-const DARK_CLASS_RE = /(?:^|\s)(?:dark|dark-mode|dark_mode|dark-theme|dark_theme|darkmode|theme-dark|theme_dark|theme-darker|theme-midnight|theme-onyx|theme-night|theme--dark|body--dark|mode-dark|night-mode|is-dark|is-theme-dark|ui-dark|dark-ui|t-dark|t-theme-dark|scheme-dark|color-scheme-dark|tw-root--theme-dark|skin-theme-clientpref-night|sl-theme-dark|v-theme--dark|q-dark|bp[345]-dark|pf-v\d+-theme-dark|vscode-dark|vscode-high-contrast|markdown-dark|cds--g90|cds--g100|github-dark|chakra-ui-dark|mantine-dark|ag-theme-[a-z0-9-]+-dark)(?:\s|$)/i;
+const DARK_CLASS_RE = /(?:^|\s)(?:dark|dark-mode|dark_mode|dark-theme|dark_theme|darkmode|theme-dark|theme_dark|theme-darker|theme-ash|theme-midnight|theme-onyx|theme-night|theme--dark|body--dark|mode-dark|night-mode|is-dark|is-theme-dark|ui-dark|dark-ui|t-dark|t-theme-dark|scheme-dark|color-scheme-dark|tw-root--theme-dark|skin-theme-clientpref-night|sl-theme-dark|v-theme--dark|q-dark|bp[345]-dark|pf-v\d+-theme-dark|vscode-dark|vscode-high-contrast|markdown-dark|cds--g90|cds--g100|github-dark|chakra-ui-dark|mantine-dark|ag-theme-[a-z0-9-]+-dark)(?:\s|$)/i;
 const DARK_THEME_VAL_RE = /^(?:dark|night|dim|dimmed|oled|black|midnight|abyss|dracula|nord|coffee|luxury|synthwave|halloween|forest|business|sunset|obsidian|charcoal|monokai|gruvbox-dark|solarized-dark|amoled)$|(?:^|[-_])(?:dark|night|dimmed|midnight|amoled|oled)(?:$|[-_])/i;
 const LIGHT_THEME_VAL_RE = /^(?:light|day|white|default-light)$|(?:^|[-_])light(?:$|[-_])/i;
 

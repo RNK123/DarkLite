@@ -10,6 +10,8 @@ import {
   detectAnomalies,
   normalizeSample,
   recordSample,
+  recordPostLoadUpdate,
+  recordUserSignal,
   buildTelemetryReport,
 } from '../../src/core/telemetry.js';
 
@@ -135,4 +137,90 @@ test('ring buffers and LRU host map stay strictly bounded', () => {
   assert.ok(st.sites[`site-${total - 1}.test`]);
   assert.equal(st.recent.length, MAX_RECENT_VISITS);
   assert.equal(st.recentErrors.length, MAX_RECENT_ERRORS);
+});
+
+test('active-only init metrics, p50/p95 buckets, version filter, post-load deltas, and UX signals', () => {
+  const st = createEmptyTelemetry(1000);
+
+  // 10 native-dark visits at 0ms should NOT drag down activeAvgInitMs
+  for (let i = 0; i < 10; i++) {
+    recordSample(st, {
+      host: 'github.com',
+      v: '1.4.8',
+      status: 'paused-native-dark',
+      reason: 'cached-native-dark',
+      metrics: { initMs: 0 },
+    }, 2000 + i);
+  }
+
+  // 2 active visits on v1.4.9
+  recordSample(st, {
+    host: 'app.example.com',
+    v: '1.4.9',
+    status: 'active',
+    metrics: { initMs: 20, sheetsMs: 10, inlineMs: 5, deltaBytes: 50_000 },
+  }, 3000);
+  recordSample(st, {
+    host: 'app.example.com',
+    v: '1.4.9',
+    status: 'active',
+    metrics: { initMs: 80, sheetsMs: 50, inlineMs: 15, deltaBytes: 120_000 },
+  }, 3100);
+
+  // Post-load hover/SPA mutation spike should NOT inflate visit count
+  recordPostLoadUpdate(st, {
+    host: 'app.example.com',
+    v: '1.4.9',
+    status: 'active',
+    metrics: { maxUpdateMs: 68, totalUpdateMs: 310, mutationPasses: 42, inlineTouched: 120 },
+  }, 3200);
+
+  // UX signal: user manually disabled a visually broken site
+  assert.equal(recordUserSignal(st, 'broken.site', 'user-disabled', '1.4.9', 3300), true);
+  assert.equal(recordUserSignal(st, 'broken.site', 'user-filter', '1.4.9', 3301), true);
+
+  const report = buildTelemetryReport(st);
+  assert.equal(report.summary.visits, 12);
+  assert.equal(report.summary.active, 2);
+  assert.equal(report.summary.activeAvgInitMs, 50);
+  assert.equal(report.summary.activeMaxInitMs, 80);
+  assert.ok(report.summary.p50InitMs > 0);
+  assert.ok(report.summary.p95InitMs >= report.summary.p50InitMs);
+  assert.equal(report.summary.postLoadUpdates, 1);
+  assert.equal(report.summary.maxUpdateMs, 68);
+  assert.equal(report.summary.userDisabled, 1);
+  assert.equal(report.summary.userFilter, 1);
+
+  const appSite = report.slowestSites.find((s) => s.host === 'app.example.com');
+  assert.equal(appSite.visits, 2);
+  assert.equal(appSite.activeAvgInitMs, 50);
+  assert.equal(appSite.maxUpdateMs, 68);
+  assert.equal(appSite.mutationPasses, 42);
+  assert.ok(appSite.lastAnomalies.includes('slow-update'));
+  assert.ok(appSite.lastAnomalies.includes('heavy-mutations'));
+
+  const brokenSite = report.slowestSites.find((s) => s.host === 'broken.site');
+  assert.equal(brokenSite.userDisabled, 1);
+  assert.equal(brokenSite.userFilter, 1);
+  assert.ok(brokenSite.lastAnomalies.includes('user-disabled'));
+
+  // Version & since filtering
+  const v149 = buildTelemetryReport(st, { topN: 10, version: '1.4.9', since: 3000 });
+  assert.ok(v149.slowestSites.every((s) => s.lastVersion === '1.4.9'));
+  assert.equal(v149.slowestSites.find((s) => s.host === 'github.com'), undefined);
+});
+
+test('impact ranking puts chronic anomaly sites above mostly-clean sites with one stale spike', () => {
+  const st = createEmptyTelemetry(1000);
+  // Mostly clean site: 100 visits, 1 stale spike
+  recordSample(st, { host: 'clean.tv', status: 'active', metrics: { initMs: 380 } }, 1001);
+  for (let i = 0; i < 99; i++) {
+    recordSample(st, { host: 'clean.tv', status: 'paused-native-dark', metrics: { initMs: 0 } }, 1002 + i);
+  }
+  // Chronic problem site: 10/10 visits slow
+  for (let i = 0; i < 10; i++) {
+    recordSample(st, { host: 'chronic.ai', status: 'active', metrics: { initMs: 90, deltaBytes: 350_000 } }, 2000 + i);
+  }
+  const report = buildTelemetryReport(st);
+  assert.equal(report.slowestSites[0].host, 'chronic.ai');
 });

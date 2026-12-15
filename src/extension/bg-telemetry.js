@@ -4,9 +4,11 @@ import {
   createEmptyTelemetry,
   hydrateTelemetry,
   recordSample,
+  recordPostLoadUpdate,
+  recordUserSignal,
   buildTelemetryReport,
 } from '../core/telemetry.js';
-import { storageGetKeys, storageSetObj } from './storage.js';
+import { api, storageGetKeys, storageSetObj } from './storage.js';
 
 const FLUSH_DELAY_MS = 30000;
 const FLUSH_BATCH_SIZE = 8;
@@ -17,12 +19,24 @@ let flushTimer = 0;
 let dirty = false;
 let pendingNormalWrites = 0;
 
+function getExtVersion() {
+  try {
+    return (api && api.runtime && typeof api.runtime.getManifest === 'function')
+      ? String(api.runtime.getManifest().version || '')
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 function isUrgentSample(sample) {
   if (!sample || typeof sample !== 'object') return false;
   if (sample.status === 'error') return true;
   if (Array.isArray(sample.errors) && sample.errors.length > 0) return true;
   const m = sample.metrics;
-  if (m && (m.curtainTimeout || m.remoteFailed > 0 || m.initMs >= 120)) return true;
+  if (m && (m.curtainTimedOut || m.sheetsFailed > 0 || m.initMs >= 120 || m.maxUpdateMs >= 50 || m.totalUpdateMs >= 250)) {
+    return true;
+  }
   return false;
 }
 
@@ -66,15 +80,60 @@ function scheduleFlush(urgent = false) {
 
 export async function ingestTelemetryEvent(rawSample) {
   const st = await ensureLoaded();
-  const recorded = recordSample(st, rawSample);
-  if (recorded) scheduleFlush(isUrgentSample(rawSample));
+  const sampleWithVer = (rawSample && typeof rawSample === 'object' && !rawSample.v)
+    ? { ...rawSample, v: getExtVersion() }
+    : rawSample;
+  const recorded = recordSample(st, sampleWithVer);
+  if (recorded) scheduleFlush(isUrgentSample(sampleWithVer));
   return Boolean(recorded);
+}
+
+export async function ingestTelemetryUpdate(rawUpdate) {
+  const st = await ensureLoaded();
+  const updateWithVer = (rawUpdate && typeof rawUpdate === 'object' && !rawUpdate.v)
+    ? { ...rawUpdate, v: getExtVersion() }
+    : rawUpdate;
+  const recorded = recordPostLoadUpdate(st, updateWithVer);
+  if (recorded) scheduleFlush(isUrgentSample(updateWithVer));
+  return Boolean(recorded);
+}
+
+export async function recordUserTelemetrySignal(host, action) {
+  const st = await ensureLoaded();
+  const ok = recordUserSignal(st, host, action, getExtVersion());
+  if (ok) scheduleFlush(true);
+  return ok;
+}
+
+export function trackConfigUserSignals(prev, next) {
+  if (!prev || !next) return;
+  try {
+    const prevExcl = new Set(Array.isArray(prev.excludedSites) ? prev.excludedSites : []);
+    const nextExcl = Array.isArray(next.excludedSites) ? next.excludedSites : [];
+    for (let i = 0; i < nextExcl.length; i++) {
+      const h = nextExcl[i];
+      if (h && !prevExcl.has(h)) recordUserTelemetrySignal(h, 'user-disabled').catch(() => {});
+    }
+    const prevOv = prev.siteOverrides || {};
+    const nextOv = next.siteOverrides || {};
+    for (const [h, ov] of Object.entries(nextOv)) {
+      if (!h || !ov) continue;
+      const p = prevOv[h];
+      if (ov.enabled === false && (!p || p.enabled !== false)) {
+        recordUserTelemetrySignal(h, 'user-disabled').catch(() => {});
+      }
+      if (ov.mode === 'filter' && (!p || p.mode !== 'filter')) {
+        recordUserTelemetrySignal(h, 'user-filter').catch(() => {});
+      }
+    }
+  } catch {}
 }
 
 export async function recordBackgroundError(phase, err) {
   const msg = String((err && err.message) || err || 'Unknown background error').slice(0, 160);
   return ingestTelemetryEvent({
     host: '_background',
+    v: getExtVersion(),
     status: 'error',
     reason: String(phase || 'bg-error').slice(0, 48),
     errors: [{ phase: String(phase || 'background').slice(0, 32), msg }],

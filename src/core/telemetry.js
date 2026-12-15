@@ -11,9 +11,40 @@ export const MAX_SITES = 150;
 const ANOMALY_THRESHOLDS = Object.freeze({
   slowInitMs: 50,
   slowInlineMs: 30,
+  slowUpdateMs: 50,
+  heavyMutationsMs: 250,
   heavyInlineCount: 1500,
   largeDeltaBytes: 250 * 1024,
 });
+
+// Fixed histogram upper bounds (ms) for active-visit initMs p50/p95 estimation
+export const INIT_BUCKET_EDGES = Object.freeze([5, 15, 30, 50, 100, 200, Infinity]);
+
+function bucketIndex(ms) {
+  for (let i = 0; i < INIT_BUCKET_EDGES.length; i++) {
+    if (ms < INIT_BUCKET_EDGES[i]) return i;
+  }
+  return INIT_BUCKET_EDGES.length - 1;
+}
+
+function estimatePercentile(buckets, q) {
+  if (!Array.isArray(buckets) || buckets.length !== INIT_BUCKET_EDGES.length) return 0;
+  let total = 0;
+  for (let i = 0; i < buckets.length; i++) total += posInt(buckets[i]);
+  if (total === 0) return 0;
+  const target = Math.ceil(total * q);
+  let cum = 0;
+  for (let i = 0; i < buckets.length; i++) {
+    cum += posInt(buckets[i]);
+    if (cum >= target) {
+      const hi = INIT_BUCKET_EDGES[i];
+      if (!Number.isFinite(hi)) return 200;
+      const lo = i === 0 ? 0 : INIT_BUCKET_EDGES[i - 1];
+      return round2((lo + hi) / 2);
+    }
+  }
+  return 200;
+}
 
 function round2(n) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
@@ -40,6 +71,7 @@ export function createEmptyTelemetry(now = Date.now()) {
     version: TELEMETRY_VERSION,
     startedAt: now,
     updatedAt: now,
+    lastVersion: '',
     totals: {
       visits: 0,
       active: 0,
@@ -52,6 +84,13 @@ export function createEmptyTelemetry(now = Date.now()) {
       curtainTimeouts: 0,
       sumInitMs: 0,
       maxInitMs: 0,
+      activeSumInitMs: 0,
+      activeMaxInitMs: 0,
+      initBuckets: [0, 0, 0, 0, 0, 0, 0],
+      postLoadUpdates: 0,
+      maxUpdateMs: 0,
+      userDisabled: 0,
+      userFilter: 0,
       sheetsTotal: 0,
       sheetsCached: 0,
     },
@@ -69,16 +108,53 @@ export function hydrateTelemetry(raw, now = Date.now()) {
   if (!raw || typeof raw !== 'object' || raw.version !== TELEMETRY_VERSION) return base;
   base.startedAt = posInt(raw.startedAt) || now;
   base.updatedAt = posInt(raw.updatedAt) || now;
+  base.lastVersion = shortStr(String(raw.lastVersion || ''), 24);
   if (raw.totals && typeof raw.totals === 'object') {
     for (const k of Object.keys(base.totals)) {
       const v = raw.totals[k];
-      if (Number.isFinite(v) && v >= 0) base.totals[k] = v;
+      if (k === 'initBuckets') {
+        if (Array.isArray(v) && v.length === INIT_BUCKET_EDGES.length) {
+          base.totals.initBuckets = v.map((n) => posInt(n));
+        }
+      } else if (Number.isFinite(v) && v >= 0) {
+        base.totals[k] = v;
+      }
     }
   }
   if (raw.sites && typeof raw.sites === 'object') {
     const entries = Object.entries(raw.sites).slice(0, MAX_SITES);
     for (const [host, st] of entries) {
-      if (host && st && typeof st === 'object') base.sites[host] = st;
+      if (host && st && typeof st === 'object') {
+        base.sites[host] = {
+          visits: posInt(st.visits),
+          activeVisits: posInt(st.activeVisits),
+          lastSeen: posInt(st.lastSeen),
+          lastVersion: shortStr(String(st.lastVersion || ''), 24),
+          lastStatus: shortStr(String(st.lastStatus || ''), 32),
+          lastReason: shortStr(String(st.lastReason || ''), 48),
+          lastMode: shortStr(String(st.lastMode || ''), 16),
+          sumInitMs: posNum(st.sumInitMs),
+          maxInitMs: posNum(st.maxInitMs),
+          activeSumInitMs: posNum(st.activeSumInitMs),
+          activeMaxInitMs: posNum(st.activeMaxInitMs),
+          sumSheetsMs: posNum(st.sumSheetsMs),
+          sumInlineMs: posNum(st.sumInlineMs),
+          sumDeltaBytes: posInt(st.sumDeltaBytes),
+          maxInlineTouched: posInt(st.maxInlineTouched),
+          maxUpdateMs: posNum(st.maxUpdateMs),
+          totalUpdateMs: posNum(st.totalUpdateMs),
+          mutationPasses: posInt(st.mutationPasses),
+          sheetsTotal: posInt(st.sheetsTotal),
+          sheetsCached: posInt(st.sheetsCached),
+          sheetsFailed: posInt(st.sheetsFailed),
+          curtainTimeouts: posInt(st.curtainTimeouts),
+          anomalies: posInt(st.anomalies),
+          lastAnomalies: Array.isArray(st.lastAnomalies) ? st.lastAnomalies.slice(0, 6) : [],
+          errors: posInt(st.errors),
+          userDisabled: posInt(st.userDisabled),
+          userFilter: posInt(st.userFilter),
+        };
+      }
     }
   }
   if (Array.isArray(raw.recent)) {
@@ -97,6 +173,8 @@ export function detectAnomalies(sample) {
   const tags = [];
   if (sample.initMs >= ANOMALY_THRESHOLDS.slowInitMs) tags.push('slow-init');
   if (sample.inlineMs >= ANOMALY_THRESHOLDS.slowInlineMs) tags.push('slow-inline');
+  if (sample.maxUpdateMs >= ANOMALY_THRESHOLDS.slowUpdateMs) tags.push('slow-update');
+  if (sample.totalUpdateMs >= ANOMALY_THRESHOLDS.heavyMutationsMs) tags.push('heavy-mutations');
   if (sample.inlineTouched >= ANOMALY_THRESHOLDS.heavyInlineCount) tags.push('heavy-inline');
   if (sample.deltaBytes >= ANOMALY_THRESHOLDS.largeDeltaBytes) tags.push('large-delta');
   if (sample.sheetsFailed > 0) tags.push('cors-fail');
@@ -130,12 +208,16 @@ export function normalizeSample(raw, now = Date.now()) {
 
   const sample = {
     ts: posInt(raw.ts) || now,
+    v: shortStr(String(raw.v || raw.extVersion || ''), 24),
     host,
     status: shortStr(String(raw.status || 'unknown'), 32),
     reason: shortStr(String(raw.reason || ''), 48),
     mode: shortStr(String(raw.mode || 'dynamic'), 16),
     initMs: posNum(m.initMs),
     lastUpdateMs: posNum(m.lastUpdateMs),
+    maxUpdateMs: posNum(m.maxUpdateMs),
+    totalUpdateMs: posNum(m.totalUpdateMs),
+    mutationPasses: posInt(m.mutationPasses),
     sheetsMs: posNum(m.sheetsMs),
     inlineMs: posNum(m.inlineMs),
     remoteMs: posNum(m.remoteMs),
@@ -158,6 +240,61 @@ export function normalizeSample(raw, now = Date.now()) {
   return sample;
 }
 
+function getOrCreateSite(state, host) {
+  let site = state.sites[host];
+  if (!site) {
+    site = {
+      visits: 0,
+      activeVisits: 0,
+      lastSeen: 0,
+      lastVersion: '',
+      lastStatus: '',
+      lastReason: '',
+      lastMode: '',
+      sumInitMs: 0,
+      maxInitMs: 0,
+      activeSumInitMs: 0,
+      activeMaxInitMs: 0,
+      sumSheetsMs: 0,
+      sumInlineMs: 0,
+      sumDeltaBytes: 0,
+      maxInlineTouched: 0,
+      maxUpdateMs: 0,
+      totalUpdateMs: 0,
+      mutationPasses: 0,
+      sheetsTotal: 0,
+      sheetsCached: 0,
+      sheetsFailed: 0,
+      curtainTimeouts: 0,
+      anomalies: 0,
+      lastAnomalies: [],
+      errors: 0,
+      userDisabled: 0,
+      userFilter: 0,
+    };
+  } else {
+    // Refresh insertion order for O(1) LRU eviction
+    delete state.sites[host];
+  }
+  state.sites[host] = site;
+  const hostKeys = Object.keys(state.sites);
+  if (hostKeys.length > MAX_SITES) {
+    for (let i = 0; i < hostKeys.length - MAX_SITES; i++) {
+      delete state.sites[hostKeys[i]];
+    }
+  }
+  return site;
+}
+
+function mergeTags(existing, incoming, cap = 6) {
+  const out = Array.isArray(existing) ? existing.slice() : [];
+  for (let i = 0; i < incoming.length; i++) {
+    const tag = incoming[i];
+    if (tag && !out.includes(tag)) out.push(tag);
+  }
+  return out.slice(-cap);
+}
+
 /**
  * Record one normalized visit sample into the telemetry state (in-place, O(1) amortized).
  */
@@ -166,11 +303,18 @@ export function recordSample(state, rawSample, now = Date.now()) {
   if (!sample) return null;
 
   state.updatedAt = now;
+  if (sample.v) state.lastVersion = sample.v;
   const t = state.totals;
+  if (!Array.isArray(t.initBuckets) || t.initBuckets.length !== INIT_BUCKET_EDGES.length) {
+    t.initBuckets = [0, 0, 0, 0, 0, 0, 0];
+  }
   t.visits += 1;
   if (sample.status === 'active') {
     t.active += 1;
     if (sample.mode === 'filter') t.filter += 1;
+    t.activeSumInitMs = round2((t.activeSumInitMs || 0) + sample.initMs);
+    if (sample.initMs > (t.activeMaxInitMs || 0)) t.activeMaxInitMs = sample.initMs;
+    t.initBuckets[bucketIndex(sample.initMs)] += 1;
   } else if (sample.status === 'paused-native-dark') {
     t.nativeDark += 1;
   } else {
@@ -182,69 +326,46 @@ export function recordSample(state, rawSample, now = Date.now()) {
   if (sample.curtainTimedOut) t.curtainTimeouts += 1;
   t.sumInitMs = round2(t.sumInitMs + sample.initMs);
   if (sample.initMs > t.maxInitMs) t.maxInitMs = sample.initMs;
+  if (sample.maxUpdateMs > (t.maxUpdateMs || 0)) t.maxUpdateMs = sample.maxUpdateMs;
   t.sheetsTotal += sample.sheetsTotal;
   t.sheetsCached += sample.sheetsCached;
 
   // Update per-site aggregate (LRU by lastSeen)
-  let site = state.sites[sample.host];
-  if (!site) {
-    site = {
-      visits: 0,
-      lastSeen: 0,
-      lastStatus: '',
-      lastReason: '',
-      lastMode: '',
-      sumInitMs: 0,
-      maxInitMs: 0,
-      sumSheetsMs: 0,
-      sumInlineMs: 0,
-      sumDeltaBytes: 0,
-      maxInlineTouched: 0,
-      sheetsTotal: 0,
-      sheetsCached: 0,
-      sheetsFailed: 0,
-      curtainTimeouts: 0,
-      anomalies: 0,
-      lastAnomalies: [],
-      errors: 0,
-    };
-  } else {
-    // Refresh insertion order for O(1) LRU eviction
-    delete state.sites[sample.host];
-  }
+  const site = getOrCreateSite(state, sample.host);
   site.visits += 1;
   site.lastSeen = sample.ts;
+  if (sample.v) site.lastVersion = sample.v;
   site.lastStatus = sample.status;
   site.lastReason = sample.reason;
   site.lastMode = sample.mode;
   site.sumInitMs = round2(site.sumInitMs + sample.initMs);
   if (sample.initMs > site.maxInitMs) site.maxInitMs = sample.initMs;
+  if (sample.status === 'active') {
+    site.activeVisits = (site.activeVisits || 0) + 1;
+    site.activeSumInitMs = round2((site.activeSumInitMs || 0) + sample.initMs);
+    if (sample.initMs > (site.activeMaxInitMs || 0)) site.activeMaxInitMs = sample.initMs;
+  }
   site.sumSheetsMs = round2(site.sumSheetsMs + sample.sheetsMs);
   site.sumInlineMs = round2(site.sumInlineMs + sample.inlineMs);
   site.sumDeltaBytes += sample.deltaBytes;
   if (sample.inlineTouched > site.maxInlineTouched) site.maxInlineTouched = sample.inlineTouched;
+  if (sample.maxUpdateMs > (site.maxUpdateMs || 0)) site.maxUpdateMs = sample.maxUpdateMs;
+  site.totalUpdateMs = round2((site.totalUpdateMs || 0) + sample.totalUpdateMs);
+  site.mutationPasses = (site.mutationPasses || 0) + sample.mutationPasses;
   site.sheetsTotal += sample.sheetsTotal;
   site.sheetsCached += sample.sheetsCached;
   site.sheetsFailed += sample.sheetsFailed;
   if (sample.curtainTimedOut) site.curtainTimeouts += 1;
   if (sample.anomalies.length > 0) {
     site.anomalies += 1;
-    site.lastAnomalies = sample.anomalies.slice(0, 5);
+    site.lastAnomalies = sample.anomalies.slice(0, 6);
   }
   site.errors += sample.errors.length;
-  state.sites[sample.host] = site;
-
-  // Evict oldest host if over cap
-  const hostKeys = Object.keys(state.sites);
-  if (hostKeys.length > MAX_SITES) {
-    for (let i = 0; i < hostKeys.length - MAX_SITES; i++) {
-      delete state.sites[hostKeys[i]];
-    }
-  }
 
   // Push compact recent visit
   state.recent.push({
     ts: sample.ts,
+    v: sample.v,
     host: sample.host,
     status: sample.status,
     reason: sample.reason,
@@ -253,6 +374,9 @@ export function recordSample(state, rawSample, now = Date.now()) {
     sheetsMs: sample.sheetsMs,
     inlineMs: sample.inlineMs,
     remoteMs: sample.remoteMs,
+    maxUpdateMs: sample.maxUpdateMs,
+    totalUpdateMs: sample.totalUpdateMs,
+    mutationPasses: sample.mutationPasses,
     sheetsTotal: sample.sheetsTotal,
     sheetsCached: sample.sheetsCached,
     sheetsFailed: sample.sheetsFailed,
@@ -270,6 +394,7 @@ export function recordSample(state, rawSample, now = Date.now()) {
     const e = sample.errors[i];
     state.recentErrors.push({
       ts: sample.ts,
+      v: sample.v,
       host: sample.host,
       phase: e.phase,
       msg: e.msg,
@@ -283,45 +408,172 @@ export function recordSample(state, rawSample, now = Date.now()) {
 }
 
 /**
- * Build a human- and LLM-friendly diagnostic summary report for the Options UI & JSON export.
+ * Record post-load mutation/SPA activity delta for an already-counted visit (does NOT inflate visits).
  */
-export function buildTelemetryReport(state, topN = 12) {
+export function recordPostLoadUpdate(state, rawUpdate, now = Date.now()) {
+  const sample = normalizeSample(rawUpdate, now);
+  if (!sample) return null;
+
+  state.updatedAt = now;
+  if (sample.v) state.lastVersion = sample.v;
+  const t = state.totals;
+  t.postLoadUpdates = (t.postLoadUpdates || 0) + 1;
+  if (sample.maxUpdateMs > (t.maxUpdateMs || 0)) t.maxUpdateMs = sample.maxUpdateMs;
+  if (sample.errors.length > 0) t.errors += sample.errors.length;
+  if (sample.sheetsFailed > 0) t.remoteFailed += sample.sheetsFailed;
+
+  const postAnomalies = [];
+  if (sample.maxUpdateMs >= ANOMALY_THRESHOLDS.slowUpdateMs) postAnomalies.push('slow-update');
+  if (sample.totalUpdateMs >= ANOMALY_THRESHOLDS.heavyMutationsMs) postAnomalies.push('heavy-mutations');
+  if (sample.inlineTouched >= ANOMALY_THRESHOLDS.heavyInlineCount) postAnomalies.push('heavy-inline');
+  if (sample.sheetsFailed > 0) postAnomalies.push('cors-fail');
+  if (sample.errors.length > 0) postAnomalies.push('runtime-error');
+  if (postAnomalies.length > 0) t.anomalies += 1;
+
+  const site = getOrCreateSite(state, sample.host);
+  site.lastSeen = sample.ts;
+  if (sample.v) site.lastVersion = sample.v;
+  if (sample.maxUpdateMs > (site.maxUpdateMs || 0)) site.maxUpdateMs = sample.maxUpdateMs;
+  site.totalUpdateMs = round2((site.totalUpdateMs || 0) + sample.totalUpdateMs);
+  site.mutationPasses = (site.mutationPasses || 0) + sample.mutationPasses;
+  if (sample.inlineTouched > site.maxInlineTouched) site.maxInlineTouched = sample.inlineTouched;
+  site.sheetsFailed += sample.sheetsFailed;
+  site.errors += sample.errors.length;
+  if (postAnomalies.length > 0) {
+    site.anomalies += 1;
+    site.lastAnomalies = mergeTags(site.lastAnomalies, postAnomalies);
+  }
+
+  for (let i = 0; i < sample.errors.length; i++) {
+    const e = sample.errors[i];
+    state.recentErrors.push({
+      ts: sample.ts,
+      v: sample.v,
+      host: sample.host,
+      phase: e.phase,
+      msg: e.msg,
+    });
+  }
+  if (state.recentErrors.length > MAX_RECENT_ERRORS) {
+    state.recentErrors.splice(0, state.recentErrors.length - MAX_RECENT_ERRORS);
+  }
+
+  return { ...sample, anomalies: postAnomalies };
+}
+
+/**
+ * Record a UX quality signal when the user manually disables a site or switches it to filter mode.
+ */
+export function recordUserSignal(state, rawHost, action, v = '', now = Date.now()) {
+  const host = shortStr(String(rawHost || '').toLowerCase().trim(), 120);
+  if (!host || (action !== 'user-disabled' && action !== 'user-filter')) return false;
+
+  state.updatedAt = now;
+  const ver = shortStr(String(v || ''), 24);
+  if (ver) state.lastVersion = ver;
+  const t = state.totals;
+  const site = getOrCreateSite(state, host);
+  site.lastSeen = now;
+  if (ver) site.lastVersion = ver;
+  if (action === 'user-disabled') {
+    t.userDisabled = (t.userDisabled || 0) + 1;
+    site.userDisabled = (site.userDisabled || 0) + 1;
+  } else {
+    t.userFilter = (t.userFilter || 0) + 1;
+    site.userFilter = (site.userFilter || 0) + 1;
+  }
+  site.lastAnomalies = mergeTags(site.lastAnomalies, [action]);
+  return true;
+}
+
+function siteImpactScore(a) {
+  const visits = Math.max(1, a.visits);
+  const anomRate = a.anomalies / visits;
+  const userPain = (a.userDisabled || 0) * 400 + (a.userFilter || 0) * 250;
+  const errScore = Math.min(a.errors || 0, 5) * 300;
+  const anomScore = a.anomalies > 0
+    ? 200 + anomRate * 500 + Math.min(a.anomalies, 20) * 15
+    : 0;
+  const perfScore = a.avgInitMs * 3 + Math.min(a.maxInitMs, 400) * 0.4 + Math.min(a.maxUpdateMs || 0, 300) * 1.5;
+  return userPain + errScore + anomScore + perfScore;
+}
+
+/**
+ * Build a human- and LLM-friendly diagnostic summary report for the Options UI & JSON export.
+ * Accepts either a numeric `topN` (backwards-compatible) or `{ topN, version, since }`.
+ */
+export function buildTelemetryReport(state, opts = 12) {
+  const topN = typeof opts === 'number' ? opts : (posInt(opts && opts.topN) || 12);
+  const filterVersion = typeof opts === 'object' && opts && opts.version ? String(opts.version).trim() : '';
+  const filterSince = typeof opts === 'object' && opts && Number.isFinite(opts.since) ? opts.since : 0;
+
   const t = state.totals;
   const avgInitMs = t.visits > 0 ? round2(t.sumInitMs / t.visits) : 0;
+  const activeAvgInitMs = t.active > 0 && t.activeSumInitMs > 0 ? round2(t.activeSumInitMs / t.active) : 0;
+  const p50InitMs = estimatePercentile(t.initBuckets, 0.5);
+  const p95InitMs = estimatePercentile(t.initBuckets, 0.95);
   const cacheHitPct = t.sheetsTotal > 0 ? round2((t.sheetsCached / t.sheetsTotal) * 100) : 0;
 
-  const siteList = Object.entries(state.sites).map(([host, s]) => ({
-    host,
-    visits: s.visits,
-    lastSeen: s.lastSeen,
-    lastStatus: s.lastStatus,
-    lastReason: s.lastReason,
-    avgInitMs: s.visits > 0 ? round2(s.sumInitMs / s.visits) : 0,
-    maxInitMs: s.maxInitMs,
-    avgSheetsMs: s.visits > 0 ? round2(s.sumSheetsMs / s.visits) : 0,
-    avgInlineMs: s.visits > 0 ? round2(s.sumInlineMs / s.visits) : 0,
-    avgDeltaBytes: s.visits > 0 ? Math.round(s.sumDeltaBytes / s.visits) : 0,
-    maxInlineTouched: s.maxInlineTouched,
-    cacheHitPct: s.sheetsTotal > 0 ? round2((s.sheetsCached / s.sheetsTotal) * 100) : 0,
-    sheetsFailed: s.sheetsFailed,
-    curtainTimeouts: s.curtainTimeouts,
-    anomalies: s.anomalies,
-    lastAnomalies: s.lastAnomalies || [],
-    errors: s.errors,
-  }));
+  let siteList = Object.entries(state.sites).map(([host, s]) => {
+    const vAvg = s.visits > 0 ? round2(s.sumInitMs / s.visits) : 0;
+    const activeAvg = s.activeVisits > 0 ? round2((s.activeSumInitMs || 0) / s.activeVisits) : 0;
+    return {
+      host,
+      visits: s.visits,
+      activeVisits: s.activeVisits || 0,
+      lastSeen: s.lastSeen,
+      lastVersion: s.lastVersion || '',
+      lastStatus: s.lastStatus,
+      lastReason: s.lastReason,
+      avgInitMs: vAvg,
+      maxInitMs: s.maxInitMs,
+      activeAvgInitMs: activeAvg,
+      activeMaxInitMs: s.activeMaxInitMs || 0,
+      avgSheetsMs: s.visits > 0 ? round2(s.sumSheetsMs / s.visits) : 0,
+      avgInlineMs: s.visits > 0 ? round2(s.sumInlineMs / s.visits) : 0,
+      avgDeltaBytes: s.visits > 0 ? Math.round(s.sumDeltaBytes / s.visits) : 0,
+      maxInlineTouched: s.maxInlineTouched,
+      maxUpdateMs: s.maxUpdateMs || 0,
+      totalUpdateMs: s.totalUpdateMs || 0,
+      mutationPasses: s.mutationPasses || 0,
+      cacheHitPct: s.sheetsTotal > 0 ? round2((s.sheetsCached / s.sheetsTotal) * 100) : 0,
+      sheetsFailed: s.sheetsFailed,
+      curtainTimeouts: s.curtainTimeouts,
+      anomalies: s.anomalies,
+      lastAnomalies: s.lastAnomalies || [],
+      errors: s.errors,
+      userDisabled: s.userDisabled || 0,
+      userFilter: s.userFilter || 0,
+    };
+  });
 
-  // Rank problem/slow sites first: anomalies/errors first, then maxInitMs desc
+  if (filterVersion) {
+    siteList = siteList.filter((s) => s.lastVersion === filterVersion);
+  }
+  if (filterSince > 0) {
+    siteList = siteList.filter((s) => s.lastSeen >= filterSince);
+  }
+
+  // Rank problem/slow sites by real user & perf impact (user overrides, errors, anomaly rate, active avg init, update spikes)
   const slowestSites = siteList
     .slice()
-    .sort((a, b) => {
-      const scoreA = (a.anomalies > 0 || a.errors > 0 ? 1000 : 0) + a.maxInitMs;
-      const scoreB = (b.anomalies > 0 || b.errors > 0 ? 1000 : 0) + b.maxInitMs;
-      return scoreB - scoreA;
-    })
+    .sort((a, b) => siteImpactScore(b) - siteImpactScore(a))
     .slice(0, topN);
+
+  let recentErrors = state.recentErrors.slice();
+  let recentVisits = state.recent.slice();
+  if (filterVersion) {
+    recentErrors = recentErrors.filter((e) => e.v === filterVersion);
+    recentVisits = recentVisits.filter((r) => r.v === filterVersion);
+  }
+  if (filterSince > 0) {
+    recentErrors = recentErrors.filter((e) => (e.ts || 0) >= filterSince);
+    recentVisits = recentVisits.filter((r) => (r.ts || 0) >= filterSince);
+  }
 
   return {
     version: state.version,
+    lastVersion: state.lastVersion || '',
     startedAt: state.startedAt,
     updatedAt: state.updatedAt,
     summary: {
@@ -333,6 +585,14 @@ export function buildTelemetryReport(state, topN = 12) {
       filter: t.filter,
       avgInitMs,
       maxInitMs: t.maxInitMs,
+      activeAvgInitMs,
+      activeMaxInitMs: t.activeMaxInitMs || 0,
+      p50InitMs,
+      p95InitMs,
+      postLoadUpdates: t.postLoadUpdates || 0,
+      maxUpdateMs: t.maxUpdateMs || 0,
+      userDisabled: t.userDisabled || 0,
+      userFilter: t.userFilter || 0,
       cacheHitPct,
       anomalies: t.anomalies,
       errors: t.errors,
@@ -340,7 +600,7 @@ export function buildTelemetryReport(state, topN = 12) {
       curtainTimeouts: t.curtainTimeouts,
     },
     slowestSites,
-    recentErrors: state.recentErrors.slice(-20).reverse(),
-    recentVisits: state.recent.slice(-25).reverse(),
+    recentErrors: recentErrors.slice(-20).reverse(),
+    recentVisits: recentVisits.slice(-25).reverse(),
   };
 }

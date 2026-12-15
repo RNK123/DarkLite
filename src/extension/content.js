@@ -387,7 +387,15 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   // 2b. Zero-overhead automatic telemetry reporter (top-level web pages only, strictly off critical path)
   if (IS_TOP && (location.protocol === 'http:' || location.protocol === 'https:')) {
     let telemetrySent = false;
+    let postLoadSent = false;
     let telemetryTimer = 0;
+    let baseMetrics = null;
+    let extVersion = '';
+    try {
+      if (api.runtime && typeof api.runtime.getManifest === 'function') {
+        extVersion = String(api.runtime.getManifest().version || '');
+      }
+    } catch {}
 
     const flushTelemetry = () => {
       if (telemetrySent) return;
@@ -395,16 +403,68 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       if (!st || !st.host || st.status === 'probing') return;
       telemetrySent = true;
       clearTimeout(telemetryTimer);
+      const m = st.metrics || {};
+      baseMetrics = {
+        mutationPasses: m.mutationPasses || 0,
+        totalUpdateMs: m.totalUpdateMs || 0,
+        maxUpdateMs: m.maxUpdateMs || 0,
+        sheetsFailed: m.sheetsFailed || 0,
+        inlineTouched: m.inlineTouched || 0,
+        errorsLen: Array.isArray(m.errors) ? m.errors.length : 0,
+      };
       try {
         sendRuntimeMessage({
           type: 'TELEMETRY_EVENT',
           sample: {
             ts: Date.now(),
+            v: extVersion,
             host: st.host,
             status: st.status,
             reason: st.reason,
             mode: st.mode,
             metrics: st.metrics,
+          },
+        });
+      } catch {}
+    };
+
+    const flushPostLoadDelta = () => {
+      if (!telemetrySent || postLoadSent || !engine || !baseMetrics) return;
+      const st = engine.getState();
+      if (!st || !st.host || !st.metrics) return;
+      const m = st.metrics;
+      const deltaPasses = Math.max(0, (m.mutationPasses || 0) - baseMetrics.mutationPasses);
+      const deltaUpdateMs = Math.max(0, Math.round(((m.totalUpdateMs || 0) - baseMetrics.totalUpdateMs) * 100) / 100);
+      const maxUp = m.maxUpdateMs || 0;
+      const deltaFailed = Math.max(0, (m.sheetsFailed || 0) - baseMetrics.sheetsFailed);
+      const deltaInline = Math.max(0, (m.inlineTouched || 0) - baseMetrics.inlineTouched);
+      const errs = Array.isArray(m.errors) ? m.errors.slice(baseMetrics.errorsLen) : [];
+      const hasNotableActivity =
+        errs.length > 0 ||
+        deltaFailed > 0 ||
+        maxUp >= 25 ||
+        deltaUpdateMs >= 50 ||
+        deltaInline >= 200;
+      if (!hasNotableActivity) return;
+      postLoadSent = true;
+      try {
+        sendRuntimeMessage({
+          type: 'TELEMETRY_UPDATE',
+          sample: {
+            ts: Date.now(),
+            v: extVersion,
+            host: st.host,
+            status: st.status,
+            reason: st.reason,
+            mode: st.mode,
+            metrics: {
+              maxUpdateMs: maxUp,
+              totalUpdateMs: deltaUpdateMs,
+              mutationPasses: deltaPasses,
+              inlineTouched: m.inlineTouched || 0,
+              sheetsFailed: deltaFailed,
+              errors: errs,
+            },
           },
         });
       } catch {}
@@ -427,12 +487,16 @@ if (isHtmlDoc && !window.__darkliteStarted) {
 
     const onVisChange = () => {
       if (document.visibilityState === 'hidden') {
-        flushTelemetry();
-        if (telemetrySent) document.removeEventListener('visibilitychange', onVisChange);
+        if (!telemetrySent) flushTelemetry();
+        else flushPostLoadDelta();
+        if (telemetrySent && postLoadSent) document.removeEventListener('visibilitychange', onVisChange);
       }
     };
     document.addEventListener('visibilitychange', onVisChange, { passive: true });
-    window.addEventListener('pagehide', flushTelemetry, { once: true, passive: true });
+    window.addEventListener('pagehide', () => {
+      if (!telemetrySent) flushTelemetry();
+      else flushPostLoadDelta();
+    }, { once: true, passive: true });
   }
 
   // 3. Live sync whenever settings change in Popup, Options, or via keyboard shortcut / context menu

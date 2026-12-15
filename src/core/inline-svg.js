@@ -391,7 +391,7 @@ export const inlineSvgMethods = {
     if (!map) {
       map = new Map();
       this.origSvgAttrs.set(el, map);
-      this.touchedRefs.add(new WeakRef(el));
+      if (!this._inRetheme) this.touchedRefs.add(new WeakRef(el));
     }
     const existing = map.get(attr);
     if (!existing) {

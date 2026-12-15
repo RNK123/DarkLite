@@ -712,4 +712,89 @@ describe('Round 2 DOM / Shadow / Inline / Lazy-Sheets optimizations', () => {
       assert.equal(c.getAttribute('style'), 'background-color: #ffffff; color: #111111;', 'restoreAll must restore exact original inline style');
     }
   });
+
+  it('inlineEngine.retheme terminates without duplicating touchedRefs across inline styles, legacy attrs, and SVG fills', () => {
+    const t1 = new ThemeTransformer(mergeConfig({ brightness: 100 }));
+    const t2 = new ThemeTransformer(mergeConfig({ brightness: 80, sepia: 35 }));
+    const eng = new InlineEngine(t1, null, { smartIcons: false });
+
+    const makeStyleProxy = (init) => {
+      const styleMap = new Map(init);
+      const styleObj = {
+        get length() { return styleMap.size; },
+        getPropertyValue: (k) => styleMap.get(k) || '',
+        getPropertyPriority: () => '',
+        setProperty: (k, v) => { styleMap.set(k, String(v)); },
+        removeProperty: (k) => { styleMap.delete(k); },
+      };
+      return new Proxy(styleObj, {
+        get(target, prop) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) return Array.from(styleMap.keys())[Number(prop)];
+          if (prop === 'backgroundColor') return styleMap.get('background-color') || '';
+          if (prop === 'color') return styleMap.get('color') || '';
+          return target[prop];
+        },
+        set(target, prop, val) {
+          if (prop === 'backgroundColor') { styleMap.set('background-color', String(val)); return true; }
+          if (prop === 'color') { styleMap.set('color', String(val)); return true; }
+          target[prop] = val;
+          return true;
+        },
+      });
+    };
+
+    // 1. Inline style element
+    const inlineEl = makeEl('DIV', {
+      attrs: { style: 'background-color: #ffffff; color: #111111;' },
+      style: makeStyleProxy([['background-color', '#ffffff'], ['color', '#111111']]),
+      textContent: 'Inline',
+    });
+
+    // 2. Legacy bgcolor attribute element
+    const legacyEl = makeEl('TD', {
+      attrs: { bgcolor: '#f5f5f5' },
+      style: makeStyleProxy([]),
+      textContent: 'Cell',
+    });
+
+    // 3. SVG element with fill attribute
+    const svgRoot = makeEl('svg', {
+      ns: 'http://www.w3.org/2000/svg',
+      attrs: { width: '24', height: '24' },
+    });
+    const svgEl = makeEl('path', {
+      ns: 'http://www.w3.org/2000/svg',
+      attrs: { fill: '#111111' },
+      style: makeStyleProxy([]),
+      ownerSVGElement: svgRoot,
+      closest: (sel) => (sel === 'svg' ? svgRoot : null),
+    });
+
+    eng.processElement(inlineEl, 'DIV');
+    eng.processElement(legacyEl, 'TD');
+    eng.processElement(svgEl, 'path');
+
+    const initialTouched = eng.touchedRefs.size;
+    assert.equal(initialTouched, 3, 'all 3 elements should be tracked in touchedRefs');
+
+    const inlineBgBefore = inlineEl.style.getPropertyValue('background-color');
+    const legacyBgBefore = legacyEl.style.getPropertyValue('background-color');
+    const svgFillBefore = svgEl.getAttribute('fill');
+    assert.notEqual(inlineBgBefore, '#ffffff');
+    assert.ok(legacyBgBefore && legacyBgBefore !== '#f5f5f5');
+    assert.ok(svgFillBefore && svgFillBefore !== '#111111');
+
+    // Retheme must terminate (no infinite loop!) and NOT grow touchedRefs with duplicate WeakRefs
+    eng.retheme(t2, { smartIcons: false });
+    assert.equal(eng.touchedRefs.size, initialTouched, 'retheme must not append duplicate WeakRefs to touchedRefs');
+    assert.notEqual(inlineEl.style.getPropertyValue('background-color'), inlineBgBefore, 'inline style must update on retheme');
+    assert.notEqual(legacyEl.style.getPropertyValue('background-color'), legacyBgBefore, 'legacy bgcolor must update on retheme');
+    assert.notEqual(svgEl.getAttribute('fill'), svgFillBefore, 'SVG fill must update on retheme');
+
+    // Second retheme back to t1 also keeps touchedRefs.size constant
+    eng.retheme(t1, { smartIcons: false });
+    assert.equal(eng.touchedRefs.size, initialTouched, 'repeated retheme must keep touchedRefs.size constant');
+    assert.equal(legacyEl.style.getPropertyValue('background-color'), legacyBgBefore);
+    assert.equal(svgEl.getAttribute('fill'), svgFillBefore);
+  });
 });

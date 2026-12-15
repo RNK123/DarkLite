@@ -135,7 +135,7 @@ export const inlineStyleMethods = {
         if (hit.barSafe || this._hasElementContent(el)) {
           applyCachedInlineWrites(el, hit.writes);
           this.origStyles.set(el, hit.origMap);
-          if (!skipTrackedAdd) {
+          if (!skipTrackedAdd && !this._inRetheme) {
             this.touchedRefs.add(new WeakRef(el));
             this.stats.inlineTouched++;
           }
@@ -526,8 +526,10 @@ export const inlineStyleMethods = {
     if (!map) {
       map = new Map();
       this.origStyles.set(el, map);
-      this.touchedRefs.add(new WeakRef(el));
-      this.stats.inlineTouched++;
+      if (!this._inRetheme) {
+        this.touchedRefs.add(new WeakRef(el));
+        this.stats.inlineTouched++;
+      }
     } else if (map._shared) {
       map = new Map(map);
       this.origStyles.set(el, map);

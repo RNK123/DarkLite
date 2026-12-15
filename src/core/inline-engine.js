@@ -469,62 +469,67 @@ export class InlineEngine {
     const hasSvg = _svgMixed;
     let lastSmap = null;
     let lastHit = null;
-    for (const ref of this.touchedRefs) {
-      const el = ref.deref();
-      if (!el || !el.isConnected) {
-        this.touchedRefs.delete(ref);
-        continue;
-      }
-      const smap = this.origStyles.get(el);
-      if (smap) {
-        if (smap._rawAttr !== undefined && (!hasExt || !this.extMutatedEls.has(el))) {
-          let hit;
-          if (smap === lastSmap) {
-            hit = lastHit;
+    this._inRetheme = true;
+    try {
+      for (const ref of this.touchedRefs) {
+        const el = ref.deref();
+        if (!el || !el.isConnected) {
+          this.touchedRefs.delete(ref);
+          continue;
+        }
+        const smap = this.origStyles.get(el);
+        if (smap) {
+          if (smap._rawAttr !== undefined && (!hasExt || !this.extMutatedEls.has(el))) {
+            let hit;
+            if (smap === lastSmap) {
+              hit = lastHit;
+            } else {
+              hit = this._inlineStyleCache.get(smap._rawAttr);
+              if (hit) { lastSmap = smap; lastHit = hit; }
+            }
+            if (hit) {
+              applyCachedInlineWrites(el, hit.writes);
+              this.origStyles.set(el, hit.origMap);
+              this.lastStyleAttr.set(el, hit.outAttr);
+            } else {
+              const rawAttr = smap._rawAttr;
+              el.setAttribute('style', rawAttr);
+              this.origStyles.delete(el);
+              this._processInlineStyle(el, true, rawAttr, false);
+              const newHit = this._inlineStyleCache.get(rawAttr);
+              if (newHit) { lastSmap = smap; lastHit = newHit; }
+              if (!this.origStyles.has(el)) {
+                this.lastStyleAttr.set(el, rawAttr);
+              }
+            }
           } else {
-            hit = this._inlineStyleCache.get(smap._rawAttr);
-            if (hit) { lastSmap = smap; lastHit = hit; }
-          }
-          if (hit) {
-            applyCachedInlineWrites(el, hit.writes);
-            this.origStyles.set(el, hit.origMap);
-            this.lastStyleAttr.set(el, hit.outAttr);
-          } else {
-            const rawAttr = smap._rawAttr;
-            el.setAttribute('style', rawAttr);
+            this.extMutatedEls.delete(el);
+            for (const [prop, rec] of smap) {
+              if (rec.value) el.style.setProperty(prop, rec.value, rec.priority);
+              else el.style.removeProperty(prop);
+            }
             this.origStyles.delete(el);
-            this._processInlineStyle(el, true, rawAttr, false);
-            const newHit = this._inlineStyleCache.get(rawAttr);
-            if (newHit) { lastSmap = smap; lastHit = newHit; }
-            if (!this.origStyles.has(el)) {
-              this.lastStyleAttr.set(el, rawAttr);
+            if (el.hasAttribute('style')) this._processInlineStyle(el, true);
+            this._processLegacyAttrs(el);
+            this.lastStyleAttr.set(el, el.getAttribute('style') || '');
+          }
+        }
+        if (hasSvg) {
+          const amap = this.origSvgAttrs.get(el);
+          if (amap) {
+            for (const [attr, rec] of amap) {
+              if (rec.orig === null) el.removeAttribute(attr);
+              else el.setAttribute(attr, rec.orig);
+            }
+            this.origSvgAttrs.delete(el);
+            if (el.namespaceURI === 'http://www.w3.org/2000/svg') {
+              this._processSvgElement(el);
             }
           }
-        } else {
-          this.extMutatedEls.delete(el);
-          for (const [prop, rec] of smap) {
-            if (rec.value) el.style.setProperty(prop, rec.value, rec.priority);
-            else el.style.removeProperty(prop);
-          }
-          this.origStyles.delete(el);
-          if (el.hasAttribute('style')) this._processInlineStyle(el, true);
-          this._processLegacyAttrs(el);
-          this.lastStyleAttr.set(el, el.getAttribute('style') || '');
         }
       }
-      if (hasSvg) {
-        const amap = this.origSvgAttrs.get(el);
-        if (amap) {
-          for (const [attr, rec] of amap) {
-            if (rec.orig === null) el.removeAttribute(attr);
-            else el.setAttribute(attr, rec.orig);
-          }
-          this.origSvgAttrs.delete(el);
-          if (el.namespaceURI === 'http://www.w3.org/2000/svg') {
-            this._processSvgElement(el);
-          }
-        }
-      }
+    } finally {
+      this._inRetheme = false;
     }
   }
 

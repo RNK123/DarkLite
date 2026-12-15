@@ -189,6 +189,7 @@ function renderControls() {
 
   $('chkAutoDetect').checked = !!getEffectiveValue('autoDetectDark');
   $('chkSmartIcons').checked = !!getEffectiveValue('smartIcons');
+  if ($('chkAutoUpdates')) $('chkAutoUpdates').checked = config.autoCheckUpdates !== false;
 
   // Custom colors & quick CSS drawer
   const bgVal = getEffectiveValue('bgColor') || DEFAULT_CONFIG.bgColor;
@@ -289,48 +290,17 @@ function renderUpdateUi(st, { checking = false, showFeedback = false } = {}) {
   const banner = $('updateBanner');
   const bannerText = $('updateBannerText');
   const btnOpen = $('btnUpdateOpen');
-  const cardDot = $('popUpdDot');
-  const cardStatus = $('popUpdStatus');
-  const btnCardCheck = $('btnPopUpdCheck');
-  const btnCardDl = $('btnPopUpdDownload');
 
   if (hdrBtn) {
     hdrBtn.classList.toggle('spinning', checking);
     hdrBtn.disabled = checking;
     hdrBtn.classList.toggle('has-update', !!(st && st.hasUpdate && !checking));
   }
-  if (btnCardCheck) btnCardCheck.disabled = checking;
-
-  if (checking) {
-    if (cardDot) cardDot.className = 'dot';
-    if (cardStatus) cardStatus.textContent = dict.updateCheckingShort || 'Checking…';
-    return;
-  }
+  if (checking || !banner) return;
 
   clearTimeout(bannerNoticeTimer);
   const hasUpd = !!(st && st.hasUpdate && st.latestVersion);
 
-  if (cardDot && cardStatus && btnCardDl) {
-    if (st && st.error) {
-      cardDot.className = 'dot warn';
-      cardStatus.textContent = st.error === 'rate_limit'
-        ? dict.updErrRateLimit
-        : (st.error === 'network' ? dict.updErrNetwork : `${dict.updErrGeneric} (${st.error})`);
-      btnCardDl.classList.toggle('hidden', !hasUpd);
-    } else if (hasUpd) {
-      cardDot.className = 'dot nat';
-      cardStatus.textContent = `${dict.updateAvailShort} · v${st.latestVersion}`;
-      btnCardDl.classList.remove('hidden');
-    } else {
-      cardDot.className = st && st.checkedAt ? 'dot ok' : 'dot';
-      cardStatus.textContent = st && st.checkedAt
-        ? `v${curVer} · ${dict.updateUpToDateShort}`
-        : `GitHub · v${curVer}`;
-      btnCardDl.classList.add('hidden');
-    }
-  }
-
-  if (!banner) return;
   if (hasUpd && (showFeedback || st.dismissedVersion !== st.latestVersion)) {
     banner.className = 'update-banner';
     bannerText.textContent = `${dict.updateAvailShort} · v${st.latestVersion}`;
@@ -402,12 +372,6 @@ async function init() {
 
   if ($('btnCheckUpdate')) {
     $('btnCheckUpdate').addEventListener('click', runManualUpdateCheck);
-  }
-  if ($('btnPopUpdCheck')) {
-    $('btnPopUpdCheck').addEventListener('click', runManualUpdateCheck);
-  }
-  if ($('btnPopUpdDownload')) {
-    $('btnPopUpdDownload').addEventListener('click', openUpdateUrl);
   }
   if ($('btnUpdateOpen')) {
     $('btnUpdateOpen').addEventListener('click', openUpdateUrl);
@@ -561,6 +525,12 @@ async function init() {
     getTargetObj().smartIcons = e.target.checked;
     scheduleSave(true);
   });
+  if ($('chkAutoUpdates')) {
+    $('chkAutoUpdates').addEventListener('change', (e) => {
+      config.autoCheckUpdates = e.target.checked;
+      scheduleSave(true);
+    });
+  }
 }
 
 init();

@@ -8,6 +8,7 @@ import { relativeLuminance } from './color-math.js';
 const DIAGRAM_HINT_RE = /(?:mermaid|recharts|highcharts|plotly|echarts|vega|apexcharts|chart|graph|diagram|flowchart|excalidraw|graphviz|visx|cytoscape|d3-|nvd3|c3-)/i;
 const NODE_BOX_CLASS_RE = /(?:node|box|card|panel|label|bg|backdrop|container|cluster)/i;
 const MARKER_DOT_CLASS_RE = /(?:dot|point|marker|symbol|node|arrow)/i;
+const BAR_SHAPE_CLASS_RE = /(?:recharts-rectangle|recharts-bar|highcharts-point|bar-rect|chart-bar|plot-bar)/i;
 
 export const inlineSvgMethods = {
   _getSvgRenderedSize(svgRoot) {
@@ -246,18 +247,35 @@ export const inlineSvgMethods = {
 
     // 4. Charts, flowcharts & diagrams (Mermaid / D3 / Recharts / Plotly / Excalidraw / Graphviz)
     if (effKind === 'diagram') {
+      // Shapes inside `<pattern>` are tiling fill textures for bars/areas — never scatter dots!
+      // Light neutral/pastel hatches (e.g. `#ddd`, `#f7eae6`) must darken to `ROLE.BG` so inverted
+      // white labels on top stay readable; near-black neutral textures (`#1f1f1f` + `#444` crosshatch)
+      // lift monotonically to dark charcoal so both the bar, texture, and white labels stay legible.
+      const inPattern = tagLower === 'pattern' || !!(el.closest && el.closest('pattern'));
+      if (inPattern) {
+        if (attr === 'fill' || attr === 'stroke') {
+          if ((lum > 0.55 && spread < 30) || isVeryLightPastel) return ROLE.BG;
+          if (isDarkNeutral && lum < 0.08) return 'DARK_BAR';
+        }
+        return 0;
+      }
+
       if (attr === 'fill') {
         if ((tagLower === 'rect' || tagLower === 'polygon') && isLightNeutral && this._isBackdropShape(el, svgRoot)) {
           return ROLE.BG;
         }
+        const cls = el.getAttribute('class') || '';
+        const isBarShape = BAR_SHAPE_CLASS_RE.test(cls) ||
+          !!(el.parentElement && BAR_SHAPE_CLASS_RE.test(el.parentElement.getAttribute('class') || ''));
         const isBoxCandidate =
           tagLower === 'rect' ||
           tagLower === 'polygon' ||
           tagLower === 'ellipse' ||
           (tagLower === 'circle' && parseFloat(el.getAttribute('r') || '0') > 14) ||
-          (tagLower === 'path' && (NODE_BOX_CLASS_RE.test(el.getAttribute('class') || '') || /[zZ]\s*$/.test(el.getAttribute('d') || '')));
+          (tagLower === 'path' && (isBarShape || NODE_BOX_CLASS_RE.test(cls) || /[zZ]\s*$/.test(el.getAttribute('d') || '')));
         if (isBoxCandidate) {
           if (isLightNeutral) return lum > 0.94 ? 'ELEVATED' : ROLE.BG;
+          if (isBarShape && lum > 0.55 && spread < 30) return ROLE.BG;
           if (isVeryLightPastel) return ROLE.BG;
         }
         // Strokeless light-neutral circles in charts/diagrams (e.g. white knockout halos behind chart
@@ -267,14 +285,40 @@ export const inlineSvgMethods = {
           const st = (el.getAttribute('stroke') || '').trim().toLowerCase();
           if (!st || st === 'none' || st === 'transparent') return ROLE.BG;
         }
-        // Small dark neutral chart markers (scatter dots, OpenAI markers, small polygons, arrowhead paths)
-        const isSmallDot =
+        // Small dark neutral chart markers (scatter dots, OpenAI markers, small polygons, arrowhead paths).
+        // Exclude bar-chart rectangles (`recharts-rectangle`, explicit width/height > 20, or large closed
+        // paths) so dark brand bars (`#1f1f1f`) are never bleached to light gray behind white `%` labels!
+        let isSmallPath = false;
+        if (tagLower === 'path' && isDarkNeutral && !isBarShape) {
+          const pw = parseFloat(el.getAttribute('width') || '0');
+          const ph = parseFloat(el.getAttribute('height') || '0');
+          if (pw <= 20 && ph <= 20) {
+            const isMarkerCls = MARKER_DOT_CLASS_RE.test(cls);
+            if (isMarkerCls) {
+              isSmallPath = true;
+            } else if ((el.getAttribute('d') || '').length <= 140) {
+              const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+              isSmallPath = !rect || (rect.width <= 24 && rect.height <= 24);
+            }
+          }
+        }
+        const isSmallDot = !isBarShape && (
           (tagLower === 'circle' && parseFloat(el.getAttribute('r') || '0') <= 14) ||
           (tagLower === 'ellipse' && parseFloat(el.getAttribute('rx') || '0') <= 14 && parseFloat(el.getAttribute('ry') || '0') <= 14) ||
           tagLower === 'polygon' ||
           (tagLower === 'rect' && parseFloat(el.getAttribute('width') || '99') <= 20 && parseFloat(el.getAttribute('height') || '99') <= 20) ||
-          (tagLower === 'path' && ((el.getAttribute('d') || '').length <= 140 || MARKER_DOT_CLASS_RE.test(el.getAttribute('class') || '')));
+          isSmallPath
+        );
         if (isSmallDot && isDarkNeutral) return ROLE.TEXT;
+        // Large dark-neutral chart bars (`#1f1f1f` OpenAI bars, etc.): lift monotonically into
+        // visible dark charcoal instead of bleaching to light gray or vanishing into the dark canvas.
+        if (isDarkNeutral && lum < 0.08 && (
+          isBarShape ||
+          (tagLower === 'rect' && !this._isBackdropShape(el, svgRoot)) ||
+          (tagLower === 'path' && /[zZ]\s*$/.test(el.getAttribute('d') || ''))
+        )) {
+          return 'DARK_BAR';
+        }
         // Inherited dark fill on <g> or <svg> wrapping chart labels/ticks
         if ((tagLower === 'g' || tagLower === 'svg') && isDarkNeutral && (el.querySelector('text') || !el.querySelector('rect,circle,ellipse,polygon'))) {
           return ROLE.TEXT;
@@ -309,6 +353,15 @@ export const inlineSvgMethods = {
     }
     if (isDarkNeutral || lum < 0.13) return ROLE.TEXT;
     return 0;
+  },
+
+  _liftDarkBarColor(parsed) {
+    const r = Math.max(56, Math.min(118, Math.round(parsed[0] + 40)));
+    const g = Math.max(56, Math.min(118, Math.round(parsed[1] + 40)));
+    const b = Math.max(56, Math.min(118, Math.round(parsed[2] + 40)));
+    const a = parsed[3];
+    if (a != null && a < 0.995) return `rgba(${r}, ${g}, ${b}, ${+a.toFixed(3)})`;
+    return '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
   },
 
   _setSvgAttr(el, attr, out, origVal) {
@@ -489,7 +542,9 @@ export const inlineSvgMethods = {
       if (!targetRole) continue;
       const out = targetRole === 'ELEVATED'
         ? this.transformer.elevatedCss
-        : this.transformer.transformCss(lc, targetRole);
+        : targetRole === 'DARK_BAR'
+          ? this._liftDarkBarColor(parsed)
+          : this.transformer.transformCss(lc, targetRole);
       if (!out || out === cur) continue;
 
       this._setSvgAttr(el, attr, out, cur);

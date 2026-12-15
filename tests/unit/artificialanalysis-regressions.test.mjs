@@ -379,4 +379,95 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
     assert.equal(inline._isDarkMonochromeSvgText(squareColorfulSvg), false,
       'Square colorful SVG icon must NOT invert');
   });
+
+  it('keeps dark brand bars (#1f1f1f) dark charcoal and darkens #ddd hatched <pattern> tiles for white label readability', () => {
+    const inline = new InlineEngine(tr, null, { smartIcons: true });
+    inline._ensureSvgMixin();
+
+    const makeSvgEl = (tagName, initAttrs = {}, { parentElement = null, inPattern = false, rect = null } = {}) => {
+      const attrs = new Map(Object.entries(initAttrs));
+      return {
+        tagName,
+        namespaceURI: 'http://www.w3.org/2000/svg',
+        parentElement,
+        ownerSVGElement: null,
+        hasAttribute(k) { return attrs.has(k); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        closest(sel) {
+          if (sel === 'pattern') return inPattern ? { tagName: 'pattern' } : null;
+          return null;
+        },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        getBoundingClientRect() { return rect || { width: 28, height: 180 }; },
+      };
+    };
+
+    const svgRoot = {
+      tagName: 'svg',
+      namespaceURI: 'http://www.w3.org/2000/svg',
+      childElementCount: 20,
+      getAttribute(k) {
+        if (k === 'class') return 'recharts-surface';
+        if (k === 'width') return '1084';
+        if (k === 'height') return '330';
+        return null;
+      },
+      querySelector() { return null; },
+      querySelectorAll(sel) { return sel === 'text' ? [1, 2, 3, 4] : []; },
+    };
+
+    // 1. Solid dark OpenAI bar (<path class="recharts-rectangle" fill="#1f1f1f">) must lift to dark charcoal, NOT bleach to #d0cecb
+    const barPath = makeSvgEl('path', {
+      class: 'recharts-rectangle',
+      fill: '#1f1f1f',
+      width: '28',
+      height: '180',
+      d: 'M 45,110 h 28 v 180 h -28 Z',
+    });
+    barPath.ownerSVGElement = svgRoot;
+    inline._processSvgElement(barPath);
+    const barRgb = parseColor(barPath.getAttribute('fill'));
+    assert.ok(barRgb, `Expected valid hex/rgb bar fill, got ${barPath.getAttribute('fill')}`);
+    const barLum = relativeLuminance(barRgb[0], barRgb[1], barRgb[2]);
+    const whiteContrast = (1.0 + 0.05) / (barLum + 0.05);
+    assert.ok(barLum >= 0.04 && barLum <= 0.12,
+      `Dark brand bar must stay visible dark charcoal (0.04..0.12), got ${barPath.getAttribute('fill')} (lum=${barLum.toFixed(3)})`);
+    assert.ok(whiteContrast >= 7.0,
+      `White percentage label on dark brand bar must keep WCAG AAA contrast (>= 7:1), got ${whiteContrast.toFixed(2)}:1`);
+
+    // 2. Light-neutral hatched <pattern id="texture-hatched-ddd"> (<rect width="4.5" height="9" fill="#ddd">)
+    // must darken to ROLE.BG so inverted white labels (34%, 38%) on top stay readable
+    const hatchedRect = makeSvgEl('rect', { width: '4.5', height: '9', fill: '#ddd' }, { inPattern: true });
+    hatchedRect.ownerSVGElement = svgRoot;
+    inline._processSvgElement(hatchedRect);
+    const hatchedRgb = parseColor(hatchedRect.getAttribute('fill'));
+    assert.ok(hatchedRgb, `Expected valid color for hatched pattern rect, got ${hatchedRect.getAttribute('fill')}`);
+    const hatchedLum = relativeLuminance(hatchedRgb[0], hatchedRgb[1], hatchedRgb[2]);
+    assert.ok(hatchedLum < 0.06,
+      `Light-neutral #ddd hatched pattern must darken to dark surface (lum < 0.06), got ${hatchedRect.getAttribute('fill')} (lum=${hatchedLum.toFixed(3)})`);
+
+    // 3. Dark crosshatch <pattern> (#1f1f1f base + #444444 lines) must lift monotonically without bleaching
+    const crossBase = makeSvgEl('rect', { width: '12', height: '12', fill: '#1f1f1f' }, { inPattern: true });
+    const crossLine = makeSvgEl('path', { d: 'M0,0 L12,12', stroke: '#444444' }, { inPattern: true });
+    crossBase.ownerSVGElement = svgRoot;
+    crossLine.ownerSVGElement = svgRoot;
+    inline._processSvgElement(crossBase);
+    inline._processSvgElement(crossLine);
+    const baseRgb = parseColor(crossBase.getAttribute('fill'));
+    const lineRgb = parseColor(crossLine.getAttribute('stroke'));
+    assert.ok(relativeLuminance(baseRgb[0], baseRgb[1], baseRgb[2]) < 0.12,
+      `Dark crosshatch pattern base must stay dark charcoal, got ${crossBase.getAttribute('fill')}`);
+    assert.ok(lineRgb[0] - baseRgb[0] >= 20,
+      `Crosshatch pattern must preserve texture contrast between base (${crossBase.getAttribute('fill')}) and lines (${crossLine.getAttribute('stroke')})`);
+
+    // 4. Small scatter plot marker (<circle r="5" fill="#1f1f1f">) must STILL lift to bright ROLE.TEXT
+    const scatterDot = makeSvgEl('circle', { r: '5', fill: '#1f1f1f' }, { rect: { width: 10, height: 10 } });
+    scatterDot.ownerSVGElement = svgRoot;
+    inline._processSvgElement(scatterDot);
+    const dotRgb = parseColor(scatterDot.getAttribute('fill'));
+    assert.ok(relativeLuminance(dotRgb[0], dotRgb[1], dotRgb[2]) > 0.50,
+      `Small scatter marker must remain bright on dark charts, got ${scatterDot.getAttribute('fill')}`);
+  });
 });

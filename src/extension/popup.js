@@ -12,6 +12,7 @@ let tabState = null;
 let scope = 'global'; // 'global' | 'site'
 let activeTabView = 'main'; // 'main' | 'advanced'
 let saveTimer = 0;
+let updateState = null;
 
 const $ = (id) => document.getElementById(id);
 const SLIDER_BINDINGS = [
@@ -267,6 +268,19 @@ async function checkHostPermission() {
   } catch {}
 }
 
+async function checkUpdateBanner() {
+  const st = await sendRuntimeMessage({ type: 'GET_UPDATE_STATE' });
+  updateState = st;
+  const banner = $('updateBanner');
+  if (!banner) return;
+  if (st && st.hasUpdate && st.latestVersion && st.dismissedVersion !== st.latestVersion) {
+    $('updateBannerText').textContent = `${dict.updateAvailShort} · v${st.latestVersion}`;
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
 async function init() {
   // Display live manifest version (never stale!)
   try {
@@ -294,6 +308,7 @@ async function init() {
   renderControls();
   await refreshTabState();
   checkHostPermission();
+  checkUpdateBanner();
 
   // Wire listeners
   $('btnAudit').addEventListener('click', async () => {
@@ -302,6 +317,26 @@ async function init() {
     window.close();
   });
   $('btnOptions').addEventListener('click', () => api.runtime.openOptionsPage());
+
+  if ($('btnUpdateOpen')) {
+    $('btnUpdateOpen').addEventListener('click', () => {
+      const url = (updateState && (updateState.downloadUrl || updateState.releaseUrl)) || '';
+      if (!url) return;
+      if (api.tabs && typeof api.tabs.create === 'function') {
+        api.tabs.create({ url });
+      } else {
+        window.open(url, '_blank', 'noopener');
+      }
+    });
+  }
+  if ($('btnUpdateDismiss')) {
+    $('btnUpdateDismiss').addEventListener('click', async () => {
+      $('updateBanner').classList.add('hidden');
+      if (updateState && updateState.latestVersion) {
+        await sendRuntimeMessage({ type: 'DISMISS_UPDATE', version: updateState.latestVersion });
+      }
+    });
+  }
 
   $('toggleGlobal').addEventListener('change', async (e) => {
     config.enabled = e.target.checked;

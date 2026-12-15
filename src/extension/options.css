@@ -129,3 +129,31 @@ kbd {
   background: rgba(251, 191, 36, .14); color: #fcd34d;
   border-color: rgba(251, 191, 36, .35);
 }
+.ver-pill {
+  font: 600 12px ui-monospace, monospace;
+  color: var(--accent);
+  background: rgba(125, 211, 252, .12);
+  border: 1px solid rgba(125, 211, 252, .3);
+  padding: 2px 8px; border-radius: 99px;
+}
+.update-box {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+}
+.update-status-row { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.upd-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.upd-dot.ok { background: #4ade80; }
+.upd-dot.avail { background: var(--accent); box-shadow: 0 0 0 3px rgba(125, 211, 252, .22); }
+.upd-dot.err { background: var(--danger); }
+.update-notes {
+  font: 12px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  white-space: pre-wrap; color: var(--muted);
+  background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px 10px; max-height: 120px; overflow-y: auto;
+}
+.btn.accent {
+  background: var(--accent); color: #0b1220; border-color: var(--accent);
+}
+.btn.accent:hover { filter: brightness(1.06); }
+.btn.link-btn { text-decoration: none; display: inline-flex; align-items: center; }
+.btn:disabled { opacity: .55; cursor: default; }

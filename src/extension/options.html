@@ -118,6 +118,31 @@
       </div>
     </section>
 
+    <section class="card" id="secUpdates">
+      <div class="row-between">
+        <h2 data-i18n="secUpdates" style="margin-bottom:0">Mises à jour (GitHub)</h2>
+        <span class="ver-pill" id="updCurrentVer">v—</span>
+      </div>
+      <div class="update-box">
+        <div class="update-status-row">
+          <span class="upd-dot" id="updDot"></span>
+          <strong id="updStatus" data-i18n="updStatusIdle">Aucune vérification effectuée</strong>
+        </div>
+        <div class="muted small" id="updMeta"></div>
+        <pre class="update-notes" id="updNotes" hidden></pre>
+        <p class="muted small" id="updHint" hidden></p>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="chkAutoUpdates">
+        <span data-i18n="updAutoCheck">Vérifier automatiquement les nouvelles versions sur GitHub (toutes les 12 h)</span>
+      </label>
+      <div class="actions-bar">
+        <button id="btnCheckUpdates" class="btn primary" data-i18n="updCheckNow">Vérifier maintenant</button>
+        <button id="btnDownloadUpdate" class="btn accent" hidden data-i18n="updDownload">Télécharger</button>
+        <a id="lnkReleaseNotes" class="btn link-btn" href="https://github.com/RNK123/DarkLite/releases" target="_blank" rel="noopener" data-i18n="updReleaseNotes">Notes de version</a>
+      </div>
+    </section>
+
     <section class="card">
       <h2 data-i18n="secCache">Cache & Sauvegarde</h2>
       <div class="row-between">

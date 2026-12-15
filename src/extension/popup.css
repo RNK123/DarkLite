@@ -106,6 +106,26 @@ body {
 }
 .chip-btn:hover { border-color: #465066; }
 .chip-btn.primary { background: #f59e0b; color: #111; border-color: #f59e0b; }
+.chip-btn.accent { background: var(--accent); color: #0b1220; border-color: var(--accent); }
+.chip-btn.accent:hover { filter: brightness(1.06); }
+
+.update-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: rgba(125, 211, 252, 0.12);
+  border: 1px solid rgba(125, 211, 252, 0.38);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: #bae6fd;
+  margin-bottom: 8px;
+}
+.update-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.update-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.update-close {
+  border: none; background: none; color: #94a3b8; cursor: pointer;
+  font-size: 15px; line-height: 1; padding: 0 3px; border-radius: 4px;
+}
+.update-close:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
 
 .site-card {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;

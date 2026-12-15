@@ -9,6 +9,7 @@ let config = mergeConfig(DEFAULT_CONFIG);
 let dict = {};
 let toastTimer = 0;
 let lastTelemetryReport = null;
+let lastUpdateState = null;
 
 function showToast(msg) {
   const t = $('toast');
@@ -54,6 +55,7 @@ function render() {
   $('hexText').textContent = config.textColor || '#e8e6e3';
   $('chkSkipCanvas').checked = !!config.skipCanvasApps;
   $('chkSyncSettings').checked = !!config.syncSettings;
+  if ($('chkAutoUpdates')) $('chkAutoUpdates').checked = config.autoCheckUpdates !== false;
   if (!(api.storage && api.storage.sync)) {
     $('chkSyncSettings').disabled = true;
   }
@@ -166,6 +168,100 @@ function render() {
   }
 
   refreshShortcuts();
+  if (lastUpdateState) renderUpdateState(lastUpdateState);
+}
+
+function formatCheckTime(ts) {
+  if (!ts) return dict.updNever || 'never';
+  try {
+    return new Date(ts).toLocaleString(pickLang(config.language) === 'en' ? 'en-US' : 'fr-FR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+  } catch {
+    return new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function renderUpdateState(st, checking = false) {
+  if (st) lastUpdateState = st;
+  const curVer = (st && st.currentVersion)
+    || (api.runtime && api.runtime.getManifest && api.runtime.getManifest().version)
+    || '—';
+  if ($('updCurrentVer')) $('updCurrentVer').textContent = `v${curVer}`;
+
+  const dot = $('updDot');
+  const statusEl = $('updStatus');
+  const metaEl = $('updMeta');
+  const notesEl = $('updNotes');
+  const hintEl = $('updHint');
+  const btnDl = $('btnDownloadUpdate');
+  const lnkNotes = $('lnkReleaseNotes');
+  if (!statusEl) return;
+
+  if (checking) {
+    dot.className = 'upd-dot';
+    statusEl.textContent = dict.updStatusChecking || 'Checking…';
+    return;
+  }
+
+  if (!st || !st.checkedAt) {
+    dot.className = 'upd-dot';
+    statusEl.textContent = dict.updStatusIdle || 'Not checked yet';
+    metaEl.textContent = `${dict.updLastChecked || 'Last checked'} : ${dict.updNever || 'never'}`;
+    notesEl.hidden = true;
+    hintEl.hidden = true;
+    btnDl.hidden = true;
+    return;
+  }
+
+  const lastStr = `${dict.updLastChecked || 'Last checked'} : ${formatCheckTime(st.checkedAt)}`;
+  if (lnkNotes && st.releaseUrl) lnkNotes.href = st.releaseUrl;
+
+  if (st.error) {
+    dot.className = 'upd-dot err';
+    if (st.error === 'network') statusEl.textContent = dict.updErrNetwork;
+    else if (st.error === 'rate_limit') statusEl.textContent = dict.updErrRateLimit;
+    else if (st.error === 'no_release') statusEl.textContent = dict.updErrNoRelease;
+    else statusEl.textContent = `${dict.updErrGeneric} (${st.error})`;
+    metaEl.textContent = lastStr;
+    notesEl.hidden = true;
+    hintEl.hidden = true;
+    btnDl.hidden = !st.hasUpdate;
+    return;
+  }
+
+  if (st.hasUpdate && st.latestVersion) {
+    dot.className = 'upd-dot avail';
+    statusEl.textContent = `${dict.updStatusAvailable} : v${st.latestVersion}`;
+    const kbUnit = pickLang(config.language) === 'en' ? 'KB' : 'Ko';
+    const sizeKb = st.assetSize ? ` · ${(st.assetSize / 1024).toFixed(0)} ${kbUnit}` : '';
+    metaEl.textContent = `${st.assetName ? `${st.assetName}${sizeKb} · ` : ''}${lastStr}`;
+    if (st.releaseNotes) {
+      notesEl.textContent = st.releaseNotes;
+      notesEl.hidden = false;
+    } else {
+      notesEl.hidden = true;
+    }
+    hintEl.textContent = st.platform === 'firefox'
+      ? (st.assetSigned ? dict.updHintFirefoxSigned : dict.updHintFirefoxUnsigned)
+      : dict.updHintChromium;
+    hintEl.hidden = false;
+    btnDl.textContent = `${dict.updDownload} v${st.latestVersion}`;
+    btnDl.hidden = false;
+  } else {
+    dot.className = 'upd-dot ok';
+    statusEl.textContent = `${dict.updStatusUpToDate} (v${curVer})`;
+    metaEl.textContent = lastStr;
+    notesEl.hidden = true;
+    hintEl.hidden = true;
+    btnDl.hidden = true;
+  }
+}
+
+async function refreshUpdateState() {
+  const st = await sendRuntimeMessage({ type: 'GET_UPDATE_STATE' });
+  renderUpdateState(st || null, false);
 }
 
 async function refreshCacheStats() {
@@ -248,6 +344,7 @@ async function init() {
   render();
   refreshCacheStats();
   refreshTelemetry();
+  refreshUpdateState();
 
   $('selLang').addEventListener('change', (e) => { config.language = e.target.value; save(); render(); });
   $('colBg').addEventListener('input', (e) => { config.bgColor = e.target.value; config.preset = 'custom'; $('hexBg').textContent = e.target.value; save(); });
@@ -337,6 +434,34 @@ async function init() {
     await sendRuntimeMessage({ type: 'CLEAR_CACHE' });
     refreshCacheStats();
   });
+
+  if ($('chkAutoUpdates')) {
+    $('chkAutoUpdates').addEventListener('change', (e) => {
+      config.autoCheckUpdates = e.target.checked;
+      save();
+    });
+  }
+  if ($('btnCheckUpdates')) {
+    $('btnCheckUpdates').addEventListener('click', async () => {
+      const btn = $('btnCheckUpdates');
+      btn.disabled = true;
+      renderUpdateState(lastUpdateState, true);
+      const st = await sendRuntimeMessage({ type: 'CHECK_UPDATES', force: true });
+      btn.disabled = false;
+      renderUpdateState(st || lastUpdateState, false);
+    });
+  }
+  if ($('btnDownloadUpdate')) {
+    $('btnDownloadUpdate').addEventListener('click', () => {
+      const url = (lastUpdateState && (lastUpdateState.downloadUrl || lastUpdateState.releaseUrl)) || '';
+      if (!url) return;
+      if (api.tabs && typeof api.tabs.create === 'function') {
+        api.tabs.create({ url });
+      } else {
+        window.open(url, '_blank', 'noopener');
+      }
+    });
+  }
 
   $('btnExport').addEventListener('click', () => downloadJson(config, 'darklite-settings.json'));
 

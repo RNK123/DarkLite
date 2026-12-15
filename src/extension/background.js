@@ -12,6 +12,7 @@ import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js
 import { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
 import { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
+import { UPDATE_ALARM_NAME, getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
 
 try {
   if (typeof globalThis.addEventListener === 'function') {
@@ -669,6 +670,7 @@ if (api.contextMenus && api.contextMenus.onClicked) {
 async function initBackground(hotInject = false) {
   const cfg = await storageGet();
   await syncScheduleAlarm(cfg);
+  await syncUpdateAlarm(cfg);
   await syncContentScripts(cfg);
   syncContextMenus(cfg);
   if (hotInject) {
@@ -680,6 +682,7 @@ api.runtime.onInstalled.addListener(async () => {
   const cfg = await storageGet();
   await storageSetLocalOnly(cfg);
   await syncScheduleAlarm(cfg);
+  await syncUpdateAlarm(cfg);
   await syncContentScripts(cfg, false);
   syncContextMenus(cfg);
   await hotInjectMatchingTabs(cfg);
@@ -729,6 +732,7 @@ api.storage.onChanged.addListener(async (changes, area) => {
     const prev = mergeConfig(changes[STORAGE_KEY].oldValue);
     const next = mergeConfig(changes[STORAGE_KEY].newValue);
     syncScheduleAlarm(next);
+    syncUpdateAlarm(next);
     await syncContentScripts(next);
     syncContextMenus(next);
     // If DarkLite was just turned ON globally, hot-inject open matching tabs immediately
@@ -740,6 +744,13 @@ api.storage.onChanged.addListener(async (changes, area) => {
 
 if (api.alarms) {
   api.alarms.onAlarm.addListener(async (alarm) => {
+    if (alarm.name === UPDATE_ALARM_NAME) {
+      const cfg = await storageGet();
+      if (cfg.autoCheckUpdates !== false) {
+        await checkForUpdates({ force: false });
+      }
+      return;
+    }
     if (alarm.name !== ALARM_NAME) return;
     try {
       const tabs = await api.tabs.query({});
@@ -850,6 +861,21 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'CLEAR_TELEMETRY') {
     clearTelemetry().then((report) => sendResponse(report));
+    return true;
+  }
+
+  if (msg.type === 'GET_UPDATE_STATE') {
+    getUpdateState().then((st) => sendResponse(st));
+    return true;
+  }
+
+  if (msg.type === 'CHECK_UPDATES') {
+    checkForUpdates({ force: !!msg.force }).then((st) => sendResponse(st));
+    return true;
+  }
+
+  if (msg.type === 'DISMISS_UPDATE') {
+    dismissUpdate(msg.version).then((st) => sendResponse(st));
     return true;
   }
 

@@ -1,5 +1,9 @@
 # DarkLite
 
+[![CI](https://github.com/RNK123/DarkLite/actions/workflows/ci.yml/badge.svg)](https://github.com/RNK123/DarkLite/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/RNK123/DarkLite)](https://github.com/RNK123/DarkLite/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Mode sombre dynamique ultra-rapide et léger pour Firefox et Chromium** — alternative moderne à *Dark Reader* (mode Dynamique), conçue exclusivement en **extension WebExtension MV3** (`Chromium` / `Brave` / `Helium` et `Firefox`).
 
 *Ultra-fast, lightweight dynamic dark mode alternative to Dark Reader for Chromium & Firefox (MV3 extensions), zero runtime dependencies.*
@@ -8,7 +12,7 @@
 
 ## Pourquoi DarkLite est beaucoup plus rapide et léger que Dark Reader ?
 
-| Aspect | Approche classique (Dark Reader Dynamique) | DarkLite (v1.3.3) |
+| Aspect | Approche classique (Dark Reader Dynamique) | DarkLite |
 |---|---|---|
 | **Taille du paquet** | ~1,1 Mo (config géante + UI React/Malevic) | **~146 Ko** (`.zip` / `.xpi`), **0 dépendance** (`content.js` : ~76 Ko gz, `background.js` : ~9,7 Ko gz) |
 | **Injection scripts** | Injecté statiquement sur tous les sites | **MV3 dynamique** (`scripting.registerContentScripts`) : **0 octet injecté** sur les sites exclus, apps canvas ou quand l'extension est coupée + injection à chaud sans F5 |
@@ -41,7 +45,7 @@ Médiane sur 7 exécutions réelles en navigateur headless (`tests/e2e/benchmark
 
 ## Installation
 
-Tous les livrables sont pré-compilés dans `dist/` (ou reproductibles en ~400 ms via `node scripts/build.mjs`).
+Téléchargez les paquets prêts à l'emploi depuis [GitHub Releases](https://github.com/RNK123/DarkLite/releases/latest), ou compilez-les localement dans `dist/` en ~400 ms via `node scripts/build.mjs`.
 
 ### 1. Chromium (Chrome, Brave, Helium, Edge, Vivaldi, Opera)
 1. Ouvrir `chrome://extensions` (ou `brave://extensions`).
@@ -134,4 +138,4 @@ src/
 
 ## Licence
 
-MIT
+[MIT](LICENSE)

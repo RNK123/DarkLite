@@ -6,3 +6,5 @@ tests/e2e/benchmark-results.json
 tests/fixtures/sample-photo.png
 tests/fixtures/dark-logo.png
 .DS_Store
+GEMINI.md
+HANDOFF.md

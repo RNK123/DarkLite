@@ -19,6 +19,9 @@ const SELECTION_WATCH_ATTRS = new Set([
   'aria-selected', 'aria-current', 'aria-pressed', 'aria-checked',
   'data-state', 'data-active', 'data-selected',
 ]);
+const NON_ACTIVE_DATA_STATES = new Set([
+  'closed', 'inactive', 'off', 'unchecked',
+]);
 const SUBTREE_OBSERVE_ATTRS = [
   'style', 'bgcolor', 'color', 'fill', 'stroke',
   'href', 'disabled', 'rel', 'media', 'class',
@@ -435,6 +438,23 @@ export const domMethods = {
           ) {
             const isSelAttr = SELECTION_WATCH_ATTRS.has(m.attributeName);
             const isVisAttr = VISIBILITY_WATCH_ATTRS.has(m.attributeName);
+            if (m.attributeName === 'data-state') {
+              const ds = (el.getAttribute('data-state') || '').trim().toLowerCase();
+              // Radix Tooltip hover states (`delayed-open`, `instant-open`) never toggle selected dark pills
+              if (ds === 'delayed-open' || ds === 'instant-open') continue;
+              // Closing/deselecting an element that is NOT currently inverted cannot create a new inverted pill
+              if (NON_ACTIVE_DATA_STATES.has(ds) && el.getAttribute('data-dl-inv-ctrl') !== '1') {
+                const hasInvChild =
+                  this.inlineEngine &&
+                  this.inlineEngine.invCtrlEls &&
+                  this.inlineEngine.invCtrlEls.size > 0 &&
+                  el.childElementCount > 0 &&
+                  !isInteractiveChromeEl(el) &&
+                  typeof el.querySelector === 'function' &&
+                  !!el.querySelector('[data-dl-inv-ctrl="1"]');
+                if (!hasInvChild) continue;
+              }
+            }
             let scope = null;
             if (isVisAttr) {
               scope = el;

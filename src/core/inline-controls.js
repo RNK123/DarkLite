@@ -184,6 +184,10 @@ export const inlineControlMethods = {
     if (role && INV_CTRL_EXCLUDED_ROLES.has(role)) return null;
     const hint = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '');
     if (hint.trim() && INV_CTRL_EXCLUDED_HINT_RE.test(hint)) return null;
+    if (el.hasAttribute && el.hasAttribute('data-side')) {
+      const ds = (el.getAttribute('data-state') || '').trim().toLowerCase();
+      if (ds === 'delayed-open' || ds === 'instant-open') return null;
+    }
     if (el.closest && el.closest('pre,code,[role="tooltip"]')) return null;
 
     if (!el.getBoundingClientRect) return null;
@@ -219,17 +223,55 @@ export const inlineControlMethods = {
 
   _invCtrlSig(el) {
     const cls = typeof el.className === 'string' ? el.className : '';
+    let ds = el.getAttribute('data-state') || '';
+    if (ds === 'delayed-open' || ds === 'instant-open') ds = 'closed';
     return (
       cls + '|' +
       (el.getAttribute('aria-selected') || '') + '|' +
       (el.getAttribute('aria-current') || '') + '|' +
       (el.getAttribute('aria-pressed') || '') + '|' +
       (el.getAttribute('aria-checked') || '') + '|' +
-      (el.getAttribute('data-state') || '') + '|' +
+      ds + '|' +
       (el.getAttribute('data-active') || '') + '|' +
       (el.getAttribute('data-selected') || '') + '|' +
       (el.getAttribute('style') || '')
     );
+  },
+
+  _invCtrlPosSelSig(el) {
+    const ds = (el.getAttribute('data-state') || '').trim().toLowerCase();
+    const posDs = (ds === 'active' || ds === 'on' || ds === 'checked') ? ds : '';
+    return (
+      (el.getAttribute('aria-selected') === 'true' ? '1' : '0') +
+      (el.getAttribute('aria-pressed') === 'true' ? '1' : '0') +
+      (el.getAttribute('aria-checked') === 'true' ? '1' : '0') +
+      (el.getAttribute('aria-current') || '') + '|' +
+      posDs + '|' +
+      (el.getAttribute('data-active') === 'true' ? '1' : '0') +
+      (el.getAttribute('data-selected') === 'true' ? '1' : '0')
+    );
+  },
+
+  _invCtrlFgSig(el, cs) {
+    const base = (cs && cs.color) || '';
+    const hasText = !!(el.textContent && el.textContent.trim().length > 0);
+    if (hasText || typeof el.querySelector !== 'function') return base;
+    const svg = el.querySelector('svg');
+    if (!svg) return base;
+    let svgColor = '';
+    try { svgColor = window.getComputedStyle(svg).color || ''; } catch {}
+    const shape = typeof svg.querySelector === 'function'
+      ? svg.querySelector('path,rect,circle,ellipse,polygon,polyline,line')
+      : null;
+    if (!shape) return base + '|' + svgColor;
+    let sf = '';
+    let ss = '';
+    try {
+      const pcs = window.getComputedStyle(shape);
+      sf = pcs.fill || '';
+      ss = pcs.stroke || '';
+    } catch {}
+    return base + '|' + svgColor + '|' + sf + '|' + ss;
   },
 
   /**
@@ -304,20 +346,42 @@ export const inlineControlMethods = {
       let cs;
       try { cs = window.getComputedStyle(el); } catch { continue; }
       if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.2) continue;
-      if (cs.backgroundImage && cs.backgroundImage !== 'none') {
-        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+
+      // Visual fingerprint fast-skip: if this element was already verified non-inverted at this sheetGen
+      // and neither its rendered bg/fg colors nor any positive selection attribute changed (e.g. hover/focus/
+      // tooltip `data-state` or border-only class toggles), skip layout & `withoutOwnSheets()` completely!
+      const bgCss = cs.backgroundColor || '';
+      const bgImg = cs.backgroundImage || '';
+      const posSelSig = this._invCtrlPosSelSig(el);
+      if (
+        cached &&
+        cached.sheetGen === curGen &&
+        !cached.inverted &&
+        cached.bgCss !== undefined &&
+        cached.bgCss === bgCss &&
+        cached.bgImg === bgImg &&
+        cached.posSelSig === posSelSig
+      ) {
+        if (cached.fgCss === undefined || cached.fgCss === this._invCtrlFgSig(el, cs)) {
+          cached.sig = sig;
+          continue;
+        }
+      }
+
+      if (bgImg && bgImg !== 'none') {
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
         continue;
       }
 
-      const bg = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      const bg = bgCss ? parseColor(bgCss) : null;
       if (!bg || bg[3] < 0.85) {
-        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
         continue;
       }
       const bgLum = relativeLuminance(bg[0], bg[1], bg[2]);
       const bgSpread = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
       if (bgLum >= 0.08 || bgSpread >= 26) {
-        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
         continue;
       }
 
@@ -329,12 +393,17 @@ export const inlineControlMethods = {
       }
       checks++;
 
+      const fgCss = this._invCtrlFgSig(el, cs);
       if (!info.isSolidBadge && !this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36)) {
-        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, fgCss, posSelSig });
         continue;
       }
 
-      verifyList.push({ el, sig, alreadyMarked: false, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon, isSolidBadge: info.isSolidBadge });
+      verifyList.push({
+        el, sig, alreadyMarked: false,
+        hasText: info.hasText, hasSvgIcon: info.hasSvgIcon, isSolidBadge: info.isSolidBadge,
+        bgCss, bgImg, fgCss, posSelSig,
+      });
     }
 
     if (verifyList.length === 0) return;
@@ -401,9 +470,18 @@ export const inlineControlMethods = {
           if (confirmed[i]) confirmedSet.add(verifyList[i].el);
         }
         for (let i = 0; i < verifyList.length; i++) {
-          const { el, sig } = verifyList[i];
+          const item = verifyList[i];
+          const { el, sig } = item;
           if (!confirmed[i]) {
-            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+            this.invCtrlState.set(el, {
+              sig,
+              sheetGen: curGen,
+              inverted: false,
+              bgCss: item.bgCss,
+              bgImg: item.bgImg,
+              fgCss: item.fgCss,
+              posSelSig: item.posSelSig,
+            });
             continue;
           }
           let p = el.parentElement;

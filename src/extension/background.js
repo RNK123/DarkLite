@@ -358,7 +358,8 @@ async function probeRemoteImage(msg) {
           ctx.clearRect(0, 0, sz, sz);
           ctx.drawImage(bitmap, 0, 0, sz, sz);
           const data = ctx.getImageData(0, 0, sz, sz).data;
-          const invert = isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg);
+          const isWideWordmark = !isSmallIcon && bitmap.height > 0 && bitmap.width >= bitmap.height * 2.2;
+          const invert = isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWordmark);
           const verdict = { kind: 'logo', invert };
           putImgCache(probeKey, verdict, true);
           return verdict;

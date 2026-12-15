@@ -13,12 +13,14 @@
  * @param {Uint8ClampedArray | Uint8Array | number[]} data - 16x16x4 RGBA pixel buffer
  * @param {boolean} isSmallIcon
  * @param {boolean} isSvgImg
+ * @param {boolean} [isWideWordmark=false] - horizontal brand wordmark (`w / h >= 2.2`, e.g. colored mark + dark text)
  * @returns {boolean}
  */
-export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg) {
+export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWordmark = false) {
   let transparent = 0;
   let visible = 0;
   let dark = 0;
+  let neutralDark = 0;
   let colorful = 0;
   let opaque = 0;
   let sumL = 0;
@@ -59,6 +61,7 @@ export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg) {
       colorful++;
     }
     if (luma < 82 || (isSmallIcon && luma < 105 && spread <= 32)) dark++;
+    if (luma < 82 && spread <= 32) neutralDark++;
 
     if (a >= 200) {
       opaque++;
@@ -71,7 +74,17 @@ export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg) {
 
   const minTransparent = isSvgImg && isSmallIcon ? 8 : 32;
   if (visible < 6 || transparent < minTransparent) return false;
-  if (dark / visible < 0.84 || colorful / visible > 0.12) return false;
+  const isStrictMono = dark / visible >= 0.84 && colorful / visible <= 0.12;
+  // Horizontal brand wordmarks often pair a small colored emblem with black serif/sans text
+  // (e.g. purple mark + "Artificial Analysis"). Because DarkLite applies `invert(0.91) hue-rotate(180deg)`,
+  // inverting lifts the invisible black wordmark while preserving the accent mark's hue.
+  const isTwoToneWordmark =
+    isWideWordmark &&
+    !isSmallIcon &&
+    neutralDark / visible >= 0.70 &&
+    colorful / visible <= 0.28 &&
+    (neutralDark + colorful) / visible >= 0.85;
+  if (!isStrictMono && !isTwoToneWordmark) return false;
 
   if (!isSvgImg) {
     // Reject 3D-shaded product renders / dark grayscale photos (continuous tonal shading across opaque pixels)

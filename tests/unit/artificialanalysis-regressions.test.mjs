@@ -5,6 +5,7 @@ import { parseColor } from '../../src/core/color-parse.js';
 import { ThemeTransformer, relativeLuminance } from '../../src/core/color-math.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
+import { isDarkMonochromeRasterData } from '../../src/core/raster-logo.js';
 
 function makeMockStyle(initial = {}) {
   const entries = new Map();
@@ -185,5 +186,154 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
     } finally {
       globalThis.window = origWin;
     }
+  });
+
+  it('skips withoutOwnSheets() on tooltip/hover data-state or border-class mutations of already-verified light buttons, while still flipping newly selected dark pills', () => {
+    let withoutOwnCalls = 0;
+    let darkSheetsActive = true;
+    const inline = new InlineEngine(tr, null, {
+      smartIcons: true,
+      withoutOwnSheets: (fn) => {
+        withoutOwnCalls++;
+        darkSheetsActive = false;
+        try { return fn(); } finally { darkSheetsActive = true; }
+      },
+    });
+    inline._ensurePostPaintMixins();
+
+    const attrs = new Map([['data-state', 'closed'], ['class', 'bg-white text-black rounded-lg h-8 w-8']]);
+    let origBg = 'rgb(255, 255, 255)';
+    let darkBg = 'rgb(24, 26, 27)';
+    let origFg = 'rgb(0, 0, 0)';
+    let darkFg = 'rgb(232, 230, 227)';
+
+    const svgPath = { tagName: 'path', nodeType: 1 };
+    const svg = {
+      tagName: 'svg',
+      nodeType: 1,
+      querySelector: () => svgPath,
+      querySelectorAll: () => [svgPath],
+    };
+    const btn = {
+      tagName: 'BUTTON',
+      nodeType: 1,
+      isConnected: true,
+      childElementCount: 1,
+      textContent: '',
+      get className() { return attrs.get('class') || ''; },
+      id: '',
+      parentElement: null,
+      ownerDocument: { documentElement: null, body: null },
+      hasAttribute: (k) => attrs.has(k),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+      matches: () => true,
+      closest: () => null,
+      querySelector: (sel) => (sel === 'svg' ? svg : null),
+      querySelectorAll: (sel) => (sel === 'svg' ? [svg] : (sel.includes('path') ? [svgPath] : [])),
+      getBoundingClientRect: () => ({ width: 32, height: 32 }),
+    };
+    const scope = {
+      nodeType: 1,
+      isConnected: true,
+      matches: () => false,
+      querySelectorAll: () => [btn],
+    };
+
+    const origWin = globalThis.window;
+    globalThis.window = {
+      innerWidth: 1440,
+      getComputedStyle: (el) => {
+        if (el === btn) {
+          return {
+            visibility: 'visible',
+            opacity: '1',
+            backgroundImage: 'none',
+            backgroundColor: darkSheetsActive ? darkBg : origBg,
+            color: darkSheetsActive ? darkFg : origFg,
+            borderTopStyle: 'solid',
+            borderTopColor: 'rgb(220, 220, 220)',
+          };
+        }
+        if (el === svg) return { color: darkSheetsActive ? darkFg : origFg };
+        if (el === svgPath) return { fill: 'none', stroke: darkSheetsActive ? darkFg : origFg, strokeWidth: '2px' };
+        return { backgroundColor: 'rgba(0, 0, 0, 0)', colorScheme: 'light' };
+      },
+    };
+    try {
+      // Initial scan verifies the darkened white button once
+      inline.scanInvertedControls(scope);
+      assert.equal(withoutOwnCalls, 1, 'Initial verification calls withoutOwnSheets once');
+      assert.equal(btn.getAttribute('data-dl-inv-ctrl'), null);
+
+      // Hovering Radix tooltip buttons toggles data-state & hover border class without changing bg/fg
+      attrs.set('data-state', 'delayed-open');
+      inline.scanInvertedControls(scope);
+      attrs.set('data-state', 'instant-open');
+      inline.scanInvertedControls(scope);
+      attrs.set('class', 'bg-white text-black rounded-lg h-8 w-8 border-neutral-700');
+      attrs.set('data-state', 'open');
+      inline.scanInvertedControls(scope);
+      attrs.set('data-state', 'closed');
+      inline.scanInvertedControls(scope);
+      assert.equal(withoutOwnCalls, 1, 'Tooltip data-state & hover border mutations must NOT re-trigger withoutOwnSheets()');
+
+      // Clicking to actually select the pill (original bg becomes black, fg becomes white) MUST verify & flip!
+      origBg = 'rgb(0, 0, 0)';
+      darkBg = 'rgb(0, 0, 0)';
+      origFg = 'rgb(255, 255, 255)';
+      darkFg = 'rgb(232, 230, 227)';
+      attrs.set('class', 'bg-black text-white rounded-lg h-8 w-8');
+      attrs.set('data-state', 'active');
+      inline.scanInvertedControls(scope);
+      assert.equal(withoutOwnCalls, 2, 'Transition to dark selected pill must re-verify via withoutOwnSheets()');
+      assert.equal(btn.getAttribute('data-dl-inv-ctrl'), '1', 'Selected dark pill must be flipped to data-dl-inv-ctrl="1"');
+    } finally {
+      globalThis.window = origWin;
+    }
+  });
+
+  it('inverts two-tone horizontal brand wordmarks (purple mark + black text like chart-logo.svg in Gecko) while rejecting square colorful icons', () => {
+    // Replicate Gecko 16x16 rasterization of /img/chart-logo.svg: 31 visible px (4 purple + 27 black) -> colorRatio 0.129
+    const buf = new Uint8ClampedArray(16 * 16 * 4);
+    for (let x = 0; x < 16; x++) {
+      for (let y = 7; y <= 8; y++) {
+        if (x === 15 && y === 8) continue; // 31 visible pixels
+        const idx = (y * 16 + x) * 4;
+        if (x < 2) {
+          // #7F4BF3 purple brand emblem (4 pixels)
+          buf[idx] = 127; buf[idx + 1] = 75; buf[idx + 2] = 243; buf[idx + 3] = 255;
+        } else {
+          // black serif "Artificial Analysis" text (27 pixels)
+          buf[idx] = 0; buf[idx + 1] = 0; buf[idx + 2] = 0; buf[idx + 3] = 255;
+        }
+      }
+    }
+    assert.equal(isDarkMonochromeRasterData(buf, false, true, true), true,
+      'Wide two-tone brand wordmark (purple emblem + black text) must invert');
+    assert.equal(isDarkMonochromeRasterData(buf, true, true, false), false,
+      'Small square icon with 12.9% vivid color must NOT invert under wide-wordmark rule');
+
+    // External SVG text fallback for two-tone horizontal wordmark
+    const inline = new InlineEngine(tr, null, { smartIcons: true });
+    inline._ensureLogoMixin();
+    const chartLogoSvg = `<svg viewBox="0 0 402 44" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M0 0h10" fill="#7F4BF3"/><path d="M0 10h10" fill="#7F4BF3"/>
+      <path d="M50 0h10" fill="black"/><path d="M70 0h10" fill="black"/>
+      <path d="M90 0h10" fill="black"/><path d="M110 0h10" fill="black"/>
+      <path d="M130 0h10" fill="black"/><path d="M150 0h10" fill="black"/>
+    </svg>`;
+    assert.equal(inline._isDarkMonochromeSvgText(chartLogoSvg), true,
+      'SVG text classifier must invert wide two-tone wordmark with small purple emblem + black letters');
+
+    const squareColorfulSvg = `<svg viewBox="0 0 44 44" fill="none">
+      <path d="M0 0h10" fill="#7F4BF3"/><path d="M0 10h10" fill="#7F4BF3"/>
+      <path d="M10 0h10" fill="black"/><path d="M20 0h10" fill="black"/>
+      <path d="M30 0h10" fill="black"/><path d="M40 0h10" fill="black"/>
+      <path d="M10 10h10" fill="black"/><path d="M20 10h10" fill="black"/>
+    </svg>`;
+    assert.equal(inline._isDarkMonochromeSvgText(squareColorfulSvg), false,
+      'Square colorful SVG icon must NOT invert');
   });
 });

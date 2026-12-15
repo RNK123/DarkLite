@@ -71,7 +71,7 @@ export const inlineLogoMethods = {
     const iw = attrW || img.naturalWidth;
     const ih = attrH || img.naturalHeight;
     const isSmallUiIcon = (iw > 0 && ih > 0 && iw <= 48 && ih <= 48) ||
-      (isSvgSrc && iw <= 64 && ih <= 64);
+      (isSvgSrc && iw > 0 && ih > 0 && iw <= 64 && ih <= 64);
     const cachedUrlVerdict = this._getCachedLogoVerdict(src, isSmallUiIcon, isSvgSrc);
     if (cachedUrlVerdict !== undefined) {
       if (!cachedUrlVerdict) {
@@ -150,6 +150,7 @@ export const inlineLogoMethods = {
     const matches = clean.matchAll(/\b(?:fill|stroke|stop-color)\s*[:=]\s*["']?([^"';>)\n]+)/gi);
     let total = 0;
     let dark = 0;
+    let vivid = 0;
     for (const m of matches) {
       const v = m[1].trim().toLowerCase();
       if (!v || v === 'none' || v === 'transparent' || v === 'inherit' || v.startsWith('url(')) continue;
@@ -162,15 +163,29 @@ export const inlineLogoMethods = {
       if (!p || p[3] <= 0.05) continue;
       const lum = relativeLuminance(p[0], p[1], p[2]);
       const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-      // Any vivid color (flags, badges, colorful icons) or already-light ink -> NEVER invert!
-      if (spread > 92 || (spread > 44 && lum > 0.08) || lum > 0.35) return false;
+      // Already-light neutral ink (white/light-gray text or shapes) -> NEVER invert!
+      if (lum > 0.35 && spread <= 44) return false;
+      if (spread > 92 || (spread > 44 && lum > 0.08) || lum > 0.35) {
+        vivid++;
+        continue;
+      }
       total++;
       if ((lum < 0.22 && spread < 45) || (lum < 0.065 && spread < 110)) dark++;
     }
 
     // No explicit fill/stroke in SVG defaults to solid black!
-    if (total === 0) return /<(?:path|circle|rect|polygon|polyline|line|ellipse|text)\b/i.test(clean);
-    return dark > 0 && dark === total;
+    if (total === 0 && vivid === 0) return /<(?:path|circle|rect|polygon|polyline|line|ellipse|text)\b/i.test(clean);
+    if (vivid === 0) return dark > 0 && dark === total;
+    // Allow horizontal brand wordmarks with a small colored mark + predominantly black letters
+    if (dark === total && dark >= 4 && vivid / (dark + vivid) <= 0.28) {
+      const vb = /\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(clean);
+      if (vb) {
+        const vbW = parseFloat(vb[1]);
+        const vbH = parseFloat(vb[2]);
+        if (vbH > 0 && vbW >= vbH * 2.2) return true;
+      }
+    }
+    return false;
   },
 
   _isDarkMonochromeSvgDataUri(src) {
@@ -355,7 +370,8 @@ export const inlineLogoMethods = {
       ctx.drawImage(img, 0, 0, PROBE_SIZE, PROBE_SIZE);
       const data = ctx.getImageData(0, 0, PROBE_SIZE, PROBE_SIZE).data;
 
-      const isDarkMono = isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg);
+      const isWideWordmark = !isSmallIcon && ((h > 0 && w >= h * 2.2) || (nh > 0 && nw >= nh * 2.2));
+      const isDarkMono = isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWordmark);
       this._setCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg, isDarkMono);
       if (isDarkMono) {
         if (!this._isOnDarkSurface) this._ensurePostPaintMixins();

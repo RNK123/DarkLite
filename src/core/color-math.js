@@ -251,14 +251,16 @@ export class ThemeTransformer {
           const lift = this.hoverLiftRgb;
           return [lift[0], lift[1], lift[2], clamp(a, 0.02, 0.20)];
         }
-        // Preserve low-alpha chromatic accent tints (e.g. active tabs/pills like `rgba(125,211,252,0.14)`
-        // or `bg-blue-500/15`): darkening the RGB at low alpha turns the highlight invisible or darker
-        // than its container. Keep/lift lightness so the tint stays cleanly visible over dark surfaces.
-        if (C >= 0.03 && a <= 0.24) {
-          const tintL = clamp(L < 0.45 ? 0.66 : Math.max(L, 0.62), 0.62, 0.86);
+        // Preserve low-alpha chromatic accent tints (e.g. active tabs/pills like `rgba(125,211,252,0.14)`,
+        // `bg-blue-500/15`, or chart legend swatches at `0.25`–`0.35` alpha): darkening the RGB at low
+        // alpha turns the highlight invisible or darker than its container. Keep/lift lightness so the
+        // tint stays cleanly visible over dark surfaces while keeping white text readable.
+        if (C >= 0.03 && a <= 0.355) {
+          const maxTintL = a > 0.245 ? 0.78 : 0.86;
+          const tintL = clamp(L < 0.45 ? 0.66 : Math.max(L, 0.62), 0.62, maxTintL);
           const tintCScale = C > 0.18 ? (0.18 / C) : 0.96;
           const tintRgb = this._applyPostFilter(oklabToRgb255Gamut(tintL, oa * tintCScale, ob * tintCScale));
-          return [tintRgb[0], tintRgb[1], tintRgb[2], clamp(a, 0.02, 0.24)];
+          return [tintRgb[0], tintRgb[1], tintRgb[2], clamp(a, 0.02, 0.355)];
         }
       }
       const chromaWeight = clamp((C - 0.055) / 0.11, 0, 1);
@@ -437,7 +439,9 @@ export class ThemeTransformer {
         }
       }
       if (C > 0.055) {
-        outL = clamp(L > 0.72 ? 0.56 - (L - 0.72) * 0.35 : Math.max(0.46, L * 1.05), 0.42, 0.66);
+        const minBorderL = a <= 0.52 ? 0.64 : 0.46;
+        const maxBorderL = a <= 0.52 ? 0.76 : 0.66;
+        outL = clamp(L > 0.72 ? Math.max(minBorderL, 0.56 - (L - 0.72) * 0.35) : Math.max(minBorderL, L * 1.05), 0.42, maxBorderL);
         outA = oa * 0.88;
         outB = ob * 0.88;
       } else if (L >= 0.72) {

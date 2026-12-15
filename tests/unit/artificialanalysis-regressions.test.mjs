@@ -954,4 +954,14 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
       globalThis.window = origWin;
     }
   });
+
+  it('preserves visibility of translucent chromatic legend swatches (alpha 0.25 bg, 0.4 border)', () => {
+    const [br, bg, bb, ba] = tr.transformRgba(34, 197, 94, 0.25, 1 /* ROLE.BG */);
+    assert.ok(bg >= 150, `0.25-alpha chromatic green tint must stay lifted for dark-surface visibility, got rgba(${br},${bg},${bb},${ba})`);
+    assert.ok(Math.abs(ba - 0.25) < 0.01, `alpha should be preserved (~0.25), got ${ba}`);
+
+    const [er, eg, eb, ea] = tr.transformRgba(34, 197, 94, 0.4, 4 /* ROLE.BORDER */);
+    assert.ok(eg >= 150, `0.4-alpha chromatic green border must stay lifted for visibility, got rgba(${er},${eg},${eb},${ea})`);
+    assert.ok(Math.abs(ea - 0.4) < 0.01, `border alpha should be preserved (~0.4), got ${ea}`);
+  });
 });

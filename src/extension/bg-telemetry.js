@@ -8,12 +8,23 @@ import {
 } from '../core/telemetry.js';
 import { storageGetKeys, storageSetObj } from './storage.js';
 
-const FLUSH_DELAY_MS = 8000;
+const FLUSH_DELAY_MS = 30000;
+const FLUSH_BATCH_SIZE = 8;
 
 let state = null;
 let loadPromise = null;
 let flushTimer = 0;
 let dirty = false;
+let pendingNormalWrites = 0;
+
+function isUrgentSample(sample) {
+  if (!sample || typeof sample !== 'object') return false;
+  if (sample.status === 'error') return true;
+  if (Array.isArray(sample.errors) && sample.errors.length > 0) return true;
+  const m = sample.metrics;
+  if (m && (m.curtainTimeout || m.remoteFailed > 0 || m.initMs >= 120)) return true;
+  return false;
+}
 
 async function ensureLoaded() {
   if (state) return state;
@@ -31,11 +42,21 @@ async function flushNow() {
   flushTimer = 0;
   if (!state || !dirty) return;
   dirty = false;
+  pendingNormalWrites = 0;
   await storageSetObj({ [TELEMETRY_STORE_KEY]: state });
 }
 
-function scheduleFlush() {
+function scheduleFlush(urgent = false) {
   dirty = true;
+  if (urgent) {
+    flushNow();
+    return;
+  }
+  pendingNormalWrites++;
+  if (pendingNormalWrites >= FLUSH_BATCH_SIZE) {
+    flushNow();
+    return;
+  }
   if (flushTimer) return;
   flushTimer = setTimeout(() => {
     flushTimer = 0;
@@ -46,7 +67,7 @@ function scheduleFlush() {
 export async function ingestTelemetryEvent(rawSample) {
   const st = await ensureLoaded();
   const recorded = recordSample(st, rawSample);
-  if (recorded) scheduleFlush();
+  if (recorded) scheduleFlush(isUrgentSample(rawSample));
   return Boolean(recorded);
 }
 
@@ -70,6 +91,7 @@ export async function clearTelemetry() {
   clearTimeout(flushTimer);
   flushTimer = 0;
   dirty = false;
+  pendingNormalWrites = 0;
   state = createEmptyTelemetry();
   loadPromise = Promise.resolve(state);
   await storageSetObj({ [TELEMETRY_STORE_KEY]: state });

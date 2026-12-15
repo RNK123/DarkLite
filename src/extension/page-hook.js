@@ -7,6 +7,8 @@
   const EVT = '__dl_hook__';
   let queued = false;
   let forceDirty = false;
+  let lastAppendSheet = null;
+  let lastAppendLen = -1;
 
   function notifyCssom(force) {
     if (force) forceDirty = true;
@@ -16,6 +18,8 @@
       const f = forceDirty;
       queued = false;
       forceDirty = false;
+      lastAppendSheet = null;
+      lastAppendLen = -1;
       window.dispatchEvent(new CustomEvent(EVT, { detail: f ? 'cssom:force' : 'cssom' }));
     });
   }
@@ -60,8 +64,6 @@
   if (proto) {
     const origInsert = proto.insertRule;
     if (typeof origInsert === 'function') {
-      let lastAppendSheet = null;
-      let lastAppendLen = -1;
       proto.insertRule = function (rule, index) {
         if (this.__dlOwned) return origInsert.call(this, rule, index);
         const needCheck = !(queued && forceDirty);
@@ -79,7 +81,6 @@
         if (isAppend) {
           lastAppendSheet = this;
           lastAppendLen = len + 1;
-          queueMicrotask(() => { if (lastAppendSheet === this) { lastAppendSheet = null; lastAppendLen = -1; } });
         } else {
           lastAppendSheet = null;
           lastAppendLen = -1;

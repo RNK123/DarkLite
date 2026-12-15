@@ -1,5 +1,6 @@
 // Extension content script glue (works identically on Chromium MV3 & Firefox MV3).
 import { DEFAULT_CONFIG, mergeConfig, normalizeHost } from '../core/config.js';
+import { resolveSiteState } from '../core/site-rules.js';
 import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
 import { api, STORAGE_KEY, ND_STORE_KEY, storageGet, storageGetKeys, storageSet, sendRuntimeMessage } from './storage.js';
 
@@ -12,8 +13,8 @@ let lastContextTarget = null;
 let lastSyncCacheRaw = '';
 
 async function loadConfig() {
-  const data = await storageGetKeys([STORAGE_KEY, ND_STORE_KEY]);
-  if (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object') ndCache = data[ND_STORE_KEY];
+  const data = await storageGetKeys(IS_TOP ? [STORAGE_KEY, ND_STORE_KEY] : [STORAGE_KEY]);
+  if (IS_TOP && data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object') ndCache = data[ND_STORE_KEY];
   return mergeConfig(data && data[STORAGE_KEY]);
 }
 
@@ -191,90 +192,198 @@ async function toggleContextElementRule(srcUrl) {
 // Guard against running on non-HTML XML/SVG documents (e.g. raw RSS feeds or standalone SVG files)
 const isHtmlDoc = !document.contentType || /html|xhtml/i.test(document.contentType);
 
+function clearBootCurtain() {
+  if (window.__dlBootTimer) {
+    clearTimeout(window.__dlBootTimer);
+    window.__dlBootTimer = 0;
+  }
+  const b = window.__dlBootCurtain;
+  if (!b) return;
+  window.__dlBootCurtain = null;
+  if (typeof b.replaceSync === 'function' && 'adoptedStyleSheets' in document) {
+    try {
+      window.__dlSettingAdopted = true;
+      const cur = document.adoptedStyleSheets;
+      const next = [];
+      if (cur) for (let i = 0; i < cur.length; i++) if (cur[i] !== b) next.push(cur[i]);
+      document.adoptedStyleSheets = next;
+    } catch {} finally {
+      window.__dlSettingAdopted = false;
+    }
+  } else if (b.parentNode) {
+    try { b.parentNode.removeChild(b); } catch {}
+  }
+}
+
 if (isHtmlDoc && !window.__darkliteStarted) {
   window.__darkliteStarted = true;
 
-  document.addEventListener('contextmenu', (e) => {
-    try {
-      lastContextTarget = e.target && e.target.nodeType === 1 ? new WeakRef(e.target) : null;
-    } catch {
-      lastContextTarget = null;
-    }
-  }, true);
-
+  const pageHost = normalizeHost(location.hostname);
   let lastSentTabSig = '';
-  const engine = new DarkLiteEngine({
-    fetchCss: async (url, themeHash) => {
-      const resp = await sendRuntimeMessage({ type: 'FETCH_CSS', url, themeHash });
-      if (resp && (typeof resp.css === 'string' || resp.compiledCss !== undefined)) return resp;
-      // Fallback for CORS-enabled SVG/CSS assets if background worker filters content-type
-      try {
-        const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
-        if (r.ok) {
-          const css = await r.text();
-          if (css && css.length < 2500000) return { css };
-        }
-      } catch {}
-      return null;
-    },
-    cacheCompiledCss: (url, themeHash, compiledCss) => {
-      sendRuntimeMessage({ type: 'CACHE_CSS', url, themeHash, compiledCss });
-    },
-    probeImage: (req) => sendRuntimeMessage({ type: 'PROBE_IMAGE', ...req }),
-    getHostDarkHint,
-    setHostDarkHint,
-    onStateChange: (state) => {
-      if (!IS_TOP || !state) return;
-      const sig = `${state.active ? 1 : 0}|${state.status}|${state.reason}`;
-      if (sig === lastSentTabSig) return;
-      // Manifest default icon is already ON with empty badge; skip initial wake-SW IPC when in default active state!
-      if (!lastSentTabSig && state.active && state.status === 'active' && state.reason === 'active') {
-        lastSentTabSig = sig;
-        return;
-      }
+  let engine = null;
+  let contextMenuAttached = false;
+  let latestConfig = null;
+  let skipState = null;
+
+  const reportTabState = (state) => {
+    if (!IS_TOP || !state) return;
+    const sig = `${state.active ? 1 : 0}|${state.status}|${state.reason}`;
+    if (sig === lastSentTabSig) return;
+    // Manifest default icon is already ON with empty badge; skip initial wake-SW IPC when in default active state!
+    if (!lastSentTabSig && state.active && state.status === 'active' && state.reason === 'active') {
       lastSentTabSig = sig;
-      sendRuntimeMessage({
-        type: 'TAB_STATE',
-        state: { active: state.active, status: state.status, reason: state.reason },
-      });
-    },
-  });
+      return;
+    }
+    lastSentTabSig = sig;
+    sendRuntimeMessage({
+      type: 'TAB_STATE',
+      state: { active: state.active, status: state.status, reason: state.reason },
+    });
+  };
+
+  const ensureContextMenu = () => {
+    if (contextMenuAttached) return;
+    contextMenuAttached = true;
+    document.addEventListener('contextmenu', (e) => {
+      try {
+        lastContextTarget = e.target && e.target.nodeType === 1 ? new WeakRef(e.target) : null;
+      } catch {
+        lastContextTarget = null;
+      }
+    }, true);
+  };
+
+  const getEngine = () => {
+    if (engine) return engine;
+    ensureContextMenu();
+    engine = new DarkLiteEngine({
+      fetchCss: async (url, themeHash) => {
+        const resp = await sendRuntimeMessage({ type: 'FETCH_CSS', url, themeHash });
+        if (resp && (typeof resp.css === 'string' || resp.compiledCss !== undefined)) return resp;
+        // Fallback for CORS-enabled SVG/CSS assets if background worker filters content-type
+        try {
+          const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+          if (r.ok) {
+            const css = await r.text();
+            if (css && css.length < 2500000) return { css };
+          }
+        } catch {}
+        return null;
+      },
+      cacheCompiledCss: (url, themeHash, compiledCss) => {
+        sendRuntimeMessage({ type: 'CACHE_CSS', url, themeHash, compiledCss });
+      },
+      probeImage: (req) => sendRuntimeMessage({ type: 'PROBE_IMAGE', ...req }),
+      getHostDarkHint,
+      setHostDarkHint,
+      onStateChange: reportTabState,
+    });
+    return engine;
+  };
+
+  const resolveSkipState = (cfg, bootSkipReason) => {
+    const prefersDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    const site = resolveSiteState(cfg, pageHost, { prefersDark });
+    if (!site.active) {
+      return { status: 'disabled', reason: site.reason, mode: site.theme.mode };
+    }
+    if (
+      (bootSkipReason === 'native-dark-cache' || bootSkipReason === 'native-dark') &&
+      site.theme.autoDetectDark &&
+      site.reason !== 'site-forced'
+    ) {
+      return { status: 'native-dark', reason: bootSkipReason, mode: site.theme.mode };
+    }
+    return null;
+  };
+
+  const getLightweightState = () => {
+    if (engine) return engine.getState();
+    const st = skipState || {
+      status: 'disabled',
+      reason: 'disabled',
+      mode: (latestConfig && latestConfig.mode) || DEFAULT_CONFIG.mode,
+    };
+    return {
+      active: false,
+      host: pageHost,
+      status: st.status,
+      reason: st.reason,
+      mode: st.mode,
+      metrics: {
+        initMs: 0,
+        sheets: 0,
+        rules: 0,
+        deltaBytes: 0,
+        cacheHits: 0,
+        remoteFailed: 0,
+        curtainTimeout: false,
+      },
+    };
+  };
 
   // 1. Synchronous zero-FOUC curtain + synchronous warm start from sessionStorage (eliminates storage IPC waterfall!)
+  const bootState = window.__dlBootState;
+  const bootSkipReason = bootState && bootState.skip ? String(bootState.reason || '') : '';
   const cached = readSyncCache();
   let startedFromCache = false;
-  if (cached) {
-    if (document.readyState !== 'complete') {
-      engine.applyEarlyCurtain(cached);
-    }
-    if (cached.brightness !== undefined) {
-      startedFromCache = true;
-      try {
-        engine.start(cached);
-      } catch (err) {
-        startedFromCache = false;
-        if (typeof engine._recordError === 'function') engine._recordError('start-cache', err);
+  if (bootSkipReason) {
+    skipState = {
+      status: bootSkipReason.startsWith('native-dark') ? 'native-dark' : 'disabled',
+      reason: bootSkipReason,
+      mode: (cached && cached.mode) || DEFAULT_CONFIG.mode,
+    };
+  } else if (cached) {
+    const cachedSkip = resolveSkipState(cached, '');
+    if (cachedSkip) {
+      skipState = cachedSkip;
+      clearBootCurtain();
+    } else {
+      const eng = getEngine();
+      if (document.readyState !== 'complete') {
+        eng.applyEarlyCurtain(cached);
+      }
+      if (cached.brightness !== undefined) {
+        startedFromCache = true;
+        try {
+          eng.start(cached);
+        } catch (err) {
+          startedFromCache = false;
+          if (typeof eng._recordError === 'function') eng._recordError('start-cache', err);
+        }
       }
     }
-  } else {
+  } else if (!window.__dlBootCurtain) {
     // Apply default curtain on fresh HTTP(S) top-level and embedded frame navigations before load completes
     const isWebProto = location.protocol === 'http:' || location.protocol === 'https:';
     if ((IS_TOP || isWebProto) && document.readyState !== 'complete') {
-      engine.applyEarlyCurtain(DEFAULT_CONFIG);
+      getEngine().applyEarlyCurtain(DEFAULT_CONFIG);
     }
   }
 
   // 2. Load authoritative config from extension storage
   loadConfig().then((cfg) => {
-    const changed = writeSyncCache(cfg, engine.host);
+    latestConfig = cfg;
+    const changed = writeSyncCache(cfg, pageHost);
+    if (!engine) {
+      const skip = resolveSkipState(cfg, bootSkipReason);
+      if (skip) {
+        skipState = skip;
+        clearBootCurtain();
+        reportTabState({ active: false, status: skip.status, reason: skip.reason });
+        return;
+      }
+    }
+    skipState = null;
+    const eng = getEngine();
     try {
       if (!startedFromCache) {
-        engine.start(cfg);
+        eng.start(cfg);
       } else if (changed) {
-        engine.applyConfig(cfg);
+        eng.applyConfig(cfg);
       }
     } catch (err) {
-      if (typeof engine._recordError === 'function') engine._recordError('start', err);
+      if (typeof eng._recordError === 'function') eng._recordError('start', err);
     }
   });
 
@@ -285,11 +394,11 @@ if (isHtmlDoc && !window.__darkliteStarted) {
 
     const flushTelemetry = () => {
       if (telemetrySent) return;
-      if (!engine.host || engine.status === 'probing') return;
+      const st = engine ? engine.getState() : (skipState ? getLightweightState() : null);
+      if (!st || !st.host || st.status === 'probing') return;
       telemetrySent = true;
       clearTimeout(telemetryTimer);
       try {
-        const st = engine.getState();
         sendRuntimeMessage({
           type: 'TELEMETRY_EVENT',
           sample: {
@@ -333,25 +442,52 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   api.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes[STORAGE_KEY]) return;
     const next = mergeConfig(changes[STORAGE_KEY].newValue);
-    writeSyncCache(next, engine.host);
-    engine.applyConfig(next);
+    latestConfig = next;
+    writeSyncCache(next, pageHost);
+    if (engine) {
+      engine.applyConfig(next);
+    } else {
+      const skip = resolveSkipState(next, '');
+      if (skip) {
+        skipState = skip;
+        reportTabState({ active: false, status: skip.status, reason: skip.reason });
+      } else {
+        skipState = null;
+        getEngine().start(next);
+      }
+    }
   });
 
   // 4. Respond to popup / background telemetry, schedule & context menu requests
   api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return false;
     if (msg.type === 'GET_STATE' && IS_TOP) {
-      sendResponse(engine.getState());
+      sendResponse(getLightweightState());
       return false;
     }
     if (msg.type === 'RECHECK_SCHEDULE') {
-      engine.applyConfig(engine.config);
-      if (IS_TOP) sendResponse(engine.getState());
+      if (engine) {
+        engine.applyConfig(engine.config);
+      } else if (latestConfig) {
+        const skip = resolveSkipState(latestConfig, '');
+        if (!skip) {
+          skipState = null;
+          getEngine().start(latestConfig);
+        } else {
+          skipState = skip;
+        }
+      }
+      if (IS_TOP) sendResponse(getLightweightState());
       return false;
     }
     if (msg.type === 'PREVIEW_CONFIG') {
-      engine.applyConfig(mergeConfig(msg.config));
-      if (IS_TOP) sendResponse(engine.getState());
+      const next = mergeConfig(msg.config);
+      latestConfig = next;
+      const hadEngine = !!engine;
+      const eng = getEngine();
+      if (hadEngine) eng.applyConfig(next);
+      else eng.start(next);
+      if (IS_TOP) sendResponse(eng.getState());
       return false;
     }
     if (msg.type === 'TOGGLE_CONTEXT_ELEMENT') {

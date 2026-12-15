@@ -9,10 +9,10 @@
 
 import { mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.js';
 import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
-import { isDarkMonochromeRasterData } from '../core/raster-logo.js';
+import /*@lazy*/ { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
-import { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
-import { UPDATE_ALARM_NAME, getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
+import /*@lazy*/ { ingestTelemetryEvent, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
+import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
 
 try {
   if (typeof globalThis.addEventListener === 'function') {
@@ -26,6 +26,7 @@ try {
 } catch {}
 
 const ALARM_NAME = 'darklite_schedule_tick';
+const UPDATE_ALARM_NAME = 'darklite_update_check';
 const PERSIST_CACHE_NAME = 'darklite-cache-v1';
 const PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PERSIST_MAX_ENTRIES = 260;
@@ -253,14 +254,12 @@ async function resolveCssRequest(url, themeHash) {
   }
   const rawL1Entry = lruGet(rawCache, url);
   const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
-  const [compiledL2, rawL2] = await Promise.all([
-    persistGet('compiled', key),
-    rawL1 === undefined ? persistGet('raw', url) : Promise.resolve(rawL1),
-  ]);
+  const compiledL2 = await persistGet('compiled', key);
   if (compiledL2 !== null) {
     putCompiledCache(key, compiledL2, false);
     return { compiledCss: compiledL2, hasVars: compiledL2.charCodeAt(0) === 2 };
   }
+  const rawL2 = rawL1 !== undefined ? rawL1 : await persistGet('raw', url);
   if (rawL2 !== null) {
     if (rawL1 === undefined) putRawCache(url, rawL2, false);
     return { css: rawL2 };
@@ -476,6 +475,7 @@ function syncContentScripts(cfg, force = false) {
   scriptSyncChain = scriptSyncChain.then(async () => {
     const spec = buildDynamicScriptRules(cfg);
     const specJson = JSON.stringify(spec);
+    if (!force && lastScriptSpecJson && specJson === lastScriptSpecJson) return;
 
     let existing = [];
     try {
@@ -731,10 +731,16 @@ api.storage.onChanged.addListener(async (changes, area) => {
   if (area === 'local') {
     const prev = mergeConfig(changes[STORAGE_KEY].oldValue);
     const next = mergeConfig(changes[STORAGE_KEY].newValue);
-    syncScheduleAlarm(next);
-    syncUpdateAlarm(next);
+    if (JSON.stringify(prev.schedule) !== JSON.stringify(next.schedule)) {
+      syncScheduleAlarm(next);
+    }
+    if ((prev.autoCheckUpdates !== false) !== (next.autoCheckUpdates !== false)) {
+      syncUpdateAlarm(next);
+    }
     await syncContentScripts(next);
-    syncContextMenus(next);
+    if (pickLang(prev.language) !== pickLang(next.language)) {
+      syncContextMenus(next);
+    }
     // If DarkLite was just turned ON globally, hot-inject open matching tabs immediately
     if (!prev.enabled && next.enabled) {
       await hotInjectMatchingTabs(next);

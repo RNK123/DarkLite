@@ -292,9 +292,10 @@ try{
   if(window.sessionStorage)raw=sessionStorage.getItem('__dl_cfg_v1__');
   if(raw){rawCfg=typeof raw==='string'?raw:'';cfg=typeof raw==='string'?JSON.parse(raw):raw;}
 }catch{}
+const skip=(reason)=>{window.__dlBootState={skip:true,reason,rawCfg,cfg};};
 let bg='#181a1b',fg='#e8e6e3',forced=false,autoDetect=true;
 if(cfg&&typeof cfg==='object'){
-  if(cfg.enabled===false)return;
+  if(cfg.enabled===false){skip('global-off');return;}
   let ov=null;
   const ovs=cfg.siteOverrides;
   if(ovs&&typeof ovs==='object'){
@@ -305,17 +306,17 @@ if(cfg&&typeof cfg==='object'){
     }
   }
   if(ov&&typeof ov==='object'){
-    if(ov.enabled===false)return;
+    if(ov.enabled===false){skip('site-excluded');return;}
     if(ov.enabled===true)forced=true;
   }
   if(!forced&&cfg.schedule){
-    if(cfg.schedule.mode==='system'&&!pDark)return;
+    if(cfg.schedule.mode==='system'&&!pDark){skip('schedule-off');return;}
     if(cfg.schedule.mode==='time'){
       const sp=String(cfg.schedule.start||'20:00').split(':'),ep=String(cfg.schedule.end||'07:00').split(':');
       const sm=(+sp[0]||0)*60+(+sp[1]||0),em=(+ep[0]||0)*60+(+ep[1]||0);
       const now=new Date(),cm=now.getHours()*60+now.getMinutes();
       const active=sm===em?true:(sm<em?(cm>=sm&&cm<em):(cm>=sm||cm<em));
-      if(!active)return;
+      if(!active){skip('schedule-off');return;}
     }
   }
   if(!forced){
@@ -323,10 +324,10 @@ if(cfg&&typeof cfg==='object'){
       const inc=cfg.includedSites;
       let ok=false;
       if(Array.isArray(inc)){for(let i=0;i<inc.length;i++)if(hm(h,inc[i])){ok=true;break;}}
-      if(!ok)return;
+      if(!ok){skip('not-included');return;}
     }else{
       const ex=cfg.excludedSites;
-      if(Array.isArray(ex)){for(let i=0;i<ex.length;i++)if(hm(h,ex[i]))return;}
+      if(Array.isArray(ex)){for(let i=0;i<ex.length;i++)if(hm(h,ex[i])){skip('site-excluded');return;}}
     }
   }
   if(cfg.bgColor)bg=cfg.bgColor;
@@ -343,7 +344,7 @@ if(autoDetect&&!forced){
     const hk=(pDark?'1:':'0:')+h;
     try{
       const sr=window.sessionStorage&&sessionStorage.getItem('__dl_nd_v2__');
-      if(sr&&(sr===hk+'|d'||sr.startsWith(hk+'|d|')))return;
+      if(sr&&(sr===hk+'|d'||sr.startsWith(hk+'|d|'))){skip('native-dark-cache');return;}
     }catch{}
   }
   const rt=d.documentElement;
@@ -367,12 +368,12 @@ if(autoDetect&&!forced){
       if(cls&&(dkC.test(cls)||(pDark&&/(?:^|\\s)skin-theme-clientpref-os(?:\\s|$)/i.test(cls))))return true;
       return false;
     };
-    if(checkEl(rt)||checkEl(d.body))return;
+    if(checkEl(rt)||checkEl(d.body)){skip('native-dark');return;}
     try{
       const ms=d.querySelectorAll('meta[name="color-scheme" i]');
       for(let i=0;i<ms.length;i++){
         const c=(ms[i].getAttribute('content')||'').toLowerCase();
-        if(/\\bonly\\s+dark\\b|^dark$/.test(c.trim())||(pDark&&/\\bdark\\b/.test(c)))return;
+        if(/\\bonly\\s+dark\\b|^dark$/.test(c.trim())||(pDark&&/\\bdark\\b/.test(c))){skip('native-dark');return;}
       }
     }catch{}
   }

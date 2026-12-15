@@ -80,6 +80,9 @@ export class DarkLiteEngine {
     this.varSheet = null;
     this.filterSheet = null;
     this.noTransSheet = null;
+    this._noTransRaf = 0;
+    this._noTransTimer = 0;
+    this._lastEarlyHintOk = null;
     this.failedLinks = new WeakSet();
     this.watchedLinks = new WeakSet();
     this.watchedIframes = new WeakSet();
@@ -358,7 +361,15 @@ export class DarkLiteEngine {
     }
 
     const tSheets = performance.now();
-    this._syncAllDocumentSheets();
+    const wasChecked = this.nativeDarkChecked && !this._probeDirty;
+    if (isRetheme) this._hasMajorSheetSynced = false;
+    this._isRetheming = isRetheme;
+    try {
+      this._syncAllDocumentSheets();
+    } finally {
+      this._isRetheming = false;
+    }
+    if (wasChecked) this._probeDirty = false;
     this.metrics.sheetsMs = Math.round((performance.now() - tSheets) * 100) / 100;
     this._reusableSheets = null;
     const hasPendingLinks = this._prefetchPendingLinks();
@@ -524,7 +535,6 @@ export class DarkLiteEngine {
       return;
     }
     this.pendingUiIconScan = false;
-    if (target === this.doc.body) this.inlineEngine.checkedDots = new WeakSet();
     this.inlineEngine.scheduleUiIconScan(target);
   }
 
@@ -561,6 +571,8 @@ export class DarkLiteEngine {
       cancelAnimationFrame(this.batchRaf);
       this.batchRaf = 0;
     }
+    this._clearNoTransCleanup();
+    this._lastEarlyHintOk = null;
     this._teardownGen++;
     this.prefetchedVeilUrls.clear();
     this.urgentMicrotaskQueued = false;
@@ -628,6 +640,8 @@ export class DarkLiteEngine {
 
     this.sheetEntries.clear();
     this.orderedEntries = [];
+    this._hasMajorSheetSynced = false;
+    this._lastSyncMajor = false;
     if (this.varGraph) this.varGraph.reset();
     this.baseSheet = null;
     this._baseLayerName = '';

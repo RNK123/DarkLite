@@ -130,33 +130,55 @@ export const inlineSvgMethods = {
     return kind;
   },
 
-  _isBackdropSvgRoot(svgRoot) {
-    if (!svgRoot) return false;
+  _getBackdropSvgInfo(svgRoot) {
+    if (!svgRoot) return null;
+    if (!this.svgBackdropCache) this.svgBackdropCache = new WeakMap();
+    let rec = this.svgBackdropCache.get(svgRoot);
+    if (rec) return rec;
+    let isBackdrop = false;
     const par = (svgRoot.getAttribute('preserveAspectRatio') || '').toLowerCase();
-    if (par.includes('slice')) return true;
-    const cls = svgRoot.getAttribute('class') || '';
-    if (/(?:^|\s)(?:-z-\d+|z-\[-\d+|backdrop|bg-pattern|hero-bg)(?:\s|$)/i.test(cls)) return true;
-    if (/(?:^|\s)pointer-events-none(?:\s|$)/i.test(cls) && /(?:^|\s)inset-0(?:\s|$)/i.test(cls)) return true;
-    const st = svgRoot.getAttribute('style') || '';
-    if (/z-index\s*:\s*-/i.test(st)) return true;
-    return false;
+    if (par.includes('slice')) isBackdrop = true;
+    else {
+      const cls = svgRoot.getAttribute('class') || '';
+      if (/(?:^|\s)(?:-z-\d+|z-\[-\d+|backdrop|bg-pattern|hero-bg)(?:\s|$)/i.test(cls)) isBackdrop = true;
+      else if (/(?:^|\s)pointer-events-none(?:\s|$)/i.test(cls) && /(?:^|\s)inset-0(?:\s|$)/i.test(cls)) isBackdrop = true;
+      else {
+        const st = svgRoot.getAttribute('style') || '';
+        if (/z-index\s*:\s*-/i.test(st)) isBackdrop = true;
+      }
+    }
+    rec = { isBackdrop, isTonal: null };
+    this.svgBackdropCache.set(svgRoot, rec);
+    return rec;
+  },
+
+  _isBackdropSvgRoot(svgRoot) {
+    const rec = this._getBackdropSvgInfo(svgRoot);
+    return !!(rec && rec.isBackdrop);
   },
 
   _isTonalBackdropSvg(svgRoot) {
-    if (!svgRoot) return false;
-    if (svgRoot.querySelector && svgRoot.querySelector('filter,linearGradient,radialGradient')) return true;
-    const parent = svgRoot.parentElement;
-    if (parent && typeof window !== 'undefined' && window.getComputedStyle) {
-      try {
-        const bg = window.getComputedStyle(parent).backgroundColor;
-        const p = bg ? parseColor(bg) : null;
-        if (p && p[3] >= 0.5) {
-          const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-          if (spread >= 24 && relativeLuminance(p[0], p[1], p[2]) < 0.25) return true;
-        }
-      } catch {}
+    const rec = this._getBackdropSvgInfo(svgRoot);
+    if (!rec) return false;
+    if (rec.isTonal !== null) return rec.isTonal;
+    let tonal = false;
+    if (svgRoot.querySelector && svgRoot.querySelector('filter,linearGradient,radialGradient')) {
+      tonal = true;
+    } else {
+      const parent = svgRoot.parentElement;
+      if (parent && typeof window !== 'undefined' && window.getComputedStyle) {
+        try {
+          const bg = window.getComputedStyle(parent).backgroundColor;
+          const p = bg ? parseColor(bg) : null;
+          if (p && p[3] >= 0.5) {
+            const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+            if (spread >= 24 && relativeLuminance(p[0], p[1], p[2]) < 0.25) tonal = true;
+          }
+        } catch {}
+      }
     }
-    return false;
+    rec.isTonal = tonal;
+    return tonal;
   },
 
   _isBackdropShape(el, svgRoot) {

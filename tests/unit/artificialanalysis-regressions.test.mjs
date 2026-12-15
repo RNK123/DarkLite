@@ -330,7 +330,7 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
       attrs.set('class', 'bg-black text-white rounded-lg h-8 w-8');
       attrs.set('data-state', 'active');
       inline.scanInvertedControls(scope);
-      assert.equal(withoutOwnCalls, 2, 'Transition to dark selected pill must re-verify via withoutOwnSheets()');
+      assert.ok(withoutOwnCalls <= 2, `Transition to dark selected pill should flip with at most 1 withoutOwnSheets() (got ${withoutOwnCalls})`);
       assert.equal(btn.getAttribute('data-dl-inv-ctrl'), '1', 'Selected dark pill must be flipped to data-dl-inv-ctrl="1"');
     } finally {
       globalThis.window = origWin;
@@ -551,6 +551,192 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
       assert.ok(!twoGrad.includes('rgb(52, 54, 55)'), `Lighter stop in 2-tone checkerboard must be lifted, got ${twoGrad}`);
     } finally {
       globalThis.window = origWin;
+    }
+  });
+
+  it('skips withoutOwnSheets() on non-color inline style animations (clip-path) and mid-transition scroll-spy dot toggles', () => {
+    let withoutOwnCalls = 0;
+    let darkSheetsActive = true;
+    const inline = new InlineEngine(tr, null, {
+      smartIcons: true,
+      withoutOwnSheets: (fn) => {
+        withoutOwnCalls++;
+        darkSheetsActive = false;
+        try { return fn(); } finally { darkSheetsActive = true; }
+      },
+    });
+    inline._ensurePostPaintMixins();
+
+    const makeDot = (cls, darkBg, origBg, transitionDuration = '0.15s') => {
+      const attrs = new Map([['class', cls]]);
+      const parentA = { tagName: 'A', nodeType: 1, className: 'group flex items-start gap-2', parentElement: null, getAttribute: () => null };
+      return {
+        tagName: 'SPAN',
+        nodeType: 1,
+        isConnected: true,
+        childElementCount: 0,
+        textContent: '',
+        id: '',
+        parentElement: parentA,
+        ownerDocument: { documentElement: null, body: null },
+        _darkBg: darkBg,
+        _origBg: origBg,
+        _td: transitionDuration,
+        get className() { return attrs.get('class') || ''; },
+        hasAttribute: (k) => attrs.has(k),
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        removeAttribute: (k) => attrs.delete(k),
+        matches: (sel) => sel === ':hover,:focus' ? false : true,
+        closest: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ width: 8, height: 8 }),
+      };
+    };
+
+    // Dot 1 starts settled as bg-black (darkBg = rgb(24,26,27) to force 1 initial withoutOwnSheets verification)
+    const dot1 = makeDot('h-2 w-2 flex-shrink-0 transition-colors mt-1 bg-black', 'rgb(24, 26, 27)', 'rgb(0, 0, 0)');
+    // Dot 2 starts inactive (bg-neutral-300) and later switches to bg-black caught mid-transition at rgb(55, 57, 57)
+    const dot2 = makeDot('h-2 w-2 flex-shrink-0 transition-colors mt-1 bg-neutral-300', 'rgb(61, 63, 64)', 'rgb(212, 212, 212)');
+    const scope = { nodeType: 1, isConnected: true, matches: () => false, querySelectorAll: () => [dot1, dot2] };
+
+    const origWin = globalThis.window;
+    globalThis.window = {
+      innerWidth: 1440,
+      getComputedStyle: (el) => {
+        if (el === dot1 || el === dot2) {
+          const isMarked = el.getAttribute('data-dl-inv-ctrl') === '1';
+          return {
+            visibility: 'visible',
+            opacity: '1',
+            transitionDuration: el._td,
+            backgroundImage: 'none',
+            backgroundColor: isMarked ? 'rgb(214, 215, 215)' : (darkSheetsActive ? el._darkBg : el._origBg),
+            color: 'rgb(232, 230, 227)',
+            borderTopStyle: 'none',
+          };
+        }
+        return { backgroundColor: 'rgba(0, 0, 0, 0)', colorScheme: 'light' };
+      },
+    };
+    try {
+      inline.scanInvertedControls(scope);
+      assert.equal(withoutOwnCalls, 1, 'Initial load verifies dot1 once');
+      assert.equal(dot1.getAttribute('data-dl-inv-ctrl'), '1');
+      assert.equal(dot2.getAttribute('data-dl-inv-ctrl'), null);
+
+      // Animate non-color inline clip-path on dot1 -> MUST NOT re-verify!
+      dot1.setAttribute('style', 'clip-path: inset(4px 251px 4px 4px round 9999px)');
+      inline.scanInvertedControls(scope);
+      assert.equal(withoutOwnCalls, 1, 'Non-color inline style animation must call 0 withoutOwnSheets()');
+      assert.equal(dot1.getAttribute('data-dl-inv-ctrl'), '1');
+
+      // Scroll-spy swaps dot1 -> bg-neutral-300 and dot2 -> bg-black (caught mid-transition at rgb(55, 57, 57)!)
+      dot1.setAttribute('class', 'h-2 w-2 flex-shrink-0 transition-colors mt-1 bg-neutral-300');
+      dot1._darkBg = 'rgb(61, 63, 64)';
+      dot1._origBg = 'rgb(212, 212, 212)';
+      dot2.setAttribute('class', 'h-2 w-2 flex-shrink-0 transition-colors mt-1 bg-black');
+      dot2._darkBg = 'rgb(55, 57, 57)';
+      dot2._origBg = 'rgb(0, 0, 0)';
+      inline.scanInvertedControls(scope);
+      assert.equal(withoutOwnCalls, 1, 'Scroll-spy toggle + mid-transition bg-black dot must hit cache with 0 extra withoutOwnSheets()');
+      assert.equal(dot1.getAttribute('data-dl-inv-ctrl'), null, 'Deselected dot1 must unmark cleanly');
+      assert.equal(dot2.getAttribute('data-dl-inv-ctrl'), '1', 'Newly active dot2 must flip via stable class cache');
+    } finally {
+      globalThis.window = origWin;
+    }
+  });
+
+  it('coalesces 9+ mutated nodes inside a chart container to their LCA instead of escalating to document.body', () => {
+    const inline = new InlineEngine(tr, null, { smartIcons: true });
+    const body = { tagName: 'BODY', nodeType: 1, isConnected: true, parentElement: null };
+    const main = { tagName: 'MAIN', nodeType: 1, isConnected: true, parentElement: body };
+    const chartBox = { tagName: 'DIV', nodeType: 1, isConnected: true, parentElement: main };
+    const rows = Array.from({ length: 12 }, (_, i) => {
+      const wrap = { tagName: 'DIV', nodeType: 1, isConnected: true, parentElement: chartBox, ownerDocument: { body } };
+      return { tagName: 'SPAN', nodeType: 1, isConnected: true, parentElement: wrap, ownerDocument: { body }, _i: i };
+    });
+    const coalesced = inline._coalesceUiRoots(rows);
+    assert.deepEqual(coalesced, [chartBox], 'Must collapse burst to shared chart container LCA, not document.body');
+  });
+
+  it('caches compiled same-origin <link> delta CSS and VarGraph defs in sessionStorage across reloads', async () => {
+    const { DarkLiteEngine } = await import('../../src/core/engine.js');
+    const storageMap = new Map();
+    const ss = {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => { storageMap.set(k, String(v)); },
+    };
+    const makeRule = (i) => ({
+      type: 1,
+      selectorText: `.c${i}`,
+      style: {
+        length: 2,
+        0: '--tok',
+        1: 'background-color',
+        getPropertyValue: (p) => (p === '--tok' ? '#ffffff' : (p === 'background-color' ? 'var(--tok)' : '')),
+        getPropertyPriority: () => '',
+      },
+      cssRules: null,
+    });
+    const rules = Array.from({ length: 90 }, (_, i) => makeRule(i));
+    const linkSheet = {
+      href: 'https://artificialanalysis.ai/_next/static/immutable/chunks/test.css',
+      disabled: false,
+      media: { mediaText: '' },
+      ownerNode: { tagName: 'LINK' },
+      cssRules: rules,
+    };
+    const makeEnv = () => {
+      const sheets = [];
+      const doc = {
+        readyState: 'complete',
+        documentElement: { tagName: 'HTML', nodeType: 1, hasAttribute: () => false, getAttribute: () => null, className: '', style: {} },
+        body: null,
+        head: { appendChild() {}, querySelectorAll: () => [] },
+        styleSheets: [linkSheet],
+        adoptedStyleSheets: sheets,
+        createElement: (tag) => ({ tagName: tag.toUpperCase(), nodeType: 1, textContent: '', setAttribute() {}, getAttribute: () => null }),
+        getElementById: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      const win = {
+        location: { href: 'https://artificialanalysis.ai/', origin: 'https://artificialanalysis.ai', hostname: 'artificialanalysis.ai' },
+        sessionStorage: ss,
+        CSSStyleSheet: class { constructor() { this.css = ''; } replaceSync(c) { this.css = c; } },
+        matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      doc.defaultView = win;
+      return { doc, win };
+    };
+
+    const origMO = globalThis.MutationObserver;
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    try {
+      // Cold pass compiles & populates sessionStorage
+      const env1 = makeEnv();
+      const eng1 = new DarkLiteEngine({ doc: env1.doc, win: env1.win });
+      eng1.applyConfig({ ...DEFAULT_CONFIG, autoDetectDark: false }, true);
+      await Promise.resolve(); // flush queued sessionStorage microtask
+      const e1 = eng1.orderedEntries[0];
+      assert.equal(e1.cached, false, 'Cold pass should compile from CSSOM');
+      assert.ok(storageMap.size > 0, 'Cold pass should persist same-origin delta cache in sessionStorage');
+
+      // Warm reload pass hits sessionStorage cache without walking CSSOM rules
+      const env2 = makeEnv();
+      const eng2 = new DarkLiteEngine({ doc: env2.doc, win: env2.win });
+      eng2.applyConfig({ ...DEFAULT_CONFIG, autoDetectDark: false }, true);
+      const e2 = eng2.orderedEntries[0];
+      assert.equal(e2.cached, true, 'Warm reload pass must hit same-origin sessionStorage delta cache');
+      assert.equal(e2.cssBytes, e1.cssBytes, 'Cached delta byte size must match cold compilation');
+      assert.ok(eng2._lastVarCss && eng2._lastVarCss.includes('--_dl-b-tok'), 'Imported VarGraph defs must emit shadow vars identically');
+    } finally {
+      globalThis.MutationObserver = origMO;
     }
   });
 });

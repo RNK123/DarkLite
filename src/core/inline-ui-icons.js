@@ -207,6 +207,7 @@ export const inlineUiIconMethods = {
         if (dotChecks >= 64 || ((i & 63) === 63 && performance.now() >= dotDeadline)) break;
         const sp = spans[i];
         if (!sp || visited.has(sp) || sp.firstElementChild !== null) continue;
+        if (this.checkedAccentSpans && this.checkedAccentSpans.has(sp)) continue;
         const fc = sp.firstChild;
         if (fc !== null && (fc.nextSibling !== null || fc.nodeType !== 3 || fc.nodeValue.trim().length > 0)) continue;
         dotChecks++;
@@ -278,6 +279,8 @@ export const inlineUiIconMethods = {
     const rect = el.getBoundingClientRect();
     const w = rect.width;
     const h = rect.height;
+    if (w === 0 && h === 0) return false;
+    if (this.checkedAccentSpans) this.checkedAccentSpans.add(el);
     if (w < 3 || w > 16 || h < 3 || h > 16 || Math.abs(w - h) > 4) return false;
     let cs;
     try { cs = window.getComputedStyle(el); } catch { return false; }
@@ -307,7 +310,7 @@ export const inlineUiIconMethods = {
       const tag = el.tagName;
       if (tag === 'IMG' || tag === 'SVG' || tag === 'INPUT' || tag === 'HR' || tag === 'BR') continue;
       const cls = typeof el.className === 'string' ? el.className : '';
-      if (cls && (cls.includes('w-full') || cls.includes('inset-0') || cls.includes('h-px') || cls.includes('w-px'))) continue;
+      if (cls && (cls.includes('w-full') || cls.includes('h-full') || cls.includes('inset-0') || cls.includes('h-px') || cls.includes('w-px') || cls.includes('blur-'))) continue;
       if (!el.getBoundingClientRect) continue;
       const rect = el.getBoundingClientRect();
       if (dotDeadline === 0) dotDeadline = Math.max(deadline, performance.now() + 14.0);

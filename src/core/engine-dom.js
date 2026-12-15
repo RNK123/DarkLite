@@ -747,7 +747,7 @@ export const domMethods = {
     }
 
     this._flushVarSheet();
-    if (sheetsSynced) this._scheduleUiIconScan(this.doc.body);
+    if (sheetsSynced && this._lastSyncMajor !== false) this._scheduleUiIconScan(this.doc.body);
     this.metrics.lastUpdateMs = Math.round((performance.now() - t0) * 100) / 100;
     this._recomputeDeltaMetrics();
   },

@@ -188,13 +188,33 @@ function isInvisibleSideColor(prop, style) {
   return false;
 }
 
+// Known non-color Tailwind v3/v4 utility custom properties (always numeric/length/angle/keyword, never colors).
+// Skipping them in `collectCssomMatchedProps` avoids thousands of wasted `selectorText` + `getPropertyValue` C++ crossings!
+const NON_COLOR_TW_VARS = new Set([
+  '--tw-bg-opacity', '--tw-text-opacity', '--tw-border-opacity', '--tw-divide-opacity',
+  '--tw-placeholder-opacity', '--tw-ring-opacity', '--tw-ring-offset-width',
+  '--tw-translate-x', '--tw-translate-y', '--tw-translate-z', '--tw-rotate',
+  '--tw-skew-x', '--tw-skew-y', '--tw-scale-x', '--tw-scale-y', '--tw-scale-z',
+  '--tw-space-x-reverse', '--tw-space-y-reverse', '--tw-divide-x-reverse', '--tw-divide-y-reverse',
+  '--tw-pan-x', '--tw-pan-y', '--tw-pinch-zoom', '--tw-scroll-snap-strictness',
+  '--tw-ordinal', '--tw-slashed-zero', '--tw-numeric-figure', '--tw-numeric-spacing', '--tw-numeric-fraction',
+  '--tw-blur', '--tw-brightness', '--tw-contrast', '--tw-grayscale', '--tw-hue-rotate', '--tw-invert', '--tw-saturate', '--tw-sepia',
+  '--tw-backdrop-blur', '--tw-backdrop-brightness', '--tw-backdrop-contrast', '--tw-backdrop-grayscale',
+  '--tw-backdrop-hue-rotate', '--tw-backdrop-invert', '--tw-backdrop-opacity', '--tw-backdrop-saturate', '--tw-backdrop-sepia',
+  '--tw-content', '--tw-border-spacing-x', '--tw-border-spacing-y',
+  '--tw-enter-opacity', '--tw-enter-scale', '--tw-enter-rotate', '--tw-enter-translate-x', '--tw-enter-translate-y',
+  '--tw-exit-opacity', '--tw-exit-scale', '--tw-exit-rotate', '--tw-exit-translate-x', '--tw-exit-translate-y',
+]);
+
 const _cssomMatchOut = { n: 0, f: 0 };
 function collectCssomMatchedProps(style) {
   let n = 0, f = 0;
   for (let j = 0, len = style.length; j < len; j++) {
     const p = style[j];
-    if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) _cssomMatchedProps[n++] = p;
-    else {
+    if (p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45) {
+      if (p.charCodeAt(2) === 116 && p.charCodeAt(3) === 119 && p.charCodeAt(4) === 45 && NON_COLOR_TW_VARS.has(p)) continue;
+      _cssomMatchedProps[n++] = p;
+    } else {
       const code = CSSOM_PROP_CODE.get(p);
       if (code !== undefined) { if (code > 0) { _cssomMatchedProps[n++] = p; f |= code >> 1; } else f |= -code; }
     }

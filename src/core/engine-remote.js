@@ -34,8 +34,8 @@ const SHADOW_PREFIX_TO_ROLE = Object.freeze({
 const CACHED_SHADOW_USE_RE = /var\(\s*--_dl-(rb|rt|rr|rs|hb|ht|hr|hs|ob|ot|or|os|[btris])-([a-zA-Z0-9_-]+)/g;
 
 const SESSION_XCSS_KEY = '__dl_xc_v2__';
-const SESSION_XCSS_MAX_ITEM = 200000;
-const SESSION_XCSS_MAX_TOTAL = 500000;
+const SESSION_XCSS_MAX_ITEM = 650000;
+const SESSION_XCSS_MAX_TOTAL = 1400000;
 const SESSION_XCSS_MAX_ENTRIES = 8;
 const VEIL_TIMEOUT_MS = 2000;
 
@@ -151,15 +151,19 @@ export const remoteMethods = {
         this._tryResolveProbe(false);
       } else if (this.active && this.mode === 'dynamic') {
         // Compile immediately (zero 16ms rAF white flash between stylesheet load and first paint!)
-        this._syncAllDocumentSheets();
-        this._flushVarSheet();
-        this._commitAdoptedOrder();
+        const changed = this._syncAllDocumentSheets();
+        if (changed) {
+          this._flushVarSheet();
+          this._commitAdoptedOrder();
+        }
         if (this.curtainSheet && this.doc.readyState !== 'loading' && this.doc.body && !this._hasPendingHeadStylesheets()) {
           this.removeEarlyCurtain();
         }
-        this._scheduleUiIconScan(this.doc.body);
-        if (this.config.autoDetectDark && this.reason !== 'site-forced' && this.doc.body) {
-          this._queueThemeRecheck(false);
+        if (changed) {
+          this._scheduleUiIconScan(this.doc.body);
+          if (this.config.autoDetectDark && this.reason !== 'site-forced' && this.doc.body) {
+            this._queueThemeRecheck(false);
+          }
         }
       } else if (this.status === 'paused-native-dark' && this.doc.body) {
         this._queueThemeRecheck(false);
@@ -233,7 +237,7 @@ export const remoteMethods = {
       let sum = 0;
       for (let i = keys.length - 1; i >= 0; i--) {
         const it = store[keys[i]];
-        const sz = it && typeof it.css === 'string' ? (it.css.length + (it.v ? it.v.length : 0)) : 0;
+        const sz = it && typeof it.css === 'string' ? (it.css.length + (it.v ? it.v.length : 0) + (it.dsz || 0)) : 0;
         if (sum + sz > maxTotal || (keys.length - i) > maxEntries) {
           delete store[keys[i]];
         } else {
@@ -286,6 +290,44 @@ export const remoteMethods = {
       const rec = { css: css || '', v: varCss || '', hv: !!hasVars, t: Date.now() };
       this._writeStorageDeltaStore(this.win.sessionStorage, key, rec, SESSION_XCSS_MAX_TOTAL, SESSION_XCSS_MAX_ENTRIES);
     }
+  },
+
+  _readSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask) {
+    if (!url || !themeHash) return null;
+    const key = 'L|' + themeHash + '|' + priorSeenMask + '|' + (media || '') + '|' + url;
+    try {
+      const ssStore = this._readStorageDeltaStore(this.win.sessionStorage);
+      const rec = ssStore && ssStore[key];
+      if (rec && rec.rc === ruleCount && typeof rec.css === 'string') {
+        return rec;
+      }
+    } catch {}
+    return null;
+  },
+
+  _writeSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask, css, defs, firstLayer, seenMask, stats) {
+    if (!url || !themeHash) return;
+    let defSize = 0;
+    if (defs && defs.length > 0) {
+      for (let i = 0; i < defs.length; i++) {
+        const d = defs[i];
+        defSize += (d[0] ? d[0].length : 0) + (d[1] ? d[1].length : 0) + (d[2] ? d[2].length : 0) + (d[3] ? d[3].length : 0) + 12;
+      }
+    }
+    const totalItem = (css ? css.length : 0) + defSize;
+    if (totalItem > SESSION_XCSS_MAX_ITEM) return;
+    const key = 'L|' + themeHash + '|' + priorSeenMask + '|' + (media || '') + '|' + url;
+    const rec = {
+      rc: ruleCount,
+      css: css || '',
+      d: defs || null,
+      dsz: defSize,
+      fl: firstLayer || '',
+      sm: seenMask || 0,
+      st: stats ? [stats.totalRules || 0, stats.rewrittenRules || 0, stats.skippedRules || 0] : [0, 0, 0],
+      t: Date.now(),
+    };
+    this._writeStorageDeltaStore(this.win.sessionStorage, key, rec, SESSION_XCSS_MAX_TOTAL, SESSION_XCSS_MAX_ENTRIES);
   },
 
   _engageRemoteVeil() {

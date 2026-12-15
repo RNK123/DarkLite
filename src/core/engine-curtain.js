@@ -373,7 +373,38 @@ export const curtainMethods = {
     }
   },
 
+  _clearNoTransCleanup() {
+    if (this._noTransRaf) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._noTransRaf);
+      else clearTimeout(this._noTransRaf);
+      this._noTransRaf = 0;
+    }
+    if (this._noTransTimer) {
+      clearTimeout(this._noTransTimer);
+      this._noTransTimer = 0;
+    }
+  },
+
+  _scheduleNoTransCleanup() {
+    this._clearNoTransCleanup();
+    const remove = () => {
+      this._noTransRaf = 0;
+      this._noTransTimer = 0;
+      if (!this.noTransSheet || this._inWithoutOwn) return;
+      if (this.useAdopted) this._removeAdoptedSheet(this.noTransSheet);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this._noTransRaf = requestAnimationFrame(() => {
+        this._noTransRaf = 0;
+        this._noTransTimer = setTimeout(remove, 0);
+      });
+    } else {
+      this._noTransTimer = setTimeout(remove, 16);
+    }
+  },
+
   _withoutOwnSheets(fn) {
+    this._clearNoTransCleanup();
     const curtainEls = [];
     const byId = this.doc.getElementById(CURTAIN_ID);
     if (byId) curtainEls.push(byId);
@@ -389,7 +420,7 @@ export const curtainMethods = {
     const hadOwned = prevAdopted.length > 0 || !!savedCurtainSheet;
 
     // Curtain/veil sheets ALREADY declare `transition: none !important` on all elements,
-    // so detaching & restoring ONLY curtain/veil sheets needs ZERO `noTransSheet` and ZERO forced `offsetWidth` layout!
+    // so detaching & restoring ONLY curtain/veil sheets needs ZERO `noTransSheet` and ZERO forced style flush!
     let hasNonCurtain = false;
     for (let i = 0; i < prevAdopted.length; i++) {
       const s = prevAdopted[i];
@@ -428,14 +459,11 @@ export const curtainMethods = {
           restore = [restore[0], this.overlaySheet, ...restore.slice(1)];
         }
         if (noTrans && this.useAdopted) {
+          // Restore DarkLite sheets WITH `noTrans` in a single adoptedStyleSheets write,
+          // deferring `noTrans` removal until after the browser's next frame commit so we avoid
+          // forcing TWO back-to-back full-document style recalculations synchronously!
           this._attachDocumentSheets([...restore, noTrans]);
-          try {
-            // Flush computed style (NOT layout!) so `transition: none` takes effect without triggering full document reflow!
-            if (this.doc.documentElement && this.win.getComputedStyle) {
-              void this.win.getComputedStyle(this.doc.documentElement).transitionDuration;
-            }
-          } catch {}
-          this._attachDocumentSheets(restore);
+          this._scheduleNoTransCleanup();
         } else {
           this._attachDocumentSheets(restore);
         }
@@ -448,7 +476,36 @@ export const curtainMethods = {
   },
 
   _probeEarlyDarkHint() {
-    return this._withoutOwnSheets(() => hasEarlyDarkHint(this.doc, this.win));
+    const root = this.doc && this.doc.documentElement;
+    const sheetsLen = this.doc && this.doc.styleSheets ? this.doc.styleSheets.length : 0;
+    // When zero stylesheets exist yet, `hasEarlyDarkHint()` reads ONLY DOM attributes/meta/inline style
+    // (never `getComputedStyle`), so detaching/re-attaching curtainSheet is completely unnecessary!
+    if (sheetsLen === 0) {
+      return hasEarlyDarkHint(this.doc, this.win);
+    }
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    const hasBody = !!(this.doc && this.doc.body);
+    const rCls = root && typeof root.className === 'string' ? root.className : '';
+    const rSt = root ? (root.getAttribute('style') || '') : '';
+    const last = this._lastEarlyHintOk;
+    if (
+      last &&
+      this.doc && this.doc.readyState === 'loading' &&
+      now - last.ts < 50 &&
+      last.sheetsLen === sheetsLen &&
+      last.hasBody === hasBody &&
+      last.rCls === rCls &&
+      last.rSt === rSt
+    ) {
+      return { isDark: false, reason: '' };
+    }
+    const res = this._withoutOwnSheets(() => hasEarlyDarkHint(this.doc, this.win));
+    if (res && !res.isDark && this.doc && this.doc.readyState === 'loading') {
+      this._lastEarlyHintOk = { ts: now, sheetsLen, hasBody, rCls, rSt };
+    } else {
+      this._lastEarlyHintOk = null;
+    }
+    return res;
   },
 
   _probeNativeDark() {

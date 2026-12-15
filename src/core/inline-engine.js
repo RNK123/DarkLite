@@ -61,9 +61,15 @@ export class InlineEngine {
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
     this.checkedDots = new WeakSet();
+    this.checkedAccentSpans = new WeakSet();
     this.checkedBackdropSig = new WeakMap();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
+    this.invCtrlHistory = new WeakMap();
+    this.invClassCache = new Map();
+    this.invStableClassCache = new Map();
+    this._invClassCacheGen = -1;
+    this._origSurfLumCache = new WeakMap();
     this.extMutatedEls = new WeakSet();
     this.hasCssBgUrl = undefined;
     this.hasInlineBgUrl = false;
@@ -73,6 +79,7 @@ export class InlineEngine {
     this.loadListenedImgs = new WeakSet();
     this.backdropLoadImgs = new WeakSet();
     this.svgKindCache = new WeakMap();
+    this.svgBackdropCache = new WeakMap();
     this.svgTextCache = new Map(); // absUrl -> svgText | null
     this.svgInFlight = new Map();
     this.probeCount = 0;
@@ -264,6 +271,21 @@ export class InlineEngine {
     }
 
     if (roots.length > 8) {
+      // Compute Lowest Common Ancestor (LCA) of the burst so a localized chart/table update
+      // stays scoped to its container instead of rescanning the entire `document.body`!
+      const chain = [];
+      for (let p = roots[0]; p && p.nodeType === 1; p = p.parentElement) chain.push(p);
+      let lcaIdx = 0;
+      for (let i = 1; i < roots.length && lcaIdx < chain.length - 1; i++) {
+        let cur = roots[i];
+        while (cur && cur.nodeType === 1) {
+          const hit = chain.indexOf(cur, lcaIdx);
+          if (hit !== -1) { lcaIdx = hit; break; }
+          cur = cur.parentElement;
+        }
+      }
+      const lca = chain[lcaIdx];
+      if (lca && lca.isConnected) return [lca];
       const body = roots[0].ownerDocument && roots[0].ownerDocument.body;
       return body && body.isConnected ? [body] : roots.slice(0, 8);
     }
@@ -361,6 +383,9 @@ export class InlineEngine {
 
   bumpSheetGen() {
     this.sheetGen++;
+    this.checkedDots = new WeakSet();
+    this.checkedAccentSpans = new WeakSet();
+    this._origSurfLumCache = new WeakMap();
   }
 
   _applyOpts(opts = {}) {
@@ -587,8 +612,9 @@ export class InlineEngine {
         this.checkImage(el);
       }
 
-      let scheduleUi = tag === 'IMG' || tag === 'SVG' || tag === 'CANVAS';
-      if (!scheduleUi && this.smartIcons && el.closest) {
+      const isSvgInternal = tag.charCodeAt(0) >= 97 && el.namespaceURI === 'http://www.w3.org/2000/svg' && tag !== 'svg' && tag !== 'image';
+      let scheduleUi = !isSvgInternal && (tag === 'IMG' || tag === 'SVG' || tag === 'svg' || tag === 'CANVAS');
+      if (!scheduleUi && !isSvgInternal && this.smartIcons && el.closest) {
         if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || tag === 'LABEL' || tag === 'HEADER' || tag === 'NAV') {
           scheduleUi = true;
         } else if (parentChromeCache) {
@@ -629,13 +655,13 @@ export class InlineEngine {
             this.enqueue(d);
           }
         }
-        if (this.smartIcons && typeof el.getElementsByTagName === 'function') {
+        if (this.smartIcons && !isSvgInternal && typeof el.getElementsByTagName === 'function') {
           const imgs = el.getElementsByTagName('img');
           for (let j = 0; j < imgs.length; j++) {
             this.checkImage(imgs[j]);
           }
         }
-        if (!scheduleUi && typeof el.querySelector === 'function') {
+        if (!scheduleUi && !isSvgInternal && typeof el.querySelector === 'function') {
           scheduleUi = !!((this.smartIcons && el.querySelector(UI_CHROME_SELECTOR)) || el.querySelector('img,svg,canvas'));
         }
       }
@@ -812,9 +838,15 @@ export class InlineEngine {
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
     this.checkedDots = new WeakSet();
+    this.checkedAccentSpans = new WeakSet();
     this.checkedBackdropSig = new WeakMap();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
+    this.invCtrlHistory = new WeakMap();
+    this.invClassCache = new Map();
+    this.invStableClassCache = new Map();
+    this._invClassCacheGen = -1;
+    this._origSurfLumCache = new WeakMap();
     this.extMutatedEls = new WeakSet();
     this.hasInlineBgUrl = false;
     this.imgProbeCache = new Map();
@@ -822,6 +854,7 @@ export class InlineEngine {
     this.loadListenedImgs = new WeakSet();
     this.backdropLoadImgs = new WeakSet();
     this.svgKindCache = new WeakMap();
+    this.svgBackdropCache = new WeakMap();
     this.probeCount = 0;
     this.stats = { inlineTouched: 0, iconsInverted: 0 };
     this._onVarUse = this.varGraph ? (n, r) => this.varGraph.addUse(n, r) : null;

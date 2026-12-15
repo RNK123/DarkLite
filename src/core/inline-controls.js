@@ -1,20 +1,24 @@
 // Inverted monochrome selected pills / active buttons (`data-dl-inv-ctrl="1"`) scanner
 // attached to InlineEngine.prototype.
 
+import { ROLE } from './constants.js';
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 
 const INV_CTRL_BUDGET_MS = 6.0;
-const MAX_INV_CTRL_CHECKS = 280;
+const INV_CTRL_AMORTIZE_BUDGET_MS = 14.0;
+const MAX_INV_CTRL_CHECKS = 320;
+const MAX_INV_CLASS_CACHE = 512;
 const INV_CTRL_SELECTOR =
   'button,[role="button"],[role="tab"],[role="option"],[role="radio"],[role="menuitemradio"],' +
   '[aria-selected="true"],[aria-current],[aria-pressed="true"],[aria-checked="true"],' +
   '[data-state="active"],[data-state="on"],[data-state="checked"],[data-active="true"],[data-selected="true"],' +
   'label,a,[class*="active" i],[class*="selected" i],[class*="chip" i],[class*="pill" i],' +
-  '[class*="option" i],[class*="variant" i],[class*="tab" i],[class*="btn" i],' +
-  '[class*="bg-black" i],[class*="bg-zinc-9" i],[class*="bg-neutral-9" i],[class*="bg-gray-9" i],[class*="bg-slate-9" i],' +
-  'td[style*="background" i]:has(a),td[bgcolor]:has(a),div[style*="background" i]:has(> a),' +
+  '[class*="option" i],[class*="variant" i],[class*="tab-" i],[class*="-tab" i],[class~="tab"],[class*="btn" i],' +
+  '[class*="bg-black"],[class*="bg-zinc-9"],[class*="bg-neutral-9"],[class*="bg-gray-9"],[class*="bg-slate-9"],' +
   '[data-dl-inv-ctrl="1"]';
+const HAS_BG_STYLE_RE = /background/i;
+const HAS_COLOR_STYLE_RE = /background|color/i;
 const INV_CTRL_EXCLUDED_TAGS = new Set([
   'HTML', 'BODY', 'HEADER', 'FOOTER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE',
   'FORM', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'PRE', 'CODE',
@@ -122,6 +126,7 @@ export const inlineControlMethods = {
     let p = el.parentElement;
     let depth = 0;
     let baseCanvas = null;
+    let opaqueAncestor = null;
     while (p && p.nodeType === 1 && depth < 16) {
       let bg = null;
       const smap = this.origStyles && this.origStyles.get(p);
@@ -145,6 +150,7 @@ export const inlineControlMethods = {
       if (bg && bg[3] > 0.05) {
         if (bg[3] >= 0.92) {
           baseCanvas = [bg[0], bg[1], bg[2]];
+          opaqueAncestor = p;
           break;
         }
         layers.push(bg);
@@ -174,7 +180,12 @@ export const inlineControlMethods = {
       g = layers[i][1] * a + g * (1 - a);
       b = layers[i][2] * a + b * (1 - a);
     }
-    return relativeLuminance(r, g, b);
+    const lum = relativeLuminance(r, g, b);
+    if (opaqueAncestor && layers.length === 0) {
+      if (!this._origSurfLumCache) this._origSurfLumCache = new WeakMap();
+      this._origSurfLumCache.set(opaqueAncestor, lum);
+    }
+    return lum;
   },
 
   _isEligibleInvControl(el, vw) {
@@ -221,6 +232,21 @@ export const inlineControlMethods = {
     return { hasText, hasSvgIcon, isSolidBadge };
   },
 
+  _invCtrlInlineColorSig(el) {
+    const raw = el.getAttribute('style');
+    if (!raw) return '';
+    if (raw.indexOf('--') !== -1) return raw;
+    if (!HAS_COLOR_STYLE_RE.test(raw)) return '';
+    const st = el.style;
+    if (!st) return raw;
+    const bg = st.backgroundColor || '';
+    const bgi = st.backgroundImage || '';
+    const col = st.color || '';
+    const bc = st.borderColor || '';
+    if (!bg && !bgi && !col && !bc) return '';
+    return bg + ';' + bgi + ';' + col + ';' + bc;
+  },
+
   _invCtrlSig(el) {
     const cls = typeof el.className === 'string' ? el.className : '';
     let ds = el.getAttribute('data-state') || '';
@@ -234,7 +260,7 @@ export const inlineControlMethods = {
       ds + '|' +
       (el.getAttribute('data-active') || '') + '|' +
       (el.getAttribute('data-selected') || '') + '|' +
-      (el.getAttribute('style') || '')
+      this._invCtrlInlineColorSig(el)
     );
   },
 
@@ -274,6 +300,87 @@ export const inlineControlMethods = {
     return base + '|' + svgColor + '|' + sf + '|' + ss;
   },
 
+  _recordInvCtrlHistory(el, sig, sheetGen, inverted, hasBorder) {
+    if (!this.invCtrlHistory) this.invCtrlHistory = new WeakMap();
+    let map = this.invCtrlHistory.get(el);
+    if (!map) {
+      map = new Map();
+      this.invCtrlHistory.set(el, map);
+    } else if (map.size >= 4 && !map.has(sig)) {
+      const firstKey = map.keys().next().value;
+      if (firstKey !== undefined) map.delete(firstKey);
+    }
+    map.set(sig, { sheetGen, inverted, hasBorder: !!hasBorder });
+  },
+
+  _hasInvertedAncestor(el, confirmedSet) {
+    let p = el.parentElement;
+    while (p && p.nodeType === 1) {
+      if ((confirmedSet && confirmedSet.has(p)) || p.getAttribute('data-dl-inv-ctrl') === '1') {
+        return true;
+      }
+      p = p.parentElement;
+    }
+    return false;
+  },
+
+  _findNearestAncestorSurface(el, surfBgCache) {
+    let cur = el.parentElement;
+    for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++, cur = cur.parentElement) {
+      const t = cur.tagName;
+      if (t === 'BODY' || t === 'HTML') break;
+      let cbg = surfBgCache.get(cur);
+      if (cbg === undefined) {
+        try {
+          const pcs = window.getComputedStyle(cur);
+          cbg = (pcs && pcs.backgroundColor) || '';
+        } catch {
+          cbg = '';
+        }
+        surfBgCache.set(cur, cbg);
+      }
+      if (cbg && cbg !== 'transparent' && cbg !== 'rgba(0, 0, 0, 0)') {
+        return { el: cur, bg: cbg };
+      }
+    }
+    return { el: null, bg: '' };
+  },
+
+  _getInvCtrlStableKey(el, posSelSig, surf) {
+    if (el.id || (el.getAttribute && el.getAttribute('bgcolor') !== null) || this._invCtrlInlineColorSig(el)) return '';
+    const cls = typeof el.className === 'string' ? el.className.trim() : '';
+    if (!cls) return '';
+    const p = el.parentElement;
+    const pTag = p ? p.tagName : '';
+    const surfBg = surf ? surf.bg : '';
+    const needParentCls = surfBg !== '' || !/\bbg-/.test(cls);
+    const pCls = needParentCls && p && typeof p.className === 'string' ? p.className : '';
+    const gp = needParentCls && p ? p.parentElement : null;
+    const gpTag = gp ? gp.tagName : '';
+    const gpCls = gp && typeof gp.className === 'string' ? gp.className : '';
+    return el.tagName + '|' + cls + '|' + posSelSig + '|' + pTag + '|' + pCls + '|' + gpTag + '|' + gpCls + '|' + surfBg;
+  },
+
+  _getInvCtrlClassKey(el, posSelSig, bgCss, bgImg, fgCss, info, surf) {
+    if (el.id || (el.getAttribute && el.getAttribute('bgcolor') !== null) || this._invCtrlInlineColorSig(el)) return '';
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const p = el.parentElement;
+    const pTag = p ? p.tagName : '';
+    const surfBg = surf ? surf.bg : '';
+    // When sitting directly on transparent ancestors (no card/popover wrapper) and element declares its own `bg-` utility,
+    // skip volatile parent hover/text classes (e.g. `text-neutral-500` -> `text-black`) so scroll-spy/tabs hit the cache!
+    const needParentCls = surfBg !== '' || !/\bbg-/.test(cls);
+    const pCls = needParentCls && p && typeof p.className === 'string' ? p.className : '';
+    const gp = needParentCls && p ? p.parentElement : null;
+    const gpTag = gp ? gp.tagName : '';
+    const gpCls = gp && typeof gp.className === 'string' ? gp.className : '';
+    const shapeFlag = (info.hasText ? '1' : '0') + (info.hasSvgIcon ? '1' : '0') + (info.isSolidBadge ? '1' : '0');
+    return (
+      el.tagName + '|' + cls + '|' + posSelSig + '|' + bgCss + '|' + bgImg + '|' + fgCss + '|' +
+      shapeFlag + '|' + pTag + '|' + pCls + '|' + gpTag + '|' + gpCls + '|' + surfBg
+    );
+  },
+
   /**
    * Detect compact monochrome black-bg + white-text selected pills, active tabs, and icon-only
    * monochrome controls (e.g. ggsel.net option pills, Vercel/shadcn selected buttons, Changelog `↗`)
@@ -293,29 +400,74 @@ export const inlineControlMethods = {
         candidates.push(el);
       }
     };
+    const addAnchorWrapper = (aEl) => {
+      const p = aEl.parentElement;
+      if (!p || p.nodeType !== 1) return;
+      const pt = p.tagName;
+      if (pt === 'TD' && ((p.getAttribute && p.getAttribute('bgcolor') !== null) || HAS_BG_STYLE_RE.test((p.getAttribute && p.getAttribute('style')) || ''))) {
+        addCandidate(p);
+      } else if (pt === 'DIV' && HAS_BG_STYLE_RE.test((p.getAttribute && p.getAttribute('style')) || '')) {
+        addCandidate(p);
+      } else {
+        const gp = p.parentElement;
+        if (gp && gp.tagName === 'TD' && ((gp.getAttribute && gp.getAttribute('bgcolor') !== null) || HAS_BG_STYLE_RE.test((gp.getAttribute && gp.getAttribute('style')) || ''))) {
+          addCandidate(gp);
+        }
+      }
+    };
     for (let s = 0; s < scopes.length; s++) {
       const r = scopes[s];
       const scope = r && r.nodeType === 9 ? r.body : r;
       if (!scope || scope.nodeType !== 1 || !scope.isConnected) continue;
-      if (scope.matches && scope.matches(INV_CTRL_SELECTOR)) addCandidate(scope);
+      if (scope.matches && scope.matches(INV_CTRL_SELECTOR)) {
+        addCandidate(scope);
+        if (scope.tagName === 'A') addAnchorWrapper(scope);
+      } else if (
+        (scope.tagName === 'TD' && ((scope.getAttribute && scope.getAttribute('bgcolor') !== null) || HAS_BG_STYLE_RE.test((scope.getAttribute && scope.getAttribute('style')) || '')) && scope.querySelector && scope.querySelector('a')) ||
+        (scope.tagName === 'DIV' && HAS_BG_STYLE_RE.test((scope.getAttribute && scope.getAttribute('style')) || '') && scope.querySelector && scope.querySelector(':scope > a'))
+      ) {
+        addCandidate(scope);
+      }
       if (typeof scope.querySelectorAll === 'function') {
         const found = scope.querySelectorAll(INV_CTRL_SELECTOR);
-        for (let i = 0; i < found.length; i++) addCandidate(found[i]);
+        for (let i = 0; i < found.length; i++) {
+          const f = found[i];
+          addCandidate(f);
+          if (f.tagName === 'A') addAnchorWrapper(f);
+        }
       }
     }
     if (candidates.length === 0) return;
 
     const vw = window.innerWidth || 1280;
-    const deadline = performance.now() + INV_CTRL_BUDGET_MS;
+    const tStart = performance.now();
+    const baseDeadline = tStart + INV_CTRL_BUDGET_MS;
+    const amortizeDeadline = tStart + INV_CTRL_AMORTIZE_BUDGET_MS;
     const verifyList = [];
+    const pendingByClassKey = new Map();
+    const surfBgCache = new Map();
     const curGen = this.sheetGen;
+    if (!this.invClassCache || this._invClassCacheGen !== curGen) {
+      this.invClassCache = new Map();
+      this.invStableClassCache = new Map();
+      this._invClassCacheGen = curGen;
+      // Compute tight upper bound for DarkLite-transformed original dark neutral backgrounds (obgLum < 0.095 -> rgb <= 86)
+      let maxLum = 0.08;
+      if (typeof this.transformer.transformRgba === 'function') {
+        const hi = this.transformer.transformRgba(86, 86, 86, 1, ROLE.BG);
+        if (hi) maxLum = Math.min(0.08, relativeLuminance(hi[0], hi[1], hi[2]) + 0.008);
+      }
+      this._darkBgMaxLum = maxLum;
+    }
+    const darkBgMaxLum = this._darkBgMaxLum || 0.08;
     let checks = 0;
 
-    // Fast pre-filter + signature cache BEFORE invoking withoutOwnSheets (0 overhead on stable pills!)
+    // Fast pre-filter + signature/history/class cache BEFORE invoking withoutOwnSheets (0 overhead on stable/toggled pills!)
     for (let i = 0; i < candidates.length; i++) {
+      const deadline = verifyList.length > 0 ? amortizeDeadline : baseDeadline;
       if (checks >= MAX_INV_CTRL_CHECKS || ((checks >= 24 || (i & 31) === 31) && performance.now() >= deadline)) break;
       const el = candidates[i];
-      if (!el.isConnected) continue;
+      if (!el.isConnected || INV_CTRL_EXCLUDED_TAGS.has(el.tagName)) continue;
       const alreadyMarked = el.getAttribute('data-dl-inv-ctrl') === '1';
       const sig = this._invCtrlSig(el);
       const cached = this.invCtrlState.get(el);
@@ -328,24 +480,42 @@ export const inlineControlMethods = {
         continue;
       }
 
+      // Per-element state history cache (0ms O(1) hit when tabs/scroll-spy dots toggle back to a previously verified state!)
+      const hist = this.invCtrlHistory && this.invCtrlHistory.get(el);
+      const hRec = hist && hist.get(sig);
+      if (hRec && hRec.sheetGen === curGen) {
+        const effInv = hRec.inverted && !this._hasInvertedAncestor(el, null);
+        if (effInv) this._markInvertedCtrl(el, !!hRec.hasBorder);
+        else if (alreadyMarked) {
+          el.removeAttribute('data-dl-inv-ctrl');
+          el.removeAttribute('data-dl-inv-bd');
+        }
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: effInv, hasBorder: !!hRec.hasBorder });
+        continue;
+      }
+
+      let strippedMark = false;
       if (alreadyMarked) {
         const info = this._isEligibleInvControl(el, vw);
         if (!info) {
           el.removeAttribute('data-dl-inv-ctrl');
           el.removeAttribute('data-dl-inv-bd');
           this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+          this._recordInvCtrlHistory(el, sig, curGen, false, false);
           continue;
         }
-        checks++;
-        verifyList.push({ el, sig, alreadyMarked: true, hasText: info.hasText, hasSvgIcon: info.hasSvgIcon, isSolidBadge: info.isSolidBadge });
-        continue;
+        // Temporarily strip `data-dl-inv-ctrl` on ONLY this element (no document-wide stylesheet detach!)
+        // so we can read its underlying DarkLite computed bg & immediately reject non-dark states or hit invClassCache!
+        el.removeAttribute('data-dl-inv-ctrl');
+        el.removeAttribute('data-dl-inv-bd');
+        strippedMark = true;
       }
 
       // Check non-layout computed backgroundColor BEFORE `getBoundingClientRect()` inside `_isEligibleInvControl`
       // (eliminates 280+ layout queries on transparent <a> links & unstyled buttons!)
       let cs;
       try { cs = window.getComputedStyle(el); } catch { continue; }
-      if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.2) continue;
+      if (!cs || cs.visibility === 'hidden') continue;
 
       // Visual fingerprint fast-skip: if this element was already verified non-inverted at this sheetGen
       // and neither its rendered bg/fg colors nor any positive selection attribute changed (e.g. hover/focus/
@@ -354,6 +524,7 @@ export const inlineControlMethods = {
       const bgImg = cs.backgroundImage || '';
       const posSelSig = this._invCtrlPosSelSig(el);
       if (
+        !strippedMark &&
         cached &&
         cached.sheetGen === curGen &&
         !cached.inverted &&
@@ -368,20 +539,53 @@ export const inlineControlMethods = {
         }
       }
 
+      // Transition-in-flight stable class cache: when `transition-colors` is mid-interpolation (e.g. scroll-spy
+      // swapping `bg-neutral-300` -> `bg-black` yields mid-transition `rgb(55, 57, 57)` on frame 1!), reuse the
+      // settled non-hover/non-focus verification for the exact same `(tag, class, attrs, surface)` with 0 `withoutOwnSheets()`!
+      const td = cs.transitionDuration;
+      const hasActiveTransition = !!(td && td !== '0s' && td !== '0ms');
+      let isHoverOrFocus = false;
+      if (el.matches) {
+        try { isHoverOrFocus = el.matches(':hover,:focus'); } catch {}
+      }
+      let preSurf = null;
+      let stableKey = '';
+      if (!isHoverOrFocus && this.invStableClassCache && this.invStableClassCache.size > 0 && hasActiveTransition) {
+        preSurf = this._findNearestAncestorSurface(el, surfBgCache);
+        stableKey = this._getInvCtrlStableKey(el, posSelSig, preSurf);
+        if (stableKey) {
+          const stHit = this.invStableClassCache.get(stableKey);
+          if (stHit) {
+            const effInv = stHit.inverted && !this._hasInvertedAncestor(el, null);
+            if (effInv) {
+              this._markInvertedCtrl(el, stHit.hasBorder);
+              this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: stHit.hasBorder });
+            } else {
+              this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
+            }
+            this._recordInvCtrlHistory(el, sig, curGen, effInv, stHit.hasBorder);
+            continue;
+          }
+        }
+      }
+
       if (bgImg && bgImg !== 'none') {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
+        if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
         continue;
       }
 
       const bg = bgCss ? parseColor(bgCss) : null;
       if (!bg || bg[3] < 0.85) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
+        if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
         continue;
       }
       const bgLum = relativeLuminance(bg[0], bg[1], bg[2]);
       const bgSpread = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
-      if (bgLum >= 0.08 || bgSpread >= 26) {
+      if (bgLum >= darkBgMaxLum || bgSpread >= 26) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
+        if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
         continue;
       }
 
@@ -389,6 +593,7 @@ export const inlineControlMethods = {
       if (info === 'unlaid') continue;
       if (!info) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
         continue;
       }
       checks++;
@@ -396,14 +601,81 @@ export const inlineControlMethods = {
       const fgCss = this._invCtrlFgSig(el, cs);
       if (!info.isSolidBadge && !this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36)) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, fgCss, posSelSig });
+        if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
         continue;
       }
 
-      verifyList.push({
+      // Skip elements inside an already-inverted control (they can never be inverted themselves)
+      if (this._hasInvertedAncestor(el, null)) {
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, fgCss, posSelSig });
+        continue;
+      }
+
+      const surf = preSurf || this._findNearestAncestorSurface(el, surfBgCache);
+      if (!stableKey && !isHoverOrFocus) stableKey = this._getInvCtrlStableKey(el, posSelSig, surf);
+
+      // Mathematical strictly-darker-than-canvas fast-path (non-OLED themes only):
+      // In ThemeTransformer, EVERY light/white original background (`L >= 0.50`) maps to `outLum >= transformer.bgLum`.
+      // Only genuine original dark backgrounds (`#000..#141414`) can map strictly below `bgLum * 0.78`!
+      // When sitting directly on the confirmed-light page canvas (`!surf.el`) or on a previously verified light surface,
+      // confirm solid badges (or verified light-neutral text/icon pills) directly with ZERO `withoutOwnSheets()`!
+      if (
+        !this.transformer.isOled &&
+        this.transformer.bgLum > 0.005 &&
+        bgLum < this.transformer.bgLum * 0.78
+      ) {
+        const surfKnownLight = !surf.el || (this._origSurfLumCache && this._origSurfLumCache.get(surf.el) >= 0.30);
+        if (surfKnownLight && (info.isSolidBadge || this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.62, 28))) {
+          let hasBd = false;
+          const bStyle = cs.borderTopStyle;
+          if (bStyle && bStyle !== 'none' && bStyle !== 'hidden') {
+            const bd = cs.borderTopColor ? parseColor(cs.borderTopColor) : null;
+            if (bd && bd[3] >= 0.5 && relativeLuminance(bd[0], bd[1], bd[2]) < 0.18) hasBd = true;
+          }
+          this._markInvertedCtrl(el, hasBd);
+          this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: hasBd });
+          this._recordInvCtrlHistory(el, sig, curGen, true, hasBd);
+          const ck = this._getInvCtrlClassKey(el, posSelSig, bgCss, bgImg, fgCss, info, surf);
+          if (ck && this.invClassCache.size < MAX_INV_CLASS_CACHE) {
+            this.invClassCache.set(ck, { inverted: true, hasBorder: hasBd });
+          }
+          if (stableKey && this.invStableClassCache && this.invStableClassCache.size < MAX_INV_CLASS_CACHE) {
+            this.invStableClassCache.set(stableKey, { inverted: true, hasBorder: hasBd });
+          }
+          continue;
+        }
+      }
+
+      // Cross-element class+surface cache: identical Tailwind/component controls reuse verified pre-DarkLite result with 0 withoutOwnSheets()!
+      const classKey = this._getInvCtrlClassKey(el, posSelSig, bgCss, bgImg, fgCss, info, surf);
+      if (classKey) {
+        const clsHit = this.invClassCache.get(classKey);
+        if (clsHit) {
+          const effInv = clsHit.inverted && !this._hasInvertedAncestor(el, null);
+          if (effInv) {
+            this._markInvertedCtrl(el, clsHit.hasBorder);
+            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: clsHit.hasBorder });
+          } else {
+            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, fgCss, posSelSig });
+          }
+          this._recordInvCtrlHistory(el, sig, curGen, effInv, clsHit.hasBorder);
+          continue;
+        }
+        const pendingRep = pendingByClassKey.get(classKey);
+        if (pendingRep) {
+          if (!pendingRep.peers) pendingRep.peers = [];
+          pendingRep.peers.push({ el, sig, bgCss, bgImg, fgCss, posSelSig });
+          continue;
+        }
+      }
+
+      const item = {
         el, sig, alreadyMarked: false,
         hasText: info.hasText, hasSvgIcon: info.hasSvgIcon, isSolidBadge: info.isSolidBadge,
-        bgCss, bgImg, fgCss, posSelSig,
-      });
+        bgCss, bgImg, fgCss, posSelSig, classKey, stableKey, peers: null,
+      };
+      verifyList.push(item);
+      if (classKey) pendingByClassKey.set(classKey, item);
     }
 
     if (verifyList.length === 0) return;
@@ -464,40 +736,54 @@ export const inlineControlMethods = {
           }
         }
 
-        // Apply final data-dl-inv-ctrl state BEFORE withoutOwnSheets restores sheets & removes noTransSheet!
+        // Apply final data-dl-inv-ctrl state BEFORE withoutOwnSheets restores sheets!
         const confirmedSet = new Set();
         for (let i = 0; i < verifyList.length; i++) {
-          if (confirmed[i]) confirmedSet.add(verifyList[i].el);
-        }
-        for (let i = 0; i < verifyList.length; i++) {
           const item = verifyList[i];
-          const { el, sig } = item;
-          if (!confirmed[i]) {
+          if (item.classKey && this.invClassCache.size < MAX_INV_CLASS_CACHE) {
+            this.invClassCache.set(item.classKey, { inverted: confirmed[i], hasBorder: confirmedBorder[i] });
+          }
+          if (item.stableKey && this.invStableClassCache && this.invStableClassCache.size < MAX_INV_CLASS_CACHE) {
+            this.invStableClassCache.set(item.stableKey, { inverted: confirmed[i], hasBorder: confirmedBorder[i] });
+          }
+          if (confirmed[i]) {
+            confirmedSet.add(item.el);
+            if (item.peers) {
+              for (let k = 0; k < item.peers.length; k++) confirmedSet.add(item.peers[k].el);
+            }
+          }
+        }
+        const applyVerified = (target, isConf, hasBd) => {
+          const { el, sig } = target;
+          if (!isConf) {
             this.invCtrlState.set(el, {
               sig,
               sheetGen: curGen,
               inverted: false,
-              bgCss: item.bgCss,
-              bgImg: item.bgImg,
-              fgCss: item.fgCss,
-              posSelSig: item.posSelSig,
+              bgCss: target.bgCss,
+              bgImg: target.bgImg,
+              fgCss: target.fgCss,
+              posSelSig: target.posSelSig,
             });
-            continue;
+            this._recordInvCtrlHistory(el, sig, curGen, false, false);
+            return;
           }
-          let p = el.parentElement;
-          let ancestorInverted = false;
-          while (p && p.nodeType === 1) {
-            if (confirmedSet.has(p) || p.getAttribute('data-dl-inv-ctrl') === '1') {
-              ancestorInverted = true;
-              break;
-            }
-            p = p.parentElement;
-          }
-          if (!ancestorInverted) {
-            this._markInvertedCtrl(el, confirmedBorder[i]);
-            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: confirmedBorder[i] });
+          if (!this._hasInvertedAncestor(el, confirmedSet)) {
+            this._markInvertedCtrl(el, hasBd);
+            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: hasBd });
+            this._recordInvCtrlHistory(el, sig, curGen, true, hasBd);
           } else {
             this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+            this._recordInvCtrlHistory(el, sig, curGen, false, false);
+          }
+        };
+        for (let i = 0; i < verifyList.length; i++) {
+          const item = verifyList[i];
+          applyVerified(item, confirmed[i], confirmedBorder[i]);
+          if (item.peers) {
+            for (let k = 0; k < item.peers.length; k++) {
+              applyVerified(item.peers[k], confirmed[i], confirmedBorder[i]);
+            }
           }
         }
       } finally {

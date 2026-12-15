@@ -211,6 +211,7 @@ export const sheetMethods = {
     const sources = this._collectSourceSheets();
     const seen = new Set(sources);
     let anyChanged = false;
+    let majorChanged = !this._hasMajorSheetSynced;
 
     // Prune removed stylesheets cleanly
     for (const [src, entry] of this.sheetEntries) {
@@ -218,6 +219,7 @@ export const sheetMethods = {
         this.varGraph.clearSheet(entry.id);
         this.sheetEntries.delete(src);
         anyChanged = true;
+        majorChanged = true;
       }
     }
 
@@ -301,6 +303,10 @@ export const sheetMethods = {
 
       if (this._compileEntry(entry, opts, this.dirtyCssomSheets.has(src), rawStyleText)) {
         anyChanged = true;
+        if (!majorChanged) {
+          const isSmallRuntimeStyle = !!(owner && owner.tagName === 'STYLE' && !entry.crossOrigin && (entry.stats?.rewrittenRules || 0) < 30);
+          if (!isSmallRuntimeStyle) majorChanged = true;
+        }
       }
       if (entry.crossOrigin && !entry.cached && !entry.css && !(entry.cssBytes > 0)) {
         hasUnloadedCrossOrigin = true;
@@ -317,12 +323,16 @@ export const sheetMethods = {
       else if (this.inlineEngine.hasCssBgUrl === undefined) this.inlineEngine.hasCssBgUrl = false;
     }
     if (anyChanged) {
+      this._hasMajorSheetSynced = true;
+      this._lastSyncMajor = majorChanged;
       if (this.doc.readyState === 'loading' || !this.nativeDarkChecked) {
         this._probeDirty = true;
       }
-      if (this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {
+      if (majorChanged && this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {
         this.inlineEngine.bumpSheetGen();
       }
+    } else {
+      this._lastSyncMajor = false;
     }
     return anyChanged;
   },
@@ -414,6 +424,32 @@ export const sheetMethods = {
       const isStyleOwner = !!(owner && owner.tagName === 'STYLE');
       const sheetMedia = src.media ? src.media.mediaText : '';
 
+      // Fast path for same-origin external `<link>` stylesheets (>= 80 rules): reuse cached delta + exported var defs
+      // from sessionStorage across same-tab navigations and reloads (0 CSSOM crossings, ~1ms vs ~95ms!).
+      const canLocalCache = !isStyleOwner && !!src.href && !forceFull && !this._isRetheming && newLen >= 80 && !this._forcedColors && !this.isSubframe && !!this.themeHash;
+      const priorSeenMask = (opts && opts.seen) ? (readSeenMask(opts.seen) & 127) : 0;
+      if (canLocalCache) {
+        const cachedLocal = this._readSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, priorSeenMask);
+        if (cachedLocal) {
+          if (cachedLocal.d && cachedLocal.d.length > 0) {
+            this.varGraph.importSheetDefs(entry.id, cachedLocal.d);
+          }
+          if (cachedLocal.css) this._registerCachedShadowUses(cachedLocal.css);
+          if (cachedLocal.sm && opts && opts.seen) applySeenMask(opts.seen, cachedLocal.sm);
+          entry.ruleCount = newLen;
+          entry.crossOrigin = false;
+          entry.cached = true;
+          const st = cachedLocal.st || [0, 0, 0];
+          entry.stats = { totalRules: st[0], rewrittenRules: st[1], skippedRules: st[2] };
+          entry.firstLayer = cachedLocal.fl || '';
+          entry.cssBytes = cachedLocal.css.length;
+          entry.css = (this.useAdopted && cachedLocal.css.length > 16384) ? '' : cachedLocal.css;
+          this._setEntryDelta(entry, cachedLocal.css, 's');
+          this._clearAppendSheet(entry);
+          return true;
+        }
+      }
+
       // High-speed pure-JS streaming path for medium/large inline <style> sheets (>= 40 rules & >= 4 KB)
       // Small sheets (< 40 rules or < 4 KB) compile via direct CSSOM without even initializing css-text-parser!
       let res;
@@ -473,6 +509,12 @@ export const sheetMethods = {
         entry.appendCss = '';
         entry.appendBytes = 0;
         entry.appendRuleCount = 0;
+      }
+
+      if (canLocalCache && res.crossOriginImports.length === 0 && !(res.stats && res.stats.hasLossyShorthand)) {
+        const defs = this.varGraph.exportSheetDefs(entry.id);
+        const sm = opts && opts.seen ? readSeenMask(opts.seen) : 0;
+        this._writeSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, priorSeenMask, res.css, defs, entry.firstLayer, sm, res.stats);
       }
 
       // Queue any cross-origin @import rules found inside a same-origin sheet

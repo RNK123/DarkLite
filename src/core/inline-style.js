@@ -285,7 +285,9 @@ export const inlineStyleMethods = {
       }
 
       let effRole = isTextClip && (prop === 'background-image' || prop === 'background' || prop === 'background-color') ? ROLE.TEXT : role;
-      if (isMaskIcon && (prop === 'background-color' || prop === 'background')) {
+      if (isSvg && !isSvgText && (prop === 'fill' || prop === 'stop-color') && svgRoot && this._isBackdropSvgRoot(svgRoot)) {
+        effRole = ROLE.BG;
+      } else if (isMaskIcon && (prop === 'background-color' || prop === 'background')) {
         effRole = ROLE.TEXT;
       } else if (isThinBar && (prop === 'background-color' || prop === 'background')) {
         const bp = parseColor(curVal.trim());
@@ -436,6 +438,10 @@ export const inlineStyleMethods = {
       hasDarkPaint = true;
     }
     if (!hasDarkPaint) return false;
+
+    // Avoid O(N) interleaved layout thrashing (`offsetWidth`/`offsetHeight` inside the inline style
+    // write loop) on non-chrome elements (e.g. chart color swatches / legend indicators).
+    if (!el.closest || !el.closest('button,a,[role="button"],summary,label,header,nav')) return false;
 
     const w = wInline || (el.offsetWidth > 0 ? el.offsetWidth : 0);
     const h = hInline || (el.offsetHeight > 0 ? el.offsetHeight : 0);

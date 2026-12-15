@@ -129,6 +129,18 @@ export const inlineSvgMethods = {
     return kind;
   },
 
+  _isBackdropSvgRoot(svgRoot) {
+    if (!svgRoot) return false;
+    const par = (svgRoot.getAttribute('preserveAspectRatio') || '').toLowerCase();
+    if (par.includes('slice')) return true;
+    const cls = svgRoot.getAttribute('class') || '';
+    if (/(?:^|\s)(?:-z-\d+|z-\[-\d+|backdrop|bg-pattern|hero-bg)(?:\s|$)/i.test(cls)) return true;
+    if (/(?:^|\s)pointer-events-none(?:\s|$)/i.test(cls) && /(?:^|\s)inset-0(?:\s|$)/i.test(cls)) return true;
+    const st = svgRoot.getAttribute('style') || '';
+    if (/z-index\s*:\s*-/i.test(st)) return true;
+    return false;
+  },
+
   _isBackdropShape(el, svgRoot) {
     const tagLower = el.tagName.toLowerCase();
     const { w: sw, h: sh } = this._getSvgCoordSize(svgRoot);
@@ -198,6 +210,12 @@ export const inlineSvgMethods = {
         if ((lum < 0.25 && spread < 45) || lum < 0.14) return ROLE.TEXT;
       }
       return 0;
+    }
+
+    // 1b. Decorative full-bleed / negative-z-index backdrop SVGs (e.g. Optima terrace card waves):
+    // treat fills as background surfaces (`ROLE.BG`) so dark card backdrops are never bleached into bright text!
+    if (attr === 'fill' && this._isBackdropSvgRoot(svgRoot)) {
+      return ROLE.BG;
     }
 
     // 2. Preserve complex colorful artistic illustrations untouched

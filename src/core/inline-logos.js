@@ -7,6 +7,7 @@ import { relativeLuminance } from './color-math.js';
 import { isDarkMonochromeRasterData } from './raster-logo.js';
 
 const MAX_SVG_TEXT_CACHE = 128;
+const MAX_LOGO_URL_CACHE = 256;
 const MAX_LOGO_PROBES = 96;
 const EAGER_LOGO_PROBES = 16;
 const PROBE_SIZE = 16;
@@ -62,20 +63,36 @@ export const inlineLogoMethods = {
       return;
     }
 
-    // Fast path 3: eager probe for navbar logos & small UI icons inside buttons/headers (zero flash!)
+    // Fast path 3: reuse cached pixel-probe verdict for repeated URLs (e.g. chart watermarks / table icons)
+    // with ZERO canvas work and WITHOUT consuming `MAX_LOGO_PROBES` budget!
+    const isSvgSrc = /\.svg(?:[?#]|$)/i.test(src);
+    const attrW = parseInt(img.getAttribute('width') || '', 10) || 0;
+    const attrH = parseInt(img.getAttribute('height') || '', 10) || 0;
+    const iw = attrW || img.naturalWidth;
+    const ih = attrH || img.naturalHeight;
+    const isSmallUiIcon = (iw > 0 && ih > 0 && iw <= 48 && ih <= 48) ||
+      (isSvgSrc && iw <= 64 && ih <= 64);
+    const cachedUrlVerdict = this._getCachedLogoVerdict(src, isSmallUiIcon, isSvgSrc);
+    if (cachedUrlVerdict !== undefined) {
+      if (!cachedUrlVerdict) {
+        this.probedImgs.add(img);
+        return;
+      }
+      this._eagerLogoQueue.push(img);
+      if (!this._eagerLogoRafId) {
+        const sched = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+        this._eagerLogoRafId = sched(() => this._flushEagerLogos());
+      }
+      return;
+    }
+
+    // Fast path 4: eager probe for navbar logos & small UI icons inside buttons/headers (zero flash!)
     if (this.probeCount >= MAX_LOGO_PROBES) return;
     if (!img.complete || img.naturalWidth === 0) {
       // Lazy-loaded (`loading="lazy"`) or in-flight image: wait for load event without burning probedImgs!
       this._attachImgLoadListener(img);
       return;
     }
-    // Use HTML attributes / naturalWidth (zero forced layout during init!)
-    const attrW = parseInt(img.getAttribute('width') || '', 10) || 0;
-    const attrH = parseInt(img.getAttribute('height') || '', 10) || 0;
-    const iw = attrW || img.naturalWidth;
-    const ih = attrH || img.naturalHeight;
-    const isSmallUiIcon = (iw > 0 && ih > 0 && iw <= 48 && ih <= 48) ||
-      (/\.svg(?:[?#]|$)/i.test(src) && iw <= 64 && ih <= 64);
     const queued = this.probeCount + this._eagerLogoQueue.length;
     if (queued < EAGER_LOGO_PROBES || (isSmallUiIcon && queued < EAGER_LOGO_PROBES + 16)) {
       // Coalesce eager logo probes into the immediate pre-paint rAF (zero flash AND zero synchronous canvas/layout in activate!)
@@ -249,18 +266,42 @@ export const inlineLogoMethods = {
     this._cachedImageProbe(cacheKey, { url: absUrl, kind: 'logo', isSmallIcon: !!isSmallIcon, isSvgImg: !!isSvgImg }, applyRes);
   },
 
+  _logoUrlCacheKey(resolvedSrc, isSmallIcon, isSvgImg) {
+    if (!resolvedSrc || /^blob:|^data:/i.test(resolvedSrc)) return '';
+    return `${isSmallIcon ? 1 : 0}|${isSvgImg ? 1 : 0}|${resolvedSrc}`;
+  },
+
+  _getCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg) {
+    if (!this.logoUrlCache || this.logoUrlCache.size === 0) return undefined;
+    const key = this._logoUrlCacheKey(resolvedSrc, isSmallIcon, isSvgImg);
+    return key ? this.logoUrlCache.get(key) : undefined;
+  },
+
+  _setCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg, verdict) {
+    if (!this.logoUrlCache) return;
+    const key = this._logoUrlCacheKey(resolvedSrc, isSmallIcon, isSvgImg);
+    if (!key) return;
+    if (this.logoUrlCache.size >= MAX_LOGO_URL_CACHE) {
+      this.logoUrlCache.delete(this.logoUrlCache.keys().next().value);
+    }
+    this.logoUrlCache.set(key, !!verdict);
+  },
+
   _probeLogoNow(img, surfaceCache = null, pendingInverts = null) {
-    if (!img.isConnected || this.probedImgs.has(img) || this.probeCount >= MAX_LOGO_PROBES) return;
+    if (!img.isConnected || this.probedImgs.has(img)) return;
     if (!img.complete || img.naturalWidth === 0) {
       // Lazy-loaded image may report `complete === true && naturalWidth === 0` before network fetch!
       this._attachImgLoadListener(img);
       return;
     }
-    this.probedImgs.add(img);
     const resolvedSrc = img.currentSrc || img.getAttribute('src') || '';
     if (resolvedSrc) {
-      if (/\.(?:jpe?g|avif|bmp)(?:[?#]|$)/i.test(resolvedSrc)) return;
+      if (/\.(?:jpe?g|avif|bmp)(?:[?#]|$)/i.test(resolvedSrc)) {
+        this.probedImgs.add(img);
+        return;
+      }
       if (/^data:image\/svg\+xml/i.test(resolvedSrc) && resolvedSrc.length < 8192) {
+        this.probedImgs.add(img);
         if (this._isDarkMonochromeSvgDataUri(resolvedSrc)) {
           if (pendingInverts) pendingInverts.push(img);
           else this._markInverted(img);
@@ -278,8 +319,28 @@ export const inlineLogoMethods = {
     const inUiChrome = !!(img.closest && img.closest('button,a,header,nav'));
     const isSmallIcon = (w <= 48 && h <= 48) || (isSvgImg && inUiChrome && w <= 64 && h <= 64);
     // Probe small UI icons (e.g. hamburger/chevron .svg/.png) and horizontal navbar logos only
-    if (nw < 4 || nh < 4 || w > 340 || h > 120 || (w * h > 28000)) return;
+    if (nw < 4 || nh < 4 || w > 340 || h > 120 || (w * h > 28000)) {
+      this.probedImgs.add(img);
+      return;
+    }
 
+    const cachedVerdict = this._getCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg);
+    if (cachedVerdict !== undefined) {
+      this.probedImgs.add(img);
+      if (cachedVerdict) {
+        if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
+        if (this._isOnDarkSurface(img, false, surfaceCache)) {
+          if (pendingInverts) pendingInverts.push(img);
+          else this._markInverted(img);
+        } else if (isSmallIcon) {
+          this.probedImgs.delete(img);
+        }
+      }
+      return;
+    }
+
+    if (this.probeCount >= MAX_LOGO_PROBES) return;
+    this.probedImgs.add(img);
     this.probeCount++;
     try {
       if (!this.probeCanvas) {
@@ -294,7 +355,9 @@ export const inlineLogoMethods = {
       ctx.drawImage(img, 0, 0, PROBE_SIZE, PROBE_SIZE);
       const data = ctx.getImageData(0, 0, PROBE_SIZE, PROBE_SIZE).data;
 
-      if (isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg)) {
+      const isDarkMono = isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg);
+      this._setCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg, isDarkMono);
+      if (isDarkMono) {
         if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
         if (this._isOnDarkSurface(img, false, surfaceCache)) {
           if (pendingInverts) pendingInverts.push(img);
@@ -338,7 +401,15 @@ export const inlineLogoMethods = {
   },
 
   _scheduleLogoProbe(img) {
-    if (this.probedImgs.has(img) || this.probeCount >= MAX_LOGO_PROBES) return;
+    if (this.probedImgs.has(img)) return;
+    if (this.probeCount >= MAX_LOGO_PROBES) {
+      const src = img.currentSrc || img.getAttribute('src') || '';
+      const isSvg = /\.svg(?:[?#]|$)/i.test(src);
+      if (this._getCachedLogoVerdict(src, false, isSvg) === undefined &&
+          this._getCachedLogoVerdict(src, true, isSvg) === undefined) {
+        return;
+      }
+    }
     const run = () => this._probeLogoNow(img);
     if (typeof requestIdleCallback === 'function') {
       requestIdleCallback(run, { timeout: 120 });

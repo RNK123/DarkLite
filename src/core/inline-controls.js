@@ -242,9 +242,7 @@ export const inlineControlMethods = {
     if (!this.transformer || typeof this.withoutOwnSheets !== 'function') return;
     if (this.isVeilActive && this.isVeilActive()) return;
     if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
-    const scope = root && root.nodeType === 9 ? root.body : root;
-    if (!scope || scope.nodeType !== 1 || !scope.isConnected) return;
-
+    const scopes = Array.isArray(root) ? root : [root];
     const candidates = [];
     const seen = new Set();
     const addCandidate = (el) => {
@@ -253,10 +251,15 @@ export const inlineControlMethods = {
         candidates.push(el);
       }
     };
-    if (scope.matches && scope.matches(INV_CTRL_SELECTOR)) addCandidate(scope);
-    if (typeof scope.querySelectorAll === 'function') {
-      const found = scope.querySelectorAll(INV_CTRL_SELECTOR);
-      for (let i = 0; i < found.length; i++) addCandidate(found[i]);
+    for (let s = 0; s < scopes.length; s++) {
+      const r = scopes[s];
+      const scope = r && r.nodeType === 9 ? r.body : r;
+      if (!scope || scope.nodeType !== 1 || !scope.isConnected) continue;
+      if (scope.matches && scope.matches(INV_CTRL_SELECTOR)) addCandidate(scope);
+      if (typeof scope.querySelectorAll === 'function') {
+        const found = scope.querySelectorAll(INV_CTRL_SELECTOR);
+        for (let i = 0; i < found.length; i++) addCandidate(found[i]);
+      }
     }
     if (candidates.length === 0) return;
 

@@ -747,35 +747,32 @@ export const inlineBackdropMethods = {
       if (prevSig !== undefined && prevSig === curSrc) continue;
       if (el.getAttribute('data-dl-inv') === '1') continue;
       if (el.getAttribute('data-dl-dim') === '1' && prevSig === curSrc) continue;
-      if (tag === 'IMG' && !el.complete) {
-        this._attachBackdropImgLoadListener(el, null);
-        continue;
-      }
-      if (tag === 'CANVAS' && isExcludedCanvasBackdrop(el)) {
-        this.checkedBackdropSig.set(el, curSrc);
-        continue;
+      if (tag === 'IMG' && !el.complete) { this._attachBackdropImgLoadListener(el, null); continue; }
+      if (tag === 'CANVAS' && isExcludedCanvasBackdrop(el)) { this.checkedBackdropSig.set(el, curSrc); continue; }
+      // Fast-skip tiny icons with explicit HTML width/height attributes BEFORE touching layout!
+      if (tag === 'IMG' || (el.namespaceURI === 'http://www.w3.org/2000/svg' && tag.toLowerCase() === 'svg')) {
+        const wA = el.getAttribute('width') || '', hA = el.getAttribute('height') || '';
+        if (wA && hA && !wA.includes('%') && !hA.includes('%') && parseFloat(wA) > 0 && parseFloat(hA) > 0 && (parseFloat(wA) < 100 || parseFloat(hA) < 50)) {
+          this.checkedBackdropSig.set(el, curSrc); continue;
+        }
       }
       if (!el.getBoundingClientRect) continue;
 
       const bRect = el.getBoundingClientRect();
-      if (bRect.width < 100 || bRect.height < 50) { if (tag === 'CANVAS') observeCanvasResize(this, el); continue; }
-      checks++;
-      mediaChecks++;
+      if (bRect.width < 100 || bRect.height < 50) {
+        if (tag === 'CANVAS') observeCanvasResize(this, el);
+        else if (bRect.width > 0 && bRect.height > 0) this.checkedBackdropSig.set(el, curSrc);
+        continue;
+      }
+      checks++; mediaChecks++;
 
       const container = this._findBackdropContainer(el, bRect);
       if (!container || container.tagName === 'HTML') continue;
-      if (container.tagName === 'BODY' && tag !== 'CANVAS') {
-        const vw = window.innerWidth || 1280;
-        const vh = window.innerHeight || 900;
-        if (bRect.width > vw * 0.95 && bRect.height > vh * 0.95) continue;
-      }
+      if (container.tagName === 'BODY' && tag !== 'CANVAS' && bRect.width > (window.innerWidth || 1280) * 0.95 && bRect.height > (window.innerHeight || 900) * 0.95) continue;
 
       const overlaid = this._findOverlaidLightText(el, bRect, container, true);
-      if (!overlaid) continue;
-      if (this._isOccludedNegativeZ(el)) {
-        this.checkedBackdropSig.set(el, curSrc);
-        continue;
-      }
+      if (!overlaid) { if (tag !== 'CANVAS') this.checkedBackdropSig.set(el, curSrc); continue; }
+      if (this._isOccludedNegativeZ(el)) { this.checkedBackdropSig.set(el, curSrc); continue; }
 
       if (tag === 'IMG' || tag === 'CANVAS') {
         if (tag === 'IMG' && (!el.complete || el.naturalWidth <= 4 || el.naturalHeight <= 4)) {

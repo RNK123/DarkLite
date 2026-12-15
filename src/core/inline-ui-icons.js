@@ -11,6 +11,7 @@ export { UI_CHROME_SELECTOR };
 const UI_ICON_BUDGET_MS = 8.0;
 const MAX_UI_ICON_CHECKS = 650;
 const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
+const INDICATOR_DOT_SELECTOR = '[class*="rounded-full"],[class*="rounded-circle"],[class*="dot" i],[class*="bullet" i]';
 
 const isThinBarDim = (w, h) => (h >= 0.5 && h <= 5 && w >= 6 && w <= 44) || (w >= 0.5 && w <= 5 && h >= 6 && h <= 44);
 const isRoundedRadius = (brStr) => (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
@@ -137,6 +138,7 @@ export const inlineUiIconMethods = {
       const found = scope.querySelectorAll(UI_CHROME_SELECTOR);
       for (let i = 0; i < found.length; i++) containers.push(found[i]);
     }
+
     const deadline = performance.now() + UI_ICON_BUDGET_MS;
     const visited = new Set();
     const surfaceCache = new Map();
@@ -209,6 +211,9 @@ export const inlineUiIconMethods = {
       }
     }
 
+    // (g) Empty dark circular indicator dots outside UI chrome (e.g. timeline bullets `w-3 h-3 rounded-full bg-brand-plum`)
+    this._scanDarkIndicatorDots(scope, surfaceCache, writes, deadline);
+
     // Flush batched DOM mutations in one write phase (zero interleaved style recalculations!)
     for (let i = 0; i < writes.length; i++) {
       const w = writes[i];
@@ -235,6 +240,44 @@ export const inlineUiIconMethods = {
       return true;
     }
     return false;
+  },
+
+  _scanDarkIndicatorDots(scope, surfaceCache, writes, deadline) {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    const dots = scope.querySelectorAll(INDICATOR_DOT_SELECTOR);
+    if (!dots.length) return;
+    let dotChecks = 0;
+    for (let i = 0; i < dots.length; i++) {
+      if (dotChecks >= 120 || ((i & 31) === 31 && performance.now() >= deadline)) break;
+      const el = dots[i];
+      if (!el || !el.isConnected || el.childElementCount > 0 || el.firstChild) continue;
+      if (this.checkedDots && this.checkedDots.has(el)) continue;
+      const tag = el.tagName;
+      if (tag === 'IMG' || tag === 'SVG' || tag === 'INPUT' || tag === 'HR' || tag === 'BR') continue;
+      if (!el.getBoundingClientRect) continue;
+      dotChecks++;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      if (this.checkedDots) this.checkedDots.add(el);
+      if (rect.width < 5 || rect.width > 20 || rect.height < 5 || rect.height > 20 || Math.abs(rect.width - rect.height) > 4) continue;
+      let cs;
+      try { cs = window.getComputedStyle(el); } catch { continue; }
+      if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.1) continue;
+      if (!isRoundedRadius(cs.borderRadius || '')) continue;
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') continue;
+      const bg = cs.backgroundColor ? parseColor(cs.backgroundColor.trim()) : null;
+      if (!bg || bg[3] < 0.5) continue;
+      const lum = relativeLuminance(bg[0], bg[1], bg[2]);
+      if (lum >= 0.055) continue;
+      if (!this._isOnDarkSurface(el, false, surfaceCache)) continue;
+      const spread = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
+      const targetBg = spread >= 24
+        ? (this.transformer.transformCss(cs.backgroundColor, ROLE.TEXT) || this.transformer.textCss)
+        : this.transformer.textCss;
+      if (targetBg && targetBg !== cs.backgroundColor) {
+        writeUiProp(this, writes, el, 'background-color', targetBg);
+      }
+    }
   },
 
   _inspectPseudoBars(el, isChromeSelf, surfaceCache, writes, isSelectedTab = false) {
@@ -350,10 +393,13 @@ export const inlineUiIconMethods = {
     if (isRoundedRadius(cs.borderRadius || '') && w >= 3 && w <= 48 && h >= 3 && h <= 16 && (!cs.backgroundImage || cs.backgroundImage === 'none')) {
       if (w >= 4 && h >= 4 && h <= 14 && this._isDarkNeutralColor(cs.backgroundColor, 0.18, 38, 0.22) && this._isOnDarkSurface(el, false, surfaceCache)) {
         const p = parseColor(cs.backgroundColor.trim());
+        const spread = p ? Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]) : 0;
         const trgb = this.transformer.textRgb;
-        const targetBg = p && p[3] < 0.72
-          ? (trgb ? `rgba(${trgb[0]},${trgb[1]},${trgb[2]},0.44)` : 'rgba(232,230,227,0.44)')
-          : this.transformer.textCss;
+        const targetBg = spread >= 24
+          ? (this.transformer.transformCss(cs.backgroundColor, ROLE.TEXT) || this.transformer.textCss)
+          : (p && p[3] < 0.72
+            ? (trgb ? `rgba(${trgb[0]},${trgb[1]},${trgb[2]},0.44)` : 'rgba(232,230,227,0.44)')
+            : this.transformer.textCss);
         writeUiProp(this, writes, el, 'background-color', targetBg);
         return;
       }

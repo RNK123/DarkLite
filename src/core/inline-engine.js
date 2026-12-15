@@ -60,6 +60,7 @@ export class InlineEngine {
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
+    this.checkedDots = new WeakSet();
     this.checkedBackdropSig = new WeakMap();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
@@ -68,6 +69,7 @@ export class InlineEngine {
     this.hasInlineBgUrl = false;
     this.sheetGen = 0;
     this.imgProbeCache = new Map();
+    this.logoUrlCache = new Map();
     this.loadListenedImgs = new WeakSet();
     this.backdropLoadImgs = new WeakSet();
     this.svgKindCache = new WeakMap();
@@ -299,11 +301,7 @@ export class InlineEngine {
       // Run each phase across all collapsed roots before the next phase to avoid interleaving
       // `withoutOwnSheets()` style invalidations with `getBoundingClientRect()` layout reads.
       const passDeadline = performance.now() + 18.0;
-      for (let i = 0; i < roots.length; i++) {
-        if (!roots[i].isConnected) continue;
-        this.scanInvertedControls(roots[i]);
-        if (i + 1 < roots.length && performance.now() >= passDeadline) break;
-      }
+      this.scanInvertedControls(roots);
       for (let i = 0; i < roots.length; i++) {
         if (!roots[i].isConnected) continue;
         this.scanBrightBackdrops(roots[i]);
@@ -808,12 +806,14 @@ export class InlineEngine {
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
+    this.checkedDots = new WeakSet();
     this.checkedBackdropSig = new WeakMap();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
     this.extMutatedEls = new WeakSet();
     this.hasInlineBgUrl = false;
     this.imgProbeCache = new Map();
+    this.logoUrlCache = new Map();
     this.loadListenedImgs = new WeakSet();
     this.backdropLoadImgs = new WeakSet();
     this.svgKindCache = new WeakMap();

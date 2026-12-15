@@ -47,37 +47,42 @@ export function rgb255ToOklab(r, g, b) {
 // Reusable scratch buffer for linear sRGB gamut output (avoids per-iteration array allocs).
 let _glr = 0, _glg = 0, _glb = 0;
 
+function evalOkLabChroma(L, a, b, s) {
+  const am = a * s, bm = b * s;
+  const l_ = L + 0.3963377774 * am + 0.2158037573 * bm;
+  const m_ = L - 0.1055613458 * am - 0.0638541728 * bm;
+  const s_ = L - 0.0894841775 * am - 1.2914855480 * bm;
+  const l = l_ * l_ * l_, m = m_ * m_ * m_, k = s_ * s_ * s_;
+  const tr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * k;
+  const tg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * k;
+  const tb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * k;
+  if (tr >= -0.0005 && tr <= 1.0005 && tg >= -0.0005 && tg <= 1.0005 && tb >= -0.0005 && tb <= 1.0005) {
+    _glr = tr; _glg = tg; _glb = tb;
+    return true;
+  }
+  return false;
+}
+
 function oklabToLinearGamutInto(L, a, b) {
   if (L <= 0.0005) { _glr = 0; _glg = 0; _glb = 0; return; }
   if (L >= 0.9995) { _glr = 1; _glg = 1; _glb = 1; return; }
 
-  const evalChroma = (s) => {
-    const am = a * s, bm = b * s;
-    const l_ = L + 0.3963377774 * am + 0.2158037573 * bm;
-    const m_ = L - 0.1055613458 * am - 0.0638541728 * bm;
-    const s_ = L - 0.0894841775 * am - 1.2914855480 * bm;
-    const l = l_ * l_ * l_, m = m_ * m_ * m_, k = s_ * s_ * s_;
-    const tr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * k;
-    const tg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * k;
-    const tb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * k;
-    if (tr >= -0.0005 && tr <= 1.0005 && tg >= -0.0005 && tg <= 1.0005 && tb >= -0.0005 && tb <= 1.0005) {
-      _glr = tr; _glg = tg; _glb = tb;
-      return true;
-    }
-    return false;
-  };
-  if (!evalChroma(1)) {
+  if (!evalOkLabChroma(L, a, b, 1)) {
     const L3 = L * L * L;
     _glr = L3; _glg = L3; _glb = L3;
     let lo = 0, hi = 1;
     for (let i = 0; i < 10; i++) {
       const mid = (lo + hi) * 0.5;
-      if (evalChroma(mid)) lo = mid; else hi = mid;
+      if (evalOkLabChroma(L, a, b, mid)) lo = mid; else hi = mid;
     }
   }
   _glr = _glr < 0 ? 0 : _glr > 1 ? 1 : _glr;
   _glg = _glg < 0 ? 0 : _glg > 1 ? 1 : _glg;
   _glb = _glb < 0 ? 0 : _glb > 1 ? 1 : _glb;
+}
+
+function lumRatio(x, y) {
+  return x > y ? (x + 0.05) / (y + 0.05) : (y + 0.05) / (x + 0.05);
 }
 
 /**
@@ -390,7 +395,6 @@ export class ThemeTransformer {
           }
           return [linearToSrgb255(_glr), linearToSrgb255(_glg), linearToSrgb255(_glb), outAlpha];
         }
-        const lumRatio = (x, y) => (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
         let rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
         let lum = relativeLuminance(rgb[0], rgb[1], rgb[2]);
         let ratioBg = lumRatio(lum, this.bgLum);

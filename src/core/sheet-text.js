@@ -8,6 +8,7 @@ import {
   scanCssText,
   scanFlatBodySlice,
   stripInlineComments,
+  detachSlice,
   DF_BG_CLIP,
   DF_MASK,
   DF_SHADOW,
@@ -19,6 +20,8 @@ import {
   DF_BORDER_COLOR,
   DF_BG,
   DF_BORDER_SIDE_MULTI,
+  DF_COLOR_SCHEME,
+  DF_URL,
 } from './css-text-parser.js';
 import {
   BORDER_SIDE_ALL_PROPS,
@@ -425,16 +428,171 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     return crossOriginImports;
   }
 
+  // Fast re-theme path: compile from a body-deduplicated flat template (~15-20x faster than re-scanning 975 KB CSS!)
+  if (preScanned && preScanned.isFlatTemplate) {
+    const { bodies, itemBody, itemSel, itemWrap, layerStatements, imports, skippedCount } = preScanned;
+    stats.totalRules = skippedCount;
+    stats.skippedRules = skippedCount;
+    const bodyCache = new Array(bodies.length);
+    const out = [];
+    let openWrapKey = '';
+    let openWrapStack = null;
+    let openWrapBody = '';
+    const flushWrap = () => {
+      if (openWrapStack) {
+        let inner = openWrapBody;
+        for (let w = openWrapStack.length - 1; w >= 0; w--) {
+          inner = `${openWrapStack[w]}{${inner}}`;
+        }
+        out.push(inner);
+        openWrapKey = '';
+        openWrapStack = null;
+        openWrapBody = '';
+      }
+    };
+    const pushRule = (ruleCss, wrappers) => {
+      if (!wrappers || wrappers.length === 0) {
+        flushWrap();
+        out.push(ruleCss);
+      } else {
+        const wk = wrappers.length === 1 ? wrappers[0] : wrappers.join('\x01');
+        if (wk === openWrapKey) {
+          openWrapBody += ruleCss;
+        } else {
+          flushWrap();
+          openWrapKey = wk;
+          openWrapStack = wrappers;
+          openWrapBody = ruleCss;
+        }
+      }
+    };
+
+    for (let idx = 0; idx < itemBody.length; idx++) {
+      const bIdx = itemBody[idx];
+      const sel = itemSel[idx];
+      const wrappers = itemWrap ? itemWrap[idx] : null;
+      const b = bodies[bIdx];
+      stats.totalRules++;
+
+      let hit = bodyCache[bIdx];
+      if (hit !== undefined) {
+        if (hit === false) {
+          stats.skippedRules++;
+          continue;
+        }
+        if ((!hit.as || seen._all) && (!hit.nc || !isNonCardShadowSelector(sel))) {
+          if (hit.m) applySeenMask(seen, hit.m);
+          stats.rewrittenRules++;
+          pushRule(`${sel}{${hit.b}}`, wrappers);
+          continue;
+        }
+      }
+
+      const hasShadowOnly = (b.dFlags & DF_SHADOW) !== 0;
+      const canMemo = !b.hasVarDef &&
+        b.gFlags === 0 &&
+        (b.dFlags & (DF_STROKE | DF_FILL | DF_COLOR_SCHEME | DF_URL)) === 0 &&
+        (!hasShadowOnly || !isNonCardShadowSelector(sel));
+      let body;
+      if (canMemo) {
+        body = emitDecls(b.decls, sel, wrappers || [], 0, b.dFlags, onVarUse);
+        if (body) {
+          if (body.indexOf('filter:') === -1) {
+            const hasResetWord = body.indexOf('transparent') !== -1 || body.indexOf(':none') !== -1 || body.indexOf(':initial') !== -1 || body.indexOf('currentcolor') !== -1;
+            if (!hasResetWord || seen._all) {
+              bodyCache[bIdx] = {
+                b: body,
+                m: computeBodySeenMask(body, b.dFlags),
+                as: hasResetWord,
+                nc: hasShadowOnly,
+              };
+            }
+          }
+        } else if (!b.hasReset) {
+          bodyCache[bIdx] = false;
+        }
+      } else {
+        body = emitDecls(b.decls, sel, wrappers || [], b.gFlags, b.dFlags, onVarUse);
+      }
+      if (body) {
+        stats.rewrittenRules++;
+        pushRule(`${sel}{${body}}`, wrappers);
+      } else {
+        stats.skippedRules++;
+      }
+    }
+    flushWrap();
+    let css = out.join('');
+    if (layerStatements.length > 0) {
+      css = layerStatements.join('\n') + (css ? '\n' + css : '');
+    }
+    return {
+      css,
+      scanned: null,
+      flatTemplate: preScanned,
+      layerStatements,
+      crossOriginImports: resolveImports(imports),
+      stats,
+    };
+  }
+
   // Single-pass zero-AST direct streaming compiler for stylesheets (handles @media, quotes, comments, nesting):
   // Uses C++ Irregexp next-color O(1) skipping + cross-sheet `transformer._rawBodyCache` deduplication!
   if (!preScanned && cssText) {
     const sharedBodyCache = transformer._rawBodyCache || null;
+    const wantTpl = !!(opts && opts.buildTemplate);
+    let tplOk = wantTpl;
+    const tplBodies = wantTpl ? [] : null;
+    const tplBodyMap = wantTpl ? new Map() : null;
+    const tplItemBody = wantTpl ? [] : null;
+    const tplItemSel = wantTpl ? [] : null;
+    let tplItemWrap = null;
+    let tplSkipped = 0;
+
+    const recordTplRule = (rawKey, flatRes, sel, wrappers, bodyStart, bodyEnd, css) => {
+      if (!tplOk) return;
+      if (tplItemBody.length >= 20000) { tplOk = false; return; }
+      let bIdx = rawKey !== null ? tplBodyMap.get(rawKey) : undefined;
+      if (bIdx === undefined) {
+        if (tplBodies.length >= 2048) { tplOk = false; return; }
+        const parsed = flatRes || scanFlatBodySlice(css, bodyStart, bodyEnd, null, null);
+        if (!parsed) { tplSkipped++; return; }
+        const decls = new Array(parsed.decls.length);
+        for (let k = 0; k < parsed.decls.length; k++) {
+          const d = parsed.decls[k];
+          decls[k] = [detachSlice(d[0]), detachSlice(d[1]), d[2]];
+        }
+        bIdx = tplBodies.length;
+        tplBodies.push({
+          decls,
+          dFlags: parsed.dFlags,
+          gFlags: parsed.gFlags,
+          hasVarDef: parsed.hasVarDef,
+          hasReset: rawKey !== null ? NOOP_RESET_RE.test(rawKey) : true,
+        });
+        if (rawKey !== null) tplBodyMap.set(detachSlice(rawKey), bIdx);
+      }
+      if (wrappers && wrappers.length > 0) {
+        if (!tplItemWrap) tplItemWrap = new Array(tplItemBody.length).fill(null);
+        tplItemWrap.push(wrappers.slice());
+      } else if (tplItemWrap) {
+        tplItemWrap.push(null);
+      }
+      tplItemBody.push(bIdx);
+      tplItemSel.push(detachSlice(sel));
+    };
+
     const streamRes = scanCssText(cssText, {
       skipForcedColors: !(opts && opts.forcedColors),
       onProperty(name, initVal, wrappers) {
+        tplOk = false;
         if (varGraph && !isShadowVar(name)) varGraph.addDef(sheetId, ':root', wrappers, name, initVal, false);
       },
-      emitKeyframes: emitKeyframesList,
+      emitKeyframes(header, frames) {
+        const kf = emitKeyframesList(header, frames);
+        if (kf) tplOk = false;
+        return kf;
+      },
       emitFlatRule(css, selStart, selEnd, noCmInSel, bodyStart, bodyEnd, wrappers) {
         const bodyLen = bodyEnd - bodyStart;
         let rawBody = null;
@@ -445,6 +603,15 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             if (hit === false) {
               stats.totalRules++;
               stats.skippedRules++;
+              if (tplOk) {
+                const bIdx = tplBodyMap.get(rawBody);
+                if (bIdx !== undefined) {
+                  const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
+                  if (sel) recordTplRule(rawBody, null, sel, wrappers, bodyStart, bodyEnd, css);
+                } else {
+                  tplSkipped++;
+                }
+              }
               return '';
             }
             if (!hit.as || seen._all) {
@@ -457,6 +624,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                 }
                 if (hit.m) applySeenMask(seen, hit.m);
                 stats.rewrittenRules++;
+                if (tplOk) recordTplRule(rawBody, null, sel, wrappers, bodyStart, bodyEnd, css);
                 return `${sel}{${hit.b}}`;
               }
             }
@@ -464,20 +632,19 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         const flatRes = scanFlatBodySlice(css, bodyStart, bodyEnd, null, null);
         if (!flatRes) {
-          if (rawBody !== null && sharedBodyCache.size < 2048) sharedBodyCache.set(rawBody, false);
+          if (rawBody !== null && sharedBodyCache.size < 2048) sharedBodyCache.set(detachSlice(rawBody), false);
           return '';
         }
         stats.totalRules++;
         const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
         if (!sel) return '';
+        if (tplOk) recordTplRule(rawBody, flatRes, sel, wrappers, bodyStart, bodyEnd, css);
         const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
         const canCacheBody = rawBody !== null &&
           !flatRes.hasVarDef &&
           flatRes.gFlags === 0 &&
-          (flatRes.dFlags & (DF_STROKE | DF_FILL)) === 0 &&
-          (!hasShadowOnly || !isNonCardShadowSelector(sel)) &&
-          rawBody.indexOf('color-scheme') === -1 && rawBody.indexOf('COLOR-SCHEME') === -1 &&
-          rawBody.indexOf('url(') === -1 && rawBody.indexOf('URL(') === -1;
+          (flatRes.dFlags & (DF_STROKE | DF_FILL | DF_COLOR_SCHEME | DF_URL)) === 0 &&
+          (!hasShadowOnly || !isNonCardShadowSelector(sel));
         let body;
         if (canCacheBody) {
           if (sharedBodyCache.size >= 4096) sharedBodyCache.delete(sharedBodyCache.keys().next().value);
@@ -492,7 +659,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             if (body.indexOf('filter:') === -1) {
               const hasResetWord = body.indexOf('transparent') !== -1 || body.indexOf(':none') !== -1 || body.indexOf(':initial') !== -1 || body.indexOf('currentcolor') !== -1;
               if (!hasResetWord || seen._all) {
-                sharedBodyCache.set(rawBody, {
+                sharedBodyCache.set(detachSlice(rawBody), {
                   b: body,
                   u: capUses,
                   m: computeBodySeenMask(body, flatRes.dFlags),
@@ -502,7 +669,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
               }
             }
           } else if (!NOOP_RESET_RE.test(rawBody)) {
-            sharedBodyCache.set(rawBody, false);
+            sharedBodyCache.set(detachSlice(rawBody), false);
           }
         } else {
           body = emitDecls(flatRes.decls, sel, wrappers, flatRes.gFlags, flatRes.dFlags);
@@ -515,6 +682,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         return '';
       },
       emitParsedRule(selector, parsed, wrappers) {
+        tplOk = false;
         stats.totalRules++;
         const body = emitDecls(parsed.decls, selector, wrappers, parsed.gFlags || 0, parsed.dFlags || 0);
         const childCss = parsed.children ? emitNodes(parsed.children, wrappers, selector) : '';
@@ -530,9 +698,20 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     if (streamRes.layerStatements.length > 0) {
       css = streamRes.layerStatements.join('\n') + (css ? '\n' + css : '');
     }
+    const flatTemplate = tplOk && tplItemBody.length > 0 ? {
+      isFlatTemplate: true,
+      bodies: tplBodies,
+      itemBody: tplItemBody,
+      itemSel: tplItemSel,
+      itemWrap: tplItemWrap,
+      layerStatements: streamRes.layerStatements,
+      imports: streamRes.imports,
+      skippedCount: tplSkipped,
+    } : null;
     return {
       css,
       scanned: null,
+      flatTemplate,
       layerStatements: streamRes.layerStatements,
       crossOriginImports: resolveImports(streamRes.imports),
       stats,

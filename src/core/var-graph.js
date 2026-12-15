@@ -9,15 +9,25 @@ import { transformCustomPropValue } from './css-value.js';
 const VAR_DEP_RE = /var\(\s*(--[a-zA-Z0-9_-]+)/gi;
 const WRAPPED_VAR_RE = /\b(rgba?|hsla?|oklch)\(\s*var\(\s*(--[a-zA-Z0-9_-]+)/gi;
 const ROOT_SEL_RE = /^(?::root|html|body|:host)(?:\s*,\s*(?::root|html|body|:host))*$/i;
+const WRAPPED_ROLES = [
+  null,
+  [ROLE.RGB_BG, ROLE.RGB_TEXT, ROLE.RGB_BORDER, ROLE.RGB_SHADOW],
+  [ROLE.HSL_BG, ROLE.HSL_TEXT, ROLE.HSL_BORDER, ROLE.HSL_SHADOW],
+  [ROLE.OKLCH_BG, ROLE.OKLCH_TEXT, ROLE.OKLCH_BORDER, ROLE.OKLCH_SHADOW],
+];
 
 export class VarGraph {
   constructor() {
-    this.roles = new Map();         // varName -> bitmask of demanded ROLE bits
+    this.roles = new Map();         // varName -> bitmask of demanded ROLE bits (direct + propagated)
+    this._directRoles = new Map();  // varName -> bitmask of directly demanded ROLE bits from addUse()
     this.deps = new Map();          // varName -> Set of referenced varNames inside its raw value
     this.defs = new Map();          // varName -> array of { sheetId, seq, selector, wrappers, gKey, raw, important, wrappedDeps }
     this.sheetDefNames = new Map(); // sheetId -> Set<varName> for O(sheetVars) clearSheet()
     this.dirty = false;
     this._propagated = false;
+    this._rolesNeedRebuild = false;
+    this._cacheKey = '';
+    this._cacheGen = 0;
     this.varCount = 0;
     this._seq = 0;
   }
@@ -26,6 +36,7 @@ export class VarGraph {
     const names = this.sheetDefNames.get(sheetId);
     if (!names) return;
     this.sheetDefNames.delete(sheetId);
+    let removedDep = false;
     for (const name of names) {
       const list = this.defs.get(name);
       if (!list) continue;
@@ -35,11 +46,13 @@ export class VarGraph {
       }
       if (write === 0) {
         this.defs.delete(name);
-        this.deps.delete(name);
+        if (this.deps.delete(name)) removedDep = true;
+        if (!this._directRoles.has(name)) this.roles.delete(name);
       } else if (write !== list.length) {
         list.length = write;
       }
     }
+    if (removedDep) this._rolesNeedRebuild = true;
     this.dirty = true;
     this._propagated = false;
   }
@@ -116,6 +129,10 @@ export class VarGraph {
 
   addUse(varName, role) {
     if (isShadowVar(varName)) return;
+    const prevDirect = this._directRoles.get(varName) || 0;
+    if ((prevDirect & role) !== role) {
+      this._directRoles.set(varName, prevDirect | role);
+    }
     const prev = this.roles.get(varName) || 0;
     if ((prev & role) === role) return;
     this.roles.set(varName, prev | role);
@@ -127,16 +144,29 @@ export class VarGraph {
    * Propagate demanded role bits along `var(--a)` -> `--b` dependency edges (cycle-safe BFS).
    */
   propagate() {
+    if (this._rolesNeedRebuild) {
+      this._rolesNeedRebuild = false;
+      this.roles.clear();
+      for (const [name, mask] of this._directRoles) {
+        this.roles.set(name, mask);
+      }
+      this._propagated = false;
+    }
     if (this._propagated || this.deps.size === 0) {
       this._propagated = true;
       return;
     }
     const queue = [];
+    const inQueue = new Set();
     for (const [name, mask] of this.roles) {
-      if (mask && this.deps.has(name)) queue.push(name);
+      if (mask && this.deps.has(name)) {
+        queue.push(name);
+        inQueue.add(name);
+      }
     }
     for (let head = 0; head < queue.length; head++) {
       const cur = queue[head];
+      inQueue.delete(cur);
       const curMask = this.roles.get(cur) || 0;
       const defs = this.defs.get(cur);
       if (!defs) continue;
@@ -150,13 +180,6 @@ export class VarGraph {
           const dep = wDeps[k + 1];
           if (!wrappedSet) wrappedSet = new Set();
           wrappedSet.add(dep);
-const WRAPPED_ROLES = [
-  null,
-  [ROLE.RGB_BG, ROLE.RGB_TEXT, ROLE.RGB_BORDER, ROLE.RGB_SHADOW],
-  [ROLE.HSL_BG, ROLE.HSL_TEXT, ROLE.HSL_BORDER, ROLE.HSL_SHADOW],
-  [ROLE.OKLCH_BG, ROLE.OKLCH_TEXT, ROLE.OKLCH_BORDER, ROLE.OKLCH_SHADOW],
-];
-
           const wr = WRAPPED_ROLES[kind];
           let addMask = 0;
           if (wr) {
@@ -169,7 +192,10 @@ const WRAPPED_ROLES = [
             const prev = this.roles.get(dep) || 0;
             if ((prev & addMask) !== addMask) {
               this.roles.set(dep, prev | addMask);
-              if (this.deps.has(dep)) queue.push(dep);
+              if (this.deps.has(dep) && !inQueue.has(dep)) {
+                queue.push(dep);
+                inQueue.add(dep);
+              }
             }
           }
         }
@@ -182,7 +208,10 @@ const WRAPPED_ROLES = [
           const prev = this.roles.get(dep) || 0;
           if ((prev & curMask) !== curMask) {
             this.roles.set(dep, prev | curMask);
-            if (this.deps.has(dep)) queue.push(dep);
+            if (this.deps.has(dep) && !inQueue.has(dep)) {
+              queue.push(dep);
+              inQueue.add(dep);
+            }
           }
         }
       }
@@ -206,6 +235,12 @@ const WRAPPED_ROLES = [
   emitCss(transformer, opts = null) {
     this.propagate();
     const emitOpts = opts ? { ...opts, varGraph: this } : { varGraph: this };
+    const cacheKey = `${transformer.hash}|${opts && opts.smartIcons ? 1 : 0}`;
+    if (cacheKey !== this._cacheKey) {
+      this._cacheKey = cacheKey;
+      this._cacheGen++;
+    }
+    const cacheGen = this._cacheGen;
 
     const groups = new Map();
     const pushGroup = (def, declStr) => {
@@ -217,6 +252,19 @@ const WRAPPED_ROLES = [
         entry.body += declStr;
       }
     };
+    const evalDefBit = (def, bit) => {
+      if (def.wrappedDeps) return transformCustomPropValue(def.raw, bit, transformer, null, emitOpts);
+      if (def._cGen !== cacheGen) {
+        def._cGen = cacheGen;
+        def._cMap = new Map();
+      }
+      let outVal = def._cMap.get(bit);
+      if (outVal === undefined) {
+        outVal = transformCustomPropValue(def.raw, bit, transformer, null, emitOpts);
+        def._cMap.set(bit, outVal);
+      }
+      return outVal;
+    };
     let count = 0;
 
     for (const [name, list] of this.defs) {
@@ -226,25 +274,42 @@ const WRAPPED_ROLES = [
       if (list.length === 1) {
         // Fast path (~95% of CSS custom properties have a single definition): zero intermediate row arrays!
         const def = list[0];
+        if (!def.wrappedDeps && def._sGen === cacheGen && def._sMask === mask) {
+          if (def._sDecl) {
+            pushGroup(def, def._sDecl);
+            count += def._sCount;
+          }
+          continue;
+        }
         let declStr = '';
+        let declCount = 0;
         let lr = null;
         let rem = mask;
         while (rem) {
           const bit = rem & -rem;
           rem ^= bit;
-          const outVal = transformCustomPropValue(def.raw, bit, transformer, null, emitOpts);
+          const outVal = evalDefBit(def, bit);
           if (outVal !== null) {
             declStr += `${shadowVarName(name, bit)}:${outVal}${def.important ? '!important' : ''};`;
-            count++;
+            declCount++;
           } else if (bit <= ROLE.SHADOW) {
             if (lr === null) lr = def.raw.trim().toLowerCase();
             if (lr === 'transparent' || lr === 'currentcolor') {
               declStr += `${shadowVarName(name, bit)}:${lr}${def.important ? '!important' : ''};`;
-              count++;
+              declCount++;
             }
           }
         }
-        if (declStr) pushGroup(def, declStr);
+        if (!def.wrappedDeps) {
+          def._sGen = cacheGen;
+          def._sMask = mask;
+          def._sDecl = declStr;
+          def._sCount = declCount;
+        }
+        if (declStr) {
+          pushGroup(def, declStr);
+          count += declCount;
+        }
         continue;
       }
 
@@ -260,7 +325,7 @@ const WRAPPED_ROLES = [
         while (rem) {
           const bit = rem & -rem;
           rem ^= bit;
-          const outVal = transformCustomPropValue(def.raw, bit, transformer, null, emitOpts);
+          const outVal = evalDefBit(def, bit);
           if (outVal !== null) {
             realMask |= bit;
             row.push([bit, outVal, false]);
@@ -352,11 +417,15 @@ const WRAPPED_ROLES = [
 
   reset() {
     this.roles.clear();
+    this._directRoles.clear();
     this.deps.clear();
     this.defs.clear();
     this.sheetDefNames.clear();
     this.dirty = false;
     this._propagated = false;
+    this._rolesNeedRebuild = false;
+    this._cacheKey = '';
+    this._cacheGen++;
     this.varCount = 0;
     this._seq = 0;
   }

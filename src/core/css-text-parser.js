@@ -37,6 +37,7 @@ const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/i;
 // Declaration feature bitmask shared with sheet-engine.js
 export const DF_BG_CLIP = 1, DF_MASK = 2, DF_SHADOW = 4, DF_PAINT_ORDER = 8, DF_STROKE = 16;
 export const DF_FILL = 32, DF_BORDER_SIDE = 64, DF_BORDER_FULL = 128, DF_BORDER_COLOR = 256, DF_BG = 512, DF_BORDER_SIDE_MULTI = 1024;
+export const DF_COLOR_SCHEME = 2048, DF_URL = 4096;
 
 // Unified O(1) property lookup table for flat scanner:
 // positive = color decl (bits >> 4 = DF_* flag), -1 = width, -2 = height, -3 = meta prop
@@ -107,7 +108,7 @@ function maybeScanProp(css, ps, pe) {
 }
 
 // Detach V8 SlicedString (>= 13 chars) so cached AST nodes never pin a multi-MB source stylesheet in heap.
-function detachSlice(s) {
+export function detachSlice(s) {
   if (s.length < 13) return s;
   let out = '';
   for (let i = 0; i < s.length; i += 12) out += s.slice(i, i + 12);
@@ -206,9 +207,9 @@ function pushMetaDecl(decls, prop, val, imp) {
     decls.push([prop, lv, imp]);
     return DF_PAINT_ORDER;
   }
-  if (prop === 'color-scheme' && lv.indexOf('light') !== -1) {
-    decls.push([prop, lv, imp]);
-    return 0;
+  if (prop === 'color-scheme') {
+    if (lv.indexOf('light') !== -1) decls.push([prop, lv, imp]);
+    return DF_COLOR_SCHEME;
   }
   if ((prop === 'mask' || prop === 'mask-image' || prop === '-webkit-mask' || prop === '-webkit-mask-image') &&
       MASK_ICON_VAL_RE.test(val) && lv.indexOf('gradient(') === -1) {
@@ -336,6 +337,9 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
                 decls.push(makeDecl ? makeDecl(prop, val, imp) : [prop, val, imp]);
                 const df = kind >> 4;
                 if (df === DF_BORDER_SIDE && ++borderSideCount >= 2) dFlags |= DF_BORDER_SIDE_MULTI;
+                if (val.length >= 4 && val.indexOf('(') !== -1 && (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1)) {
+                  dFlags |= DF_URL;
+                }
                 dFlags |= df;
               } else {
                 if (!decls) decls = [];
@@ -397,6 +401,7 @@ export function scanCssText(css, streamHooks = null) {
   let nextAt = css.indexOf('@'); if (nextAt === -1) nextAt = n;
   let nextCol = -1;
   let nextNest = -1;
+  let nextOpenBrace = -1;
 
   function peekColorHit(from) {
     if (nextCol < from) { COLOR_JUMP_RE.lastIndex = from; const m = COLOR_JUMP_RE.exec(css); nextCol = m ? m.index : n; }
@@ -449,8 +454,11 @@ export function scanCssText(css, streamHooks = null) {
   function skipBlockFast(openBrace, end) {
     const firstClose = css.indexOf('}', openBrace + 1);
     if (firstClose === -1 || firstClose >= end) { _lastBlockFlat = false; return end; }
-    const nextOpen = css.indexOf('{', openBrace + 1);
-    if ((nextOpen === -1 || nextOpen > firstClose) && !hasSpecialBefore(openBrace + 1, firstClose)) {
+    if (nextOpenBrace <= openBrace) {
+      const b = css.indexOf('{', openBrace + 1);
+      nextOpenBrace = b === -1 ? n : b;
+    }
+    if (nextOpenBrace > firstClose && !hasSpecialBefore(openBrace + 1, firstClose)) {
       _lastBlockFlat = true;
       return firstClose + 1;
     }
@@ -463,8 +471,12 @@ export function scanCssText(css, streamHooks = null) {
   }
 
   function findSelEndFast(start, end) {
-    const brace = css.indexOf('{', start);
-    if (brace === -1 || brace >= end) return end;
+    if (nextOpenBrace < start) {
+      const b = css.indexOf('{', start);
+      nextOpenBrace = b === -1 ? n : b;
+    }
+    const brace = nextOpenBrace;
+    if (brace >= end) return end;
     let limit = brace;
     if (brace - start > 96) {
       const semi = css.indexOf(';', start);
@@ -689,8 +701,11 @@ export function scanCssText(css, streamHooks = null) {
       const bodyStart = k + 1;
       const bodyEnd = blockEnd - 1;
       if (bodyEnd > bodyStart) {
-        const isFlat = _lastBlockFlat ||
-          (((css.indexOf('{', bodyStart) === -1 || css.indexOf('{', bodyStart) >= bodyEnd)) && !hasCommentBefore(k, bodyEnd));
+        let isFlat = _lastBlockFlat;
+        if (!isFlat) {
+          const nextBrace = css.indexOf('{', bodyStart);
+          isFlat = (nextBrace === -1 || nextBrace >= bodyEnd) && !hasCommentBefore(k, bodyEnd);
+        }
         if (isFlat) {
           if (peekColorHit(k) >= bodyEnd) {
             i = blockEnd;

@@ -18,6 +18,7 @@ import {
 
 const FIRST_LAYER_CSS_RE = /@layer\s+([a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*)\s*(?:,|;|\{)/;
 const SAFE_LAYER_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*$/;
+const _styleTemplateCache = new WeakMap(); // CSSStyleSheet -> { textHash, template } for instant large-<style> live re-theming
 
 // Extract earliest named @layer identifier from compiled/raw CSS text
 export function extractFirstLayerFromCss(css) {
@@ -271,7 +272,10 @@ export const sheetMethods = {
       if (owner && owner.tagName === 'STYLE') {
         this._watchStyleNode(owner);
         const isStyleTextDirty = this.dirtyStyleNodes.has(owner);
-        if (isStyleTextDirty) this.dirtyStyleNodes.delete(owner);
+        if (isStyleTextDirty) {
+          this.dirtyStyleNodes.delete(owner);
+          _styleTemplateCache.delete(src);
+        }
 
         if (!isStyleTextDirty && entry.textHash && !this.dirtyCssomSheets.has(src)) {
           try {
@@ -283,6 +287,13 @@ export const sheetMethods = {
           } catch {}
           // CSSOM `insertRule()` changed ruleCount without mutating `<style>.textContent`:
           // fall straight through to `_compileEntry` incremental append fast path with zero `textContent` read!
+        }
+
+        if (!entry.textHash && !isStyleTextDirty && !this.dirtyCssomSheets.has(src) && entry._reusedHash) {
+          const cachedTpl = _styleTemplateCache.get(src);
+          if (cachedTpl && cachedTpl.textHash === entry._reusedHash) {
+            entry.textHash = entry._reusedHash;
+          }
         }
 
         if (!entry.textHash || isStyleTextDirty || this.dirtyCssomSheets.has(src)) {
@@ -455,10 +466,26 @@ export const sheetMethods = {
       let res;
       if (isStyleOwner && !forceFull && newLen >= 40) {
         if (!sheetMedia || sheetMedia === 'all' || sheetMedia === 'screen') {
-          const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
-          if (rawText.length >= 4096) {
-            res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, opts, this.win.location.href, null);
-            entry._baseRuleCount = newLen;
+          const cachedTpl = entry.textHash ? _styleTemplateCache.get(src) : null;
+          if (cachedTpl && cachedTpl.textHash === entry.textHash && cachedTpl.template) {
+            res = compileCssText('', entry.id, this.transformer, this.varGraph, opts, this.win.location.href, cachedTpl.template);
+            if (entry._baseRuleCount > 0 && newLen > entry._baseRuleCount) {
+              const tail = compileCssomSheet(src, entry.id, this.transformer, this.varGraph, opts, entry._baseRuleCount);
+              if (tail.css) res.css = res.css ? res.css + '\n' + tail.css : tail.css;
+              res.stats.totalRules += tail.stats.totalRules;
+              res.stats.rewrittenRules += tail.stats.rewrittenRules;
+              res.stats.skippedRules += tail.stats.skippedRules;
+            }
+          } else {
+            const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
+            if (rawText.length >= 4096) {
+              const textOpts = rawText.length >= 32768 ? (opts ? { ...opts, buildTemplate: true } : { buildTemplate: true }) : opts;
+              res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, textOpts, this.win.location.href, null);
+              if (res.flatTemplate && entry.textHash) {
+                _styleTemplateCache.set(src, { textHash: entry.textHash, template: res.flatTemplate });
+              }
+              entry._baseRuleCount = newLen;
+            }
           }
         }
       }
@@ -476,7 +503,7 @@ export const sheetMethods = {
             }
           } else if (src.href && !entry.lossyFallbackRequested && this.fetchCss) {
             entry.lossyFallbackRequested = true;
-            const prefetchedRaw = this.remoteRawCache.get(src.href);
+            const prefetchedRaw = this._getRemoteRawCache ? this._getRemoteRawCache(src.href) : this.remoteRawCache.get(src.href);
             if (typeof prefetchedRaw === 'string' && prefetchedRaw.length > 0) {
               this.varGraph.clearSheet(entry.id);
               this._compileRemoteRawIntoEntry(entry, src.href, prefetchedRaw, this.themeHash);
@@ -532,8 +559,26 @@ export const sheetMethods = {
         }
         if (!entry.remoteRequested) {
           entry.remoteRequested = true;
+          // Fast path 0: 0-ms synchronous consume if SW precompiled CSS was prefetched!
+          const hasPriorDelta = !!(opts && opts.seen && readSeenMask(opts.seen)) ||
+            this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
+          const precompiled = this._takeRemoteCompiled
+            ? this._takeRemoteCompiled(src.href, this.themeHash, hasPriorDelta)
+            : null;
+          if (precompiled !== null) {
+            if (precompiled) this._registerCachedShadowUses(precompiled);
+            if (precompiled && opts && opts.seen) applySeenMask(opts.seen, 127);
+            entry.cssBytes = precompiled.length;
+            entry.css = (this.useAdopted && precompiled.length > 16384) ? '' : precompiled;
+            entry.firstLayer = extractFirstLayerFromCss(precompiled);
+            entry.cached = true;
+            if (precompiled) this._setEntryDelta(entry, precompiled, 'r');
+            this._syncBaseLayerName();
+            this._writeSessionRemoteDelta(src.href, this.themeHash, precompiled, '', false);
+            return true;
+          }
           // Fast path 1: 0-ms synchronous compile if prefetched raw CSS is already in memory!
-          const prefetchedRaw = this.remoteRawCache.get(src.href);
+          const prefetchedRaw = this._getRemoteRawCache ? this._getRemoteRawCache(src.href) : this.remoteRawCache.get(src.href);
           if (typeof prefetchedRaw === 'string' && prefetchedRaw.length > 0) {
             this._compileRemoteRawIntoEntry(entry, src.href, prefetchedRaw, this.themeHash);
             return true;
@@ -546,7 +591,8 @@ export const sheetMethods = {
             if (cachedRec.css) this._registerCachedShadowUses(cachedRec.css);
             if (cachedRec.v) entry.cachedVarFallback = cachedRec.v;
             const instantCss = cachedRec.v ? (cachedRec.css ? cachedRec.css + '\n' + cachedRec.v : cachedRec.v) : cachedRec.css;
-            entry.css = instantCss;
+            entry.cssBytes = instantCss.length;
+            entry.css = (this.useAdopted && instantCss.length > 16384 && !cachedRec.hv) ? '' : instantCss;
             entry.firstLayer = extractFirstLayerFromCss(instantCss);
             entry.cached = true;
             if (instantCss) {

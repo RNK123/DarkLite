@@ -229,6 +229,8 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
   // Kept tiny so V8/SpiderMonkey JIT-compile it immediately on cold page load.
   if ((flags & F_COMPLEX_MASK) === 0 && !((flags & F_DIM) && (flags & F_BG_COLOR))) {
     let body = '';
+    let sawBgColorInitial = false;
+    let bgColorImp = false;
     for (let i = 0; i < nMatched; i++) {
       const prop = _cssomMatchedProps[i];
       if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
@@ -247,19 +249,45 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
         continue;
       }
       const val = style.getPropertyValue(prop);
-      if (val === '' || val === 'initial' || val === 'currentcolor' || val === 'currentColor') {
-        return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, i);
+      if (val === '') {
+        return compileCssomComplexDecl(
+          style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags,
+          i, body, sawBgColorInitial, bgColorImp
+        );
+      }
+      if (val === 'initial') {
+        if (prop === 'background-color') {
+          sawBgColorInitial = true;
+          bgColorImp = style.getPropertyPriority(prop) === 'important';
+          continue;
+        }
+        if (prop === 'text-shadow') {
+          if (!seen || seen.textShadow) {
+            body += `text-shadow:none${style.getPropertyPriority(prop) === 'important' ? '!important' : ''};`;
+          }
+          continue;
+        }
+        if (prop.startsWith('border-') || prop === 'outline-color' || prop === 'column-rule-color' || prop === 'text-decoration-color') {
+          if (isInvisibleSideColor(prop, style)) continue;
+        } else {
+          continue;
+        }
+      } else if ((val === 'currentcolor' || val === 'currentColor') && isInvisibleSideColor(prop, style)) {
+        continue;
       }
       const imp = style.getPropertyPriority(prop) === 'important';
       const decl = rewriteDeclaration(prop, val, imp, transformer, onVarUse, opts, 0, seen);
       if (decl) body += decl;
     }
+    if (sawBgColorInitial && (!seen || seen.bg)) {
+      body += `background-color:transparent${bgColorImp ? '!important' : ''};`;
+    }
     return body;
   }
-  return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, 0);
+  return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, 0, '', false, false);
 }
 
-function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, skipVarsBefore = 0) {
+function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, startIdx = 0, initBody = '', initSawBgColorInitial = false, initBgColorImp = false) {
   const hasBgColorProp = !!(flags & F_BG_COLOR);
   const hasBgImgProp = !!(flags & F_BG_IMG);
   const hasBg = hasBgColorProp || hasBgImgProp;
@@ -376,19 +404,19 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   }
   const bgImgOpts = skipIconFilter ? { ...opts, _skipIconFilter: true } : opts;
 
-  let body = '';
+  let body = initBody;
   let pendingShorthands = null;
-  let sawBgColorInitial = false;
+  let sawBgColorInitial = initSawBgColorInitial;
   let sawBgImageInitial = false;
   let emittedBgImageNone = false;
-  let bgColorImp = false;
+  let bgColorImp = initBgColorImp;
   let bgImgImp = false;
   const b = [null, null, null, null];
 
-  for (let i = 0; i < nMatched; i++) {
+  for (let i = startIdx; i < nMatched; i++) {
     const prop = _cssomMatchedProps[i];
     if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
-      if (i >= skipVarsBefore && varGraph && !isShadowVar(prop)) {
+      if (varGraph && !isShadowVar(prop)) {
         const val = style.getPropertyValue(prop);
         if (val && mightBeColorVarValue(val)) {
           varGraph.addDef(sheetId, selector, wrappers, prop, val.trim(), style.getPropertyPriority(prop) === 'important');

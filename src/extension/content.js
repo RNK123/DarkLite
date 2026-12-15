@@ -360,13 +360,13 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   // 2. Load authoritative config from extension storage
   loadConfig().then((cfg) => {
     latestConfig = cfg;
-    const changed = writeSyncCache(cfg, pageHost);
     if (!engine) {
       const skip = resolveSkipState(cfg);
       if (skip) {
         skipState = skip;
         clearBootCurtain();
         reportTabState({ active: false, status: skip.status, reason: skip.reason });
+        queueMicrotask(() => writeSyncCache(cfg, pageHost));
         return;
       }
     }
@@ -375,7 +375,8 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     try {
       if (!startedFromCache) {
         eng.start(cfg);
-      } else if (changed) {
+        queueMicrotask(() => writeSyncCache(cfg, pageHost));
+      } else if (writeSyncCache(cfg, pageHost)) {
         eng.applyConfig(cfg);
       }
     } catch (err) {

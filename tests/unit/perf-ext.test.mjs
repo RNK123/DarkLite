@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { mangleModuleBody, manglePrivateProps } from '../../scripts/minify-mangle.mjs';
+import { compactJs } from '../../scripts/build.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -177,5 +179,191 @@ describe('Extension Shell & Background Performance Optimizations (perf-ext)', ()
     assert.match(buildSrc, /skip\('global-off'\)/);
     assert.match(buildSrc, /skip\('native-dark-cache'\)/);
     assert.match(buildSrc, /skip\('native-dark'\)/);
+  });
+
+  it('content.js defers writeSyncCache after eng.start(cfg) via queueMicrotask on cold load', () => {
+    const contentSrc = fs.readFileSync(path.join(ROOT, 'src/extension/content.js'), 'utf8');
+    const loadIdx = contentSrc.indexOf('loadConfig().then((cfg) => {');
+    assert.ok(loadIdx !== -1);
+    const block = contentSrc.slice(loadIdx, loadIdx + 700);
+    const startIdx = block.indexOf('eng.start(cfg);');
+    const deferIdx = block.indexOf('queueMicrotask(() => writeSyncCache(cfg, pageHost));', startIdx);
+    assert.ok(startIdx !== -1 && deferIdx > startIdx, 'writeSyncCache must run in queueMicrotask after eng.start(cfg)');
+    assert.ok(block.indexOf('const changed = writeSyncCache') === -1, 'writeSyncCache must not run synchronously before eng.start(cfg)');
+  });
+});
+
+describe('Minifier & Build Compaction Transforms (r2-minifier)', () => {
+  it('mangleModuleBody expands object/destructuring shorthand and preserves all JS edge cases at runtime', () => {
+    const src = `
+      function runTests(inputObj) {
+        const longAlpha = 10;
+        const longBeta = 20;
+        const computedKey = 'dynKey';
+        const explicitVal = 30;
+        const spreadSource = { s1: 1, s2: 2 };
+        let blockTarget = 1;
+        { blockTarget = 99; }
+
+        // Object literal shorthand, explicit key, computed key, spread, methods, getter/setter
+        const lit = {
+          longAlpha,
+          longBeta,
+          explicitKey: explicitVal,
+          [computedKey]: 40,
+          ...spreadSource,
+          myMethod() { return longAlpha + longBeta + this.explicitKey; },
+          get myGetter() { return longAlpha * 2; },
+        };
+
+        // Destructuring with defaults, nested destructuring, rest
+        const {
+          firstField,
+          secondField = 5,
+          nested: { deepField, deepDefault = 7 },
+          ...restFields
+        } = inputObj;
+
+        // Function and arrow parameter destructuring
+        function fnParam({ paramAlpha, paramBeta = 3 }) {
+          return paramAlpha + paramBeta + paramAlpha;
+        }
+        const arrowParam = ({ arrowAlpha, arrowBeta = 4 }) => arrowAlpha * arrowBeta + arrowAlpha;
+
+        return {
+          litSum: lit.longAlpha + lit.longBeta + lit.explicitKey + lit.dynKey + lit.s1 + lit.s2 + lit.myMethod() + lit.myGetter,
+          destrSum: firstField + secondField + deepField + deepDefault + restFields.extra,
+          fnRes: fnParam({ paramAlpha: 6 }),
+          arrowRes: arrowParam({ arrowAlpha: 5 }),
+          blockTarget,
+          tplRes: \`\${({ longAlpha, longBeta }).longAlpha}-\${longAlpha}\`,
+        };
+      }
+      return runTests({ firstField: 1, nested: { deepField: 2 }, extra: 8 });
+    `;
+
+    const mangled = mangleModuleBody(src);
+    // Must actually shrink significantly by mangling shorthand vars
+    assert.ok(mangled.length < src.length * 0.75, `expected substantial compaction, got ${mangled.length} vs ${src.length}`);
+    // Must expand shorthand `longAlpha` -> `longAlpha:<short>`
+    assert.match(mangled, /longAlpha:[a-zA-Z_$]/);
+    // Must preserve method/getter names and explicit keys
+    assert.match(mangled, /myMethod\(\)/);
+    assert.match(mangled, /get myGetter\(\)/);
+    assert.match(mangled, /explicitKey:/);
+    // Must NOT corrupt spread/rest into `...x:y`
+    assert.doesNotMatch(mangled, /\.\.\.[a-zA-Z0-9_$]+:/);
+
+    const ctx = vm.createContext({});
+    const expected = vm.runInContext(`(() => { ${src} })()`, ctx);
+    const actual = vm.runInContext(`(() => { ${mangled} })()`, ctx);
+    assert.deepEqual(actual, expected);
+  });
+
+  it('mangleModuleBody does not expand unmangled shorthand identifiers', () => {
+    const src = `const longValue = 1; const x = 2; return { longValue, x, sum: longValue + longValue + x };`;
+    const mangled = mangleModuleBody(src);
+    assert.match(mangled, /longValue:[a-zA-Z_$],x,/);
+    const ctx = vm.createContext({});
+    assert.deepEqual(
+      vm.runInContext(`(() => { ${mangled} })()`, ctx),
+      vm.runInContext(`(() => { ${src} })()`, ctx),
+    );
+  });
+
+  it('manglePrivateProps safely mangles _* members while excluding strings, templates, __*, and local vars', () => {
+    const src = `
+      (() => {
+        'use strict';
+        const stubNames = ['_keepViaString'];
+        const tplMsg = \`preserved _keepViaTemplate and \${1}\`;
+        const _localOnlyVar = 7;
+        const MIXIN = {
+          _computeSecret(v) { return this._internalCounter + v; },
+          _keepViaString() { return 11; },
+          _keepViaTemplate() { return 13; },
+        };
+        class Engine {
+          constructor() {
+            this._internalCounter = 5;
+            this.__dlOwned = true;
+          }
+          _bumpInternal(n) {
+            this._internalCounter += n;
+            return this._computeSecret(this._internalCounter);
+          }
+          run() {
+            const o = { _internalCounter: 100 };
+            return {
+              bumped: this._bumpInternal(3),
+              opt: this?._internalCounter,
+              objKey: o._internalCounter,
+              strMethod: this[stubNames[0]](),
+              tplMethod: this._keepViaTemplate(),
+              dunder: this.__dlOwned,
+              localVar: _localOnlyVar,
+              tplMsg,
+            };
+          }
+        }
+        Object.assign(Engine.prototype, MIXIN);
+        return new Engine().run();
+      })();
+    `;
+
+    const mangled = manglePrivateProps(src);
+    assert.doesNotThrow(() => new vm.Script(mangled));
+    // Private props/methods not in strings must be mangled
+    assert.doesNotMatch(mangled, /_internalCounter/);
+    assert.doesNotMatch(mangled, /_computeSecret/);
+    assert.doesNotMatch(mangled, /_bumpInternal/);
+    // String/template-referenced, __*, and bare local vars must be preserved
+    assert.match(mangled, /_keepViaString/);
+    assert.match(mangled, /_keepViaTemplate/);
+    assert.match(mangled, /__dlOwned/);
+    assert.match(mangled, /_localOnlyVar/);
+
+    const ctx = vm.createContext({});
+    const expected = vm.runInContext(src, ctx);
+    const actual = vm.runInContext(mangled, ctx);
+    assert.deepEqual(actual, expected);
+  });
+
+  it('compactJs safely compacts booleans to !0/!1 without corrupting properties, keys, or operators', () => {
+    const src = `
+      (() => {
+        const obj = { true: 10, false: 20, trueMethod() { return 30; } };
+        const t = true;
+        const f = false;
+        const tern = t ? true : false;
+        const str = true.toString() + ':' + false.toString();
+        const pow = true ** 2;
+        const sw = (v) => { switch (v) { case true: return true; case false: return false; default: return null; } };
+        const unary = [typeof true, void false, !true, !false];
+        return {
+          prop: obj.true + obj?.false + obj.trueMethod(),
+          t, f, tern, str, pow,
+          swT: sw(true), swF: sw(false),
+          unary,
+        };
+      })();
+    `;
+
+    const compacted = compactJs(src);
+    assert.doesNotThrow(() => new vm.Script(compacted));
+    // Must compact standalone booleans
+    assert.match(compacted, /!0/);
+    assert.match(compacted, /!1/);
+    // Must preserve object keys, property accesses, .toString(), and **
+    assert.match(compacted, /\{true:10,false:20/);
+    assert.match(compacted, /obj\.true/);
+    assert.match(compacted, /obj\?\.false/);
+    assert.match(compacted, /true\.toString\(\)/);
+    assert.match(compacted, /true\*\*2/);
+
+    const ctx = vm.createContext({});
+    const expected = vm.runInContext(src, ctx);
+    const actual = vm.runInContext(compacted, ctx);
+    assert.deepEqual(actual, expected);
   });
 });

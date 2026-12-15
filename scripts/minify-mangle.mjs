@@ -283,7 +283,152 @@ function prevNonNl(tokens, idx) {
   return j >= 0 ? tokens[j] : null;
 }
 
-function analyzeTokens(tokens, allIdents, declared, forbidden, freq) {
+const OBJ_LIT_PREV_KW = new Set([
+  'return', 'throw', 'yield', 'await', 'in', 'of', 'typeof', 'void', 'delete', 'case',
+]);
+const BLOCK_PREV_TOK = new Set([
+  ';', '}', '=>', 'else', 'try', 'catch', 'finally', 'do', ')',
+]);
+
+function findEnclosingDelim(tokens, idx, stopAtVarDecl = false) {
+  let pDepth = 0, bDepth = 0, cDepth = 0;
+  for (let k = idx - 1; k >= 0; k--) {
+    const kt = tokens[k].t;
+    if (kt === ')') pDepth++;
+    else if (kt === '(') { if (pDepth > 0) pDepth--; else return { encl: '(', idx: k }; }
+    else if (kt === ']') bDepth++;
+    else if (kt === '[') { if (bDepth > 0) bDepth--; else return { encl: '[', idx: k }; }
+    else if (kt === '}') cDepth++;
+    else if (kt === '{') { if (cDepth > 0) cDepth--; else return { encl: '{', idx: k }; }
+    else if (stopAtVarDecl && pDepth === 0 && bDepth === 0 && cDepth === 0) {
+      if (kt === ';') return { encl: '', idx: -1 };
+      if (kt === 'const' || kt === 'let' || kt === 'var') return { encl: kt, idx: k };
+    }
+  }
+  return { encl: '', idx: -1 };
+}
+
+function isClassOpen(tokens, openIdx) {
+  const prevIdx = findPrevNonNlIdx(tokens, openIdx);
+  if (prevIdx < 0) return false;
+  const pt = tokens[prevIdx].t;
+  if (pt === 'class') return true;
+  if (tokens[prevIdx].k === 'id') {
+    const ppIdx = findPrevNonNlIdx(tokens, prevIdx);
+    if (ppIdx >= 0 && (tokens[ppIdx].t === 'class' || tokens[ppIdx].t === 'extends')) return true;
+  }
+  return false;
+}
+
+function isBindingBracket(tokens, bracketIdx, braceCache) {
+  const prevIdx = findPrevNonNlIdx(tokens, bracketIdx);
+  if (prevIdx < 0) return false;
+  const pt = tokens[prevIdx].t;
+  if (pt === 'const' || pt === 'let' || pt === 'var') return true;
+  if (pt === '(' && isParamListOpen(tokens, prevIdx)) return true;
+  if (pt === ':') {
+    const { encl, idx } = findEnclosingDelim(tokens, prevIdx);
+    if (encl === '{' && classifyBrace(tokens, idx, braceCache) === 'destr') return true;
+  }
+  if (pt === '[') return isBindingBracket(tokens, prevIdx, braceCache);
+  if (pt === ',') {
+    const { encl, idx } = findEnclosingDelim(tokens, prevIdx, true);
+    if (encl === 'const' || encl === 'let' || encl === 'var') return true;
+    if (encl === '(' && isParamListOpen(tokens, idx)) return true;
+    if (encl === '[') return isBindingBracket(tokens, idx, braceCache);
+  }
+  return false;
+}
+
+/**
+ * Classify a `{` token at `openIdx` as:
+ *   'destr'   - binding destructuring pattern (const/let/var/param)
+ *   'obj'     - object literal or assignment destructuring
+ *   'class'   - class body
+ *   'block'   - statement/function/switch block
+ *   'unknown' - ambiguous (caller must treat conservatively)
+ */
+function classifyBrace(tokens, openIdx, cache) {
+  if (openIdx < 0 || tokens[openIdx].t !== '{') return 'unknown';
+  if (cache.has(openIdx)) return cache.get(openIdx);
+  // Guard against accidental cycles
+  cache.set(openIdx, 'unknown');
+
+  const prevIdx = findPrevNonNlIdx(tokens, openIdx);
+  let res = 'unknown';
+
+  if (prevIdx < 0) {
+    res = 'block';
+  } else {
+    const prev = tokens[prevIdx];
+    const pt = prev.t;
+    if (pt === 'const' || pt === 'let' || pt === 'var') {
+      res = 'destr';
+    } else if (BLOCK_PREV_TOK.has(pt)) {
+      res = 'block';
+    } else if (isClassOpen(tokens, openIdx)) {
+      res = 'class';
+    } else if (prev.k === 'id') {
+      res = OBJ_LIT_PREV_KW.has(pt) ? 'obj' : 'block';
+    } else if (pt === '(') {
+      res = isParamListOpen(tokens, prevIdx) ? 'destr' : 'obj';
+    } else if (pt === '[') {
+      res = isBindingBracket(tokens, prevIdx, cache) ? 'destr' : 'obj';
+    } else if (pt === ',') {
+      const { encl, idx } = findEnclosingDelim(tokens, prevIdx, true);
+      if (encl === 'const' || encl === 'let' || encl === 'var') res = 'destr';
+      else if (encl === '(') res = isParamListOpen(tokens, idx) ? 'destr' : 'obj';
+      else if (encl === '[') res = isBindingBracket(tokens, idx, cache) ? 'destr' : 'obj';
+      else if (encl === '{') {
+        const pk = classifyBrace(tokens, idx, cache);
+        res = (pk === 'destr' || pk === 'obj') ? 'obj' : 'unknown';
+      } else {
+        res = 'obj';
+      }
+    } else if (pt === ':') {
+      // Distinguish ternary (`? ... : {`), object/destr property (`{ k: {`), and label/case (`lbl: {`)
+      let isTernary = false;
+      let pD = 0, bD = 0, cD = 0;
+      for (let k = prevIdx - 1; k >= 0; k--) {
+        const kt = tokens[k].t;
+        if (kt === ')') pD++;
+        else if (kt === '(') { if (pD > 0) pD--; else break; }
+        else if (kt === ']') bD++;
+        else if (kt === '[') { if (bD > 0) bD--; else break; }
+        else if (kt === '}') cD++;
+        else if (kt === '{') { if (cD > 0) cD--; else break; }
+        else if (pD === 0 && bD === 0 && cD === 0) {
+          if (kt === '?') { isTernary = true; break; }
+          if (kt === ';' || kt === ',' || kt === 'case' || kt === 'default') break;
+        }
+      }
+      if (isTernary) {
+        res = 'obj';
+      } else {
+        const { encl, idx } = findEnclosingDelim(tokens, prevIdx);
+        if (encl === '{') {
+          const pk = classifyBrace(tokens, idx, cache);
+          if (pk === 'destr') res = 'destr';
+          else if (pk === 'obj') res = 'obj';
+          else res = 'block';
+        } else if (encl === '(' || encl === '[') {
+          res = 'obj';
+        } else {
+          res = 'block';
+        }
+      }
+    } else {
+      // Expression operator (=, ?, &&, ||, ??, ..., +, -, etc.)
+      res = 'obj';
+    }
+  }
+
+  cache.set(openIdx, res);
+  return res;
+}
+
+function analyzeTokens(tokens, allIdents, declared, forbidden, normalFreq, shorthandFreq) {
+  const braceCache = new Map();
   // Recursively collect template expression tokens too
   for (let i = 0; i < tokens.length; i++) {
     const tk = tokens[i];
@@ -291,7 +436,7 @@ function analyzeTokens(tokens, allIdents, declared, forbidden, freq) {
       const parts = splitTemplateParts(tk.t);
       for (const p of parts) {
         if (p.expr !== undefined) {
-          analyzeTokens(tokenize(p.expr), allIdents, declared, forbidden, freq);
+          analyzeTokens(tokenize(p.expr), allIdents, declared, forbidden, normalFreq, shorthandFreq);
         }
       }
       continue;
@@ -320,7 +465,7 @@ function analyzeTokens(tokens, allIdents, declared, forbidden, freq) {
     }
 
     // Class / object method declaration: `foo(...) {` or `async foo(...) {` or `get foo() {`
-    if (nt === '(' && (pt === '{' || pt === '}' || pt === ';' || pt === ',' || pt === 'static' || pt === 'async' || pt === 'get' || pt === 'set' || !prev)) {
+    if (nt === '(' && (pt === '{' || pt === '}' || pt === ';' || pt === ',' || pt === 'static' || pt === 'async' || pt === 'get' || pt === 'set' || pt === '*' || !prev)) {
       // Check if matching `)` is followed by `{` -> method definition!
       let d = 0, j = i + 1;
       while (j < tokens.length) {
@@ -338,26 +483,34 @@ function analyzeTokens(tokens, allIdents, declared, forbidden, freq) {
       }
     }
 
-    // Potential object literal shorthand or destructuring shorthand inside `{ ... }`!
-    // If preceded by `{` or `,` and followed by `,` or `}` or `=`, it might be `{ foo }` or `const { foo } = x`!
-    // Exception: `const { a: foo } = x` has `pt === ':'` (safe!), `function f(a, foo)` is inside `( )` not `{ }`.
-    if ((pt === '{' || pt === ',') && (nt === ',' || nt === '}' || nt === '=')) {
-      // Check enclosing delimiter (walk backwards matching brackets)
-      let pDepth = 0, bDepth = 0, cDepth = 0;
-      let encl = '';
-      for (let k = i - 1; k >= 0; k--) {
-        const kt = tokens[k].t;
-        if (kt === ')') pDepth++;
-        else if (kt === '(') { if (pDepth > 0) pDepth--; else { encl = '('; break; } }
-        else if (kt === ']') bDepth++;
-        else if (kt === '[') { if (bDepth > 0) bDepth--; else { encl = '['; break; } }
-        else if (kt === '}') cDepth++;
-        else if (kt === '{') { if (cDepth > 0) cDepth--; else { encl = '{'; break; } }
-      }
-      if (encl === '{') {
-        // Inside `{ ... }` with no `key:` prefix -> shorthand object property or destructuring key! Forbid!
+    // Class field declaration (`class C { foo = 1; }` or `static foo = 1;`)
+    if ((pt === '{' || pt === '}' || pt === ';' || pt === 'static') && (nt === '=' || nt === ';')) {
+      const { encl, idx } = findEnclosingDelim(tokens, i);
+      if (encl === '{' && classifyBrace(tokens, idx, braceCache) === 'class') {
         forbidden.add(name);
         continue;
+      }
+    }
+
+    // Object literal shorthand `{ foo }` or destructuring shorthand `{ foo }` / `{ foo = 1 }`
+    if ((pt === '{' || pt === ',') && (nt === ',' || nt === '}' || nt === '=')) {
+      const { encl, idx } = findEnclosingDelim(tokens, i);
+      if (encl === '{') {
+        const bKind = classifyBrace(tokens, idx, braceCache);
+        if (bKind === 'destr') {
+          declared.add(name);
+          shorthandFreq.set(name, (shorthandFreq.get(name) || 0) + 1);
+          continue;
+        }
+        if (bKind === 'obj') {
+          shorthandFreq.set(name, (shorthandFreq.get(name) || 0) + 1);
+          continue;
+        }
+        if (bKind === 'unknown') {
+          forbidden.add(name);
+          continue;
+        }
+        // bKind === 'block' -> normal statement/expression inside block, fall through!
       }
     }
 
@@ -373,29 +526,19 @@ function analyzeTokens(tokens, allIdents, declared, forbidden, freq) {
     } else if (pt === 'const' || pt === 'let' || pt === 'var') {
       declared.add(name);
     } else if (pt === ',' || pt === '[' || pt === '...') {
-      // Multi-var decl `let a = 1, b = 2`, array destructuring `const [a, b] = ...`, or function param `(a, b, ...c)`
-      let pDepth = 0, bDepth = 0, cDepth = 0;
-      let enclIdx = -1, encl = '';
-      for (let k = i - 1; k >= 0; k--) {
-        const kt = tokens[k].t;
-        if (kt === ')') pDepth++;
-        else if (kt === '(') { if (pDepth > 0) pDepth--; else { encl = '('; enclIdx = k; break; } }
-        else if (kt === ']') bDepth++;
-        else if (kt === '[') { if (bDepth > 0) bDepth--; else { encl = '['; enclIdx = k; break; } }
-        else if (kt === '}') cDepth++;
-        else if (kt === '{') { if (cDepth > 0) cDepth--; else { encl = '{'; enclIdx = k; break; } }
-        else if (pDepth === 0 && bDepth === 0 && cDepth === 0 && (kt === ';' || kt === 'const' || kt === 'let' || kt === 'var')) {
-          if (kt !== ';') { encl = kt; enclIdx = k; }
-          break;
-        }
-      }
+      // Multi-var decl `let a = 1, b = 2`, array destructuring `const [a, b] = ...`,
+      // object rest `const { ...rest } = ...`, or function param `(a, b, ...c)`
+      const { encl, idx: enclIdx } = findEnclosingDelim(tokens, i, true);
       if (encl === 'const' || encl === 'let' || encl === 'var') {
         if (nt === '=' || nt === ',' || nt === ';' || nt === ')' || nt === 'in' || nt === 'of' || !next) {
           declared.add(name);
         }
       } else if (encl === '[' && enclIdx >= 0) {
-        const beforeArr = prevNonNl(tokens, enclIdx);
-        if (beforeArr && (beforeArr.t === 'const' || beforeArr.t === 'let' || beforeArr.t === 'var')) {
+        if (isBindingBracket(tokens, enclIdx, braceCache)) {
+          declared.add(name);
+        }
+      } else if (encl === '{' && enclIdx >= 0 && pt === '...') {
+        if (classifyBrace(tokens, enclIdx, braceCache) === 'destr') {
           declared.add(name);
         }
       } else if (encl === '(' && enclIdx >= 0) {
@@ -415,25 +558,17 @@ function analyzeTokens(tokens, allIdents, declared, forbidden, freq) {
     } else if (pt === '(') {
       if (isParamListOpen(tokens, findPrevNonNlIdx(tokens, i))) declared.add(name);
     } else if (pt === ':') {
-      // Check `const { a: localAlias } = ...`
-      let cDepth = 0, enclIdx = -1;
-      for (let k = i - 1; k >= 0; k--) {
-        const kt = tokens[k].t;
-        if (kt === '}') cDepth++;
-        else if (kt === '{') { if (cDepth > 0) cDepth--; else { enclIdx = k; break; } }
-      }
-      if (enclIdx >= 0) {
-        const beforeObj = prevNonNl(tokens, enclIdx);
-        if (beforeObj && (beforeObj.t === 'const' || beforeObj.t === 'let' || beforeObj.t === 'var') && (nt === ',' || nt === '}' || nt === '=')) {
-          declared.add(name);
-        }
+      // Check `const { a: localAlias } = ...` or nested / param `{ a: localAlias }`
+      const { encl, idx: enclIdx } = findEnclosingDelim(tokens, i);
+      if (encl === '{' && enclIdx >= 0 && classifyBrace(tokens, enclIdx, braceCache) === 'destr' && (nt === ',' || nt === '}' || nt === '=')) {
+        declared.add(name);
       }
     } else if (nt === '=>') {
       // Single-arg arrow function `x => ...`
       declared.add(name);
     }
 
-    freq.set(name, (freq.get(name) || 0) + 1);
+    normalFreq.set(name, (normalFreq.get(name) || 0) + 1);
   }
 }
 
@@ -484,6 +619,7 @@ export function needsSpace(a, ak, b, bk) {
 }
 
 function rewriteTokens(tokens, renameMap) {
+  const braceCache = new Map();
   let out = '';
   let lastTok = ';';
   let lastKind = 'p';
@@ -514,6 +650,24 @@ function rewriteTokens(tokens, renameMap) {
       const isPropAccess = pt === '.' || pt === '?.';
       const isObjKey = nt === ':' && pt !== '?' && (pt === '{' || pt === ',' || pt === ';' || pt === '}' || !prev);
       if (!isPropAccess && !isObjKey) {
+        let isShorthand = false;
+        if ((pt === '{' || pt === ',') && (nt === ',' || nt === '}' || nt === '=')) {
+          const { encl, idx } = findEnclosingDelim(tokens, i);
+          if (encl === '{') {
+            const bKind = classifyBrace(tokens, idx, braceCache);
+            if (bKind === 'obj' || bKind === 'destr') isShorthand = true;
+          }
+        }
+        if (isShorthand) {
+          const shortName = renameMap.get(text);
+          if (out.length > 0 && lastTok !== '\n' && needsSpace(lastTok, lastKind, text, 'id')) {
+            out += ' ';
+          }
+          out += text + ':' + shortName;
+          lastTok = shortName;
+          lastKind = 'id';
+          continue;
+        }
         text = renameMap.get(text);
       }
     }
@@ -537,18 +691,21 @@ export function mangleModuleBody(code, protectedNames = new Set()) {
   const allIdents = new Set();
   const declared = new Set();
   const forbidden = new Set(protectedNames);
-  const freq = new Map();
+  const normalFreq = new Map();
+  const shorthandFreq = new Map();
 
-  analyzeTokens(tokens, allIdents, declared, forbidden, freq);
+  analyzeTokens(tokens, allIdents, declared, forbidden, normalFreq, shorthandFreq);
 
   const candidates = [];
   for (const name of declared) {
     if (forbidden.has(name) || JS_KEYWORDS.has(name)) continue;
     if (name.startsWith('__m') || name.startsWith('_c')) continue;
-    const f = freq.get(name) || 0;
-    // Only rename if it actually saves bytes (len >= 2 and freq >= 2, or len >= 4)
-    if ((name.length >= 2 && f >= 2) || name.length >= 4) {
-      candidates.push({ name, score: f * (name.length - 1) });
+    const nf = normalFreq.get(name) || 0;
+    const sf = shorthandFreq.get(name) || 0;
+    // Account for `:x` (+2 bytes min) expansion cost at each shorthand site
+    const estSavings = nf * (name.length - 1) - sf * 2;
+    if (estSavings > 0 && (sf > 0 || (name.length >= 2 && nf >= 2) || name.length >= 4)) {
+      candidates.push({ name, nf, sf, score: estSavings });
     }
   }
   candidates.sort((a, b) => b.score - a.score);
@@ -556,14 +713,214 @@ export function mangleModuleBody(code, protectedNames = new Set()) {
   const used = new Set(allIdents);
   const nextShort = makeShortNameGen(used);
   const renameMap = new Map();
+  let peekShort = null;
   for (let i = 0; i < candidates.length; i++) {
-    const cand = candidates[i].name;
-    const short = nextShort();
-    if (short.length < cand.length) {
+    const { name: cand, nf, sf } = candidates[i];
+    const short = peekShort !== null ? peekShort : nextShort();
+    const netSavings = nf * (cand.length - short.length) - sf * (1 + short.length);
+    if (short.length < cand.length && netSavings > 0) {
       renameMap.set(cand, short);
+      peekShort = null;
+    } else {
+      // Keep unused short name for a later candidate with higher savings
+      peekShort = short;
     }
   }
 
   if (renameMap.size === 0) return code;
   return rewriteTokens(tokens, renameMap);
+}
+
+const PRIVATE_PROP_RE = /^_[a-zA-Z0-9]+$/;
+const PRIVATE_STRING_RE = /(?<![a-zA-Z0-9_$])_[a-zA-Z0-9]+(?![a-zA-Z0-9_$])/g;
+const PRIVATE_DENYLIST = new Set([
+  '_proto', '_id', '_type', '_key', '_value', '_data', '_state', '_meta',
+  '_target', '_source', '_self', '_parent', '_top', '_blank', '_background', '_default',
+]);
+const PRIV_ALPHA = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+const PRIV_ALPHA_LEN = PRIV_ALPHA.length;
+
+function makePrivateNameGen(usedSet, noMangle) {
+  let counter = 0;
+  return function nextPriv() {
+    while (true) {
+      let idx = counter++;
+      let suffix = '';
+      if (idx < PRIV_ALPHA_LEN) {
+        suffix = PRIV_ALPHA[idx];
+      } else {
+        idx -= PRIV_ALPHA_LEN;
+        let v = idx;
+        suffix = PRIV_ALPHA[v % PRIV_ALPHA_LEN];
+        v = Math.floor(v / PRIV_ALPHA_LEN);
+        while (v >= 0) {
+          suffix = PRIV_ALPHA[v % PRIV_ALPHA_LEN] + suffix;
+          v = Math.floor(v / PRIV_ALPHA_LEN) - 1;
+          if (v < 0) break;
+        }
+      }
+      const name = '_' + suffix;
+      if (!usedSet.has(name) && !noMangle.has(name) && !JS_KEYWORDS.has(name)) {
+        usedSet.add(name);
+        return name;
+      }
+    }
+  };
+}
+
+function isPrivatePropPos(tokens, i, braceCache) {
+  const prev = prevNonNl(tokens, i);
+  const next = nextNonNl(tokens, i);
+  const pt = prev ? prev.t : '';
+  const nt = next ? next.t : '';
+
+  if (pt === '.' || pt === '?.') return true;
+
+  if (nt === ':' && pt !== '?' && (pt === '{' || pt === ',')) {
+    const { encl, idx } = findEnclosingDelim(tokens, i);
+    if (encl === '{') {
+      const bk = classifyBrace(tokens, idx, braceCache);
+      return bk === 'obj' || bk === 'destr';
+    }
+    return false;
+  }
+
+  if (nt === '(' && (pt === '{' || pt === '}' || pt === ';' || pt === ',' || pt === 'static' || pt === 'async' || pt === 'get' || pt === 'set' || pt === '*')) {
+    let d = 0, j = i + 1;
+    while (j < tokens.length) {
+      if (tokens[j].t === '(') d++;
+      else if (tokens[j].t === ')') { d--; if (d === 0) break; }
+      j++;
+    }
+    const afterParen = nextNonNl(tokens, j);
+    if (afterParen && afterParen.t === '{' && pt !== 'function') return true;
+  }
+
+  if ((pt === '{' || pt === '}' || pt === ';' || pt === 'static') && (nt === '=' || nt === ';')) {
+    const { encl, idx } = findEnclosingDelim(tokens, i);
+    if (encl === '{' && classifyBrace(tokens, idx, braceCache) === 'class') return true;
+  }
+
+  return false;
+}
+
+function collectStringPrivates(str, noMangle) {
+  PRIVATE_STRING_RE.lastIndex = 0;
+  let m;
+  while ((m = PRIVATE_STRING_RE.exec(str)) !== null) {
+    noMangle.add(m[0]);
+  }
+}
+
+function analyzePrivateTokens(tokens, allIdents, propFreq, noMangle) {
+  const braceCache = new Map();
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i];
+    if (tk.k === 'str') {
+      collectStringPrivates(tk.t, noMangle);
+      continue;
+    }
+    if (tk.k === 'tpl') {
+      if (tk.t.includes('${')) {
+        const parts = splitTemplateParts(tk.t);
+        for (const p of parts) {
+          if (p.raw !== undefined) collectStringPrivates(p.raw, noMangle);
+          else analyzePrivateTokens(tokenize(p.expr), allIdents, propFreq, noMangle);
+        }
+      } else {
+        collectStringPrivates(tk.t, noMangle);
+      }
+      continue;
+    }
+    if (tk.k !== 'id') continue;
+
+    const name = tk.t;
+    allIdents.add(name);
+    if (!PRIVATE_PROP_RE.test(name)) continue;
+
+    if (isPrivatePropPos(tokens, i, braceCache)) {
+      propFreq.set(name, (propFreq.get(name) || 0) + 1);
+    } else {
+      // Used as a local/unbound identifier, destructuring shorthand, or label -> never mangle
+      noMangle.add(name);
+    }
+  }
+}
+
+function rewritePrivateTokens(tokens, renameMap) {
+  const braceCache = new Map();
+  let out = '';
+  let lastTok = ';';
+  let lastKind = 'p';
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i];
+    if (tk.k === 'nl') {
+      out += '\n';
+      lastTok = '\n';
+      lastKind = 'p';
+      continue;
+    }
+    let text = tk.t;
+    let kind = tk.k === 'tpl' ? 'str' : tk.k;
+
+    if (tk.k === 'tpl' && text.includes('${')) {
+      const parts = splitTemplateParts(text);
+      let rebuilt = '';
+      for (const p of parts) {
+        if (p.raw !== undefined) rebuilt += p.raw;
+        else rebuilt += '${' + rewritePrivateTokens(tokenize(p.expr), renameMap) + '}';
+      }
+      text = rebuilt;
+    } else if (tk.k === 'id' && renameMap.has(text) && isPrivatePropPos(tokens, i, braceCache)) {
+      text = renameMap.get(text);
+    }
+
+    if (out.length > 0 && lastTok !== '\n' && needsSpace(lastTok, lastKind, text, kind)) {
+      out += ' ';
+    }
+    out += text;
+    lastTok = text;
+    lastKind = kind;
+  }
+  return out;
+}
+
+/**
+ * Safely mangle single-underscore internal property/method identifiers (`/^_[a-zA-Z0-9]+$/`)
+ * across a self-contained IIFE bundle. Never touches `__*`, strings, templates, regexes,
+ * or any `_*` name that appears in a string literal or non-property position.
+ */
+export function manglePrivateProps(code, extraNoMangle = new Set()) {
+  const tokens = tokenize(code);
+  const allIdents = new Set();
+  const propFreq = new Map();
+  const noMangle = new Set(PRIVATE_DENYLIST);
+  for (const x of extraNoMangle) noMangle.add(x);
+
+  analyzePrivateTokens(tokens, allIdents, propFreq, noMangle);
+
+  const candidates = [];
+  for (const [name, f] of propFreq) {
+    if (noMangle.has(name) || name.length < 3) continue;
+    candidates.push({ name, f, score: f * (name.length - 2) });
+  }
+  candidates.sort((a, b) => b.score - a.score);
+
+  const used = new Set(allIdents);
+  const nextPriv = makePrivateNameGen(used, noMangle);
+  const renameMap = new Map();
+  let peek = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const { name: cand } = candidates[i];
+    const short = peek !== null ? peek : nextPriv();
+    if (short.length < cand.length) {
+      renameMap.set(cand, short);
+      peek = null;
+    } else {
+      peek = short;
+    }
+  }
+
+  if (renameMap.size === 0) return code;
+  return rewritePrivateTokens(tokens, renameMap);
 }

@@ -9,10 +9,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mangleModuleBody, makeShortNameGen, tokenize, splitTemplateParts, needsSpace } from './minify-mangle.mjs';
+import { mangleModuleBody, manglePrivateProps, makeShortNameGen, tokenize, splitTemplateParts, needsSpace } from './minify-mangle.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -40,7 +41,7 @@ const STMT_KW_AFTER_CLOSE = new Set([
   'return', 'else', 'catch', 'finally', 'break', 'continue', 'throw', 'do',
 ]);
 
-function compactJs(src, transformOpts = null) {
+export function compactJs(src, transformOpts = null) {
   const lazyMap = transformOpts && transformOpts.lazyMap && transformOpts.lazyMap.size > 0 ? transformOpts.lazyMap : null;
   const foldRole = !!(transformOpts && transformOpts.foldRole);
   const tokens = tokenize(src);
@@ -74,7 +75,7 @@ function compactJs(src, transformOpts = null) {
     if (tk.k === 'nl') { pendingNl = true; continue; }
     if (tk.k === 'tpl') {
       let tpl = tk.t;
-      if ((lazyMap || foldRole) && tpl.includes('${')) {
+      if (tpl.includes('${')) {
         const parts = splitTemplateParts(tpl);
         tpl = parts.map((p) => (p.raw !== undefined ? p.raw : '${' + compactJs(p.expr, transformOpts) + '}')).join('');
       }
@@ -96,6 +97,18 @@ function compactJs(src, transformOpts = null) {
         while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
         const isObjKey = pk < tokens.length && tokens[pk].t === ':' && lastTok !== '?';
         if (!isObjKey) { emit(lazyMap.get(tk.t), 'p'); continue; }
+      }
+      if ((tk.t === 'true' || tk.t === 'false') && lastTok !== '.' && lastTok !== '?.') {
+        let pk = i + 1;
+        while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
+        const nt = pk < tokens.length ? tokens[pk].t : '';
+        const isObjKey = nt === ':' && (lastTok === '{' || lastTok === ',');
+        const isUnsafeNext = nt === '.' || nt === '?.' || nt === '[' || nt === '**' || nt === '(';
+        if (!isObjKey && !isUnsafeNext) {
+          emit('!', 'p');
+          emit(tk.t === 'true' ? '0' : '1', 'num');
+          continue;
+        }
       }
     }
     emit(tk.t, tk.k);
@@ -233,7 +246,8 @@ function bundleIife(entryPath, opts = {}) {
   }
 
   const banner = opts.banner ? opts.banner + '\n' : '';
-  return `${banner}(()=>{'use strict';${chunks.join('\n')}})();\n`;
+  const bundled = `${banner}(()=>{'use strict';${chunks.join('\n')}})();\n`;
+  return opts.compact !== false ? manglePrivateProps(bundled) + '\n' : bundled;
 }
 
 function copyDir(srcDir, dstDir) {
@@ -268,7 +282,8 @@ function fmtSize(buf) {
 }
 
 function checkSyntax(filePath) {
-  execFileSync(process.execPath, ['--check', filePath], { stdio: 'inherit' });
+  const code = fs.readFileSync(filePath, 'utf8');
+  new vm.Script(code, { filename: filePath });
 }
 
 function buildEarlyCurtainSnippet() {
@@ -536,4 +551,6 @@ function build() {
   console.log(`  darklite-firefox.xpi  : ${(fs.statSync(ffXpi).size / 1024).toFixed(1)} KB\n`);
 }
 
-build();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  build();
+}

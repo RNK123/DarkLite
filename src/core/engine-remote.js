@@ -351,11 +351,11 @@ export const remoteMethods = {
   },
 
   _refreshCachedRemoteVars() {
-    if (!this._lastVarCss || !this.themeHash) return;
+    if (!this._lastVarGraphCss || !this.themeHash) return;
     for (let i = 0; i < this.orderedEntries.length; i++) {
       const e = this.orderedEntries[i];
       if (e.crossOrigin && e.hasVars && e.href && !e.cached) {
-        this._writeSessionRemoteDelta(e.href, this.themeHash, e.css || '', this._lastVarCss, true);
+        this._writeSessionRemoteDelta(e.href, this.themeHash, e.css || '', this._lastVarGraphCss, true);
       }
     }
   },
@@ -527,15 +527,10 @@ export const remoteMethods = {
     entry.cached = false;
     entry.stats = res.stats;
     if (hasVars && this.varGraph.dirty) {
-      const varCss = this.varGraph.emitCss(this.transformer, { smartIcons: this.transformer.theme.smartIcons });
-      if (varCss || !entry.cachedVarFallback) {
-        this._lastVarCss = varCss;
-        if (this.varSheet) updateStyleSheet(this.varSheet, varCss);
-        this.metrics.varsMapped = this.varGraph.varCount;
-        if (varCss) entry.cachedVarFallback = '';
-      }
+      this._flushVarSheet(true, true);
+      if (this._lastVarGraphCss) entry.cachedVarFallback = '';
     }
-    const effectiveCss = (!css && hasVars && !this._lastVarCss && entry.cachedVarFallback)
+    const effectiveCss = (!css && hasVars && !this._lastVarGraphCss && entry.cachedVarFallback)
       ? entry.cachedVarFallback
       : css;
     entry.cssBytes = effectiveCss.length;
@@ -556,7 +551,7 @@ export const remoteMethods = {
     if (res.crossOriginImports.length > 0) {
       this._queueCrossOriginImports(entry, res.crossOriginImports, 1);
     }
-    const persistVarCss = hasVars ? (this._lastVarCss || entry.cachedVarFallback || '') : '';
+    const persistVarCss = hasVars ? (this._lastVarGraphCss || entry.cachedVarFallback || '') : '';
     this._writeSessionRemoteDelta(url, expectedHash, css, persistVarCss, hasVars);
   },
 

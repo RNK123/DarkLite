@@ -717,10 +717,10 @@ export const sheetMethods = {
     }
   },
 
-  _flushVarSheet(skipCommit = false) {
+  _flushVarSheet(skipCommit = false, force = false) {
     if (!this.varSheet || !this.transformer) return;
     const varThemeKey = `${this.transformer.hash}|${this._paletteRev || 0}`;
-    if (!this.varGraph.dirty && this._lastVarCss !== undefined && this._lastVarThemeKey === varThemeKey) return;
+    if (!force && !this.varGraph.dirty && this._lastVarCss !== undefined && this._lastVarThemeKey === varThemeKey) return;
     this._lastVarThemeKey = varThemeKey;
     const parts = [buildBasePaletteVarsCss(this.transformer)];
     for (let i = 0; i < this.orderedEntries.length; i++) {
@@ -728,6 +728,7 @@ export const sheetMethods = {
       if (pc) parts.push(pc);
     }
     const vgCss = this.varGraph.emitCss(this.transformer, { smartIcons: this.transformer.theme.smartIcons });
+    this._lastVarGraphCss = vgCss;
     if (vgCss) parts.push(vgCss);
     const css = parts.length === 1 ? parts[0] : parts.join('\n');
     this.metrics.varsMapped = this.varGraph.varCount;

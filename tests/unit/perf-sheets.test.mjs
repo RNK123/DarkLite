@@ -21,6 +21,7 @@ import { buildBaseCss, buildBasePaletteVarsCss } from '../../src/core/sheet-base
 import { compileCssomSheet } from '../../src/core/sheet-engine.js';
 import { remoteMethods } from '../../src/core/engine-remote.js';
 import { sheetMethods } from '../../src/core/engine-sheets.js';
+import { DarkLiteEngine } from '../../src/core/engine.js';
 
 function makeMockEngine(overrides = {}) {
   let commitCount = 0;
@@ -658,4 +659,122 @@ test('engine-sheets defers hashString & textContent read on cold init of small <
   engine.dirtyStyleNodes.add(owner);
   assert.equal(engine._syncAllDocumentSheets(), false);
   assert.equal(textReads, 2);
+});
+
+test('disable() -> re-enable with same theme on 0-var page still emits --_dl-bg..--_dl-sel in varSheet', () => {
+  const tr = new ThemeTransformer(DEFAULT_CONFIG);
+  const engine = makeMockEngine({
+    transformer: tr,
+    themeHash: tr.hash,
+    varSheet: { css: '', tag: 'vars', replaceSync(next) { this.css = next; } },
+    _lastVarCss: undefined,
+    _lastVarThemeKey: '',
+    _lastVarGraphCss: '',
+    _flushVarSheet: sheetMethods._flushVarSheet,
+    _clearNoTransCleanup() {},
+    pendingInlineNodes: [],
+    pendingAttrNodes: [],
+    pendingShadowRoots: [],
+    dirtyCssomSheets: new Set(),
+    childEngines: new Map(),
+    _getOwnedDocSheets: () => [],
+    _detachDocumentSheets() {},
+    shadowRefs: new Set(),
+    _shadowAttachCache: new Map(),
+    shadowDeltaCache: new Map(),
+  });
+
+  // First enable with 0 author CSS vars
+  engine._flushVarSheet(true);
+  assert.match(engine.varSheet.css, /--_dl-bg:/);
+  assert.match(engine.varSheet.css, /--_dl-sel:/);
+  assert.equal(engine._lastVarGraphCss, '');
+
+  // Simulate disable() -> _teardownDynamic()
+  DarkLiteEngine.prototype._teardownDynamic.call(engine);
+  assert.equal(engine.varSheet, null);
+  assert.equal(engine._lastVarCss, undefined);
+  assert.equal(engine._lastVarThemeKey, '');
+  assert.equal(engine._lastVarGraphCss, '');
+
+  // Re-enable with the EXACT same theme (0 author CSS vars, varGraph.dirty === false)
+  engine.transformer = new ThemeTransformer(DEFAULT_CONFIG);
+  engine.themeHash = engine.transformer.hash;
+  engine.varSheet = engine._makeSheet('', 'vars');
+  engine._lastVarCss = undefined;
+  engine._lastVarThemeKey = '';
+  engine._lastVarGraphCss = '';
+
+  engine._flushVarSheet(true);
+  assert.match(engine.varSheet.css, /--_dl-bg:/, 'varSheet must emit --_dl-bg after disable -> re-enable with same theme');
+  assert.match(engine.varSheet.css, /--_dl-sel:/, 'varSheet must emit --_dl-sel after disable -> re-enable with same theme');
+});
+
+test('cross-origin remote sheet with vars preserves base & sheet paletteCss in varSheet and keeps _lastVarGraphCss clean', () => {
+  const tr = new ThemeTransformer(DEFAULT_CONFIG);
+  const engine = makeMockEngine({
+    transformer: tr,
+    themeHash: tr.hash,
+    varSheet: { css: '', tag: 'vars', replaceSync(next) { this.css = next; } },
+    _lastVarCss: undefined,
+    _lastVarThemeKey: '',
+    _lastVarGraphCss: '',
+    _flushVarSheet: sheetMethods._flushVarSheet,
+  });
+  // Existing same-origin sheet with paletteCss
+  const localEntry = {
+    id: 1,
+    crossOrigin: false,
+    paletteCss: ':root{--_dl-p0:#222426;}',
+    css: '',
+    cssBytes: 0,
+  };
+  const remoteEntry = {
+    id: 2,
+    src: { media: null },
+    href: 'https://cdn.example.org/theme-vars.css',
+    crossOrigin: true,
+    cached: false,
+    hasVars: false,
+    css: '',
+    cssBytes: 0,
+    deltaSheet: null,
+    importSheets: [],
+    firstLayer: '',
+    stats: { totalRules: 0, rewrittenRules: 0, skippedRules: 0 },
+  };
+  engine.orderedEntries = [localEntry, remoteEntry];
+
+  // Initial flush emits base palette + local sheet paletteCss
+  engine._flushVarSheet(true);
+  assert.match(engine.varSheet.css, /--_dl-bg:/);
+  assert.match(engine.varSheet.css, /--_dl-p0:#222426;/);
+
+  // Compile cross-origin remote sheet that defines & uses a CSS var
+  const raw = ':root { --brand-bg: #ffffff; } .hero { background-color: var(--brand-bg); }';
+  engine._compileRemoteRawIntoEntry(remoteEntry, remoteEntry.href, raw, tr.hash);
+
+  // varSheet must still contain base palette vars, local paletteCss, AND the remote varGraph var
+  assert.match(engine.varSheet.css, /--_dl-bg:/, 'remote var compile must not wipe --_dl-bg');
+  assert.match(engine.varSheet.css, /--_dl-sel:/, 'remote var compile must not wipe --_dl-sel');
+  assert.match(engine.varSheet.css, /--_dl-p0:#222426;/, 'remote var compile must not wipe entry.paletteCss');
+  assert.match(engine.varSheet.css, /--_dl-b-brand-bg:/, 'remote var compile must emit varGraph var');
+
+  // _lastVarGraphCss and persisted sessionStorage record must contain ONLY varGraph CSS (no base/sheet palette vars)
+  assert.match(engine._lastVarGraphCss, /--_dl-b-brand-bg:/);
+  assert.doesNotMatch(engine._lastVarGraphCss, /--_dl-bg:/);
+  assert.doesNotMatch(engine._lastVarGraphCss, /--_dl-p0:/);
+
+  const persisted = engine._readSessionRemoteDelta(remoteEntry.href, tr.hash);
+  assert.ok(persisted && persisted.hv);
+  assert.match(persisted.v, /--_dl-b-brand-bg:/);
+  assert.doesNotMatch(persisted.v, /--_dl-bg:/);
+  assert.doesNotMatch(persisted.v, /--_dl-p0:/);
+
+  // _refreshCachedRemoteVars() also persists only _lastVarGraphCss
+  engine._refreshCachedRemoteVars();
+  const refreshed = engine._readSessionRemoteDelta(remoteEntry.href, tr.hash);
+  assert.match(refreshed.v, /--_dl-b-brand-bg:/);
+  assert.doesNotMatch(refreshed.v, /--_dl-bg:/);
+  assert.doesNotMatch(refreshed.v, /--_dl-p0:/);
 });

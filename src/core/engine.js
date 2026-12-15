@@ -355,7 +355,9 @@ export class DarkLiteEngine {
 
       if (!this.varSheet) {
         this.varSheet = this._makeSheet('', 'vars');
-        this._lastVarCss = '';
+        this._lastVarCss = undefined;
+        this._lastVarThemeKey = '';
+        this._lastVarGraphCss = '';
       }
 
       const inlineOpts = {
@@ -685,6 +687,8 @@ export class DarkLiteEngine {
     this.overlaySheet = null;
     this.varSheet = null;
     this._lastVarCss = undefined;
+    this._lastVarThemeKey = '';
+    this._lastVarGraphCss = '';
     this.themeHash = '';
     this.transformer = null;
   }
@@ -795,7 +799,7 @@ export class DarkLiteEngine {
   }
 
   _refreshCachedRemoteVars() {
-    if (!this._lastVarCss || !this.themeHash || this.metrics.sheetsCrossOrigin === 0) return;
+    if (!this._lastVarGraphCss || !this.themeHash || this.metrics.sheetsCrossOrigin === 0) return;
     this._ensureRemoteMixin();
     return this._refreshCachedRemoteVars();
   }

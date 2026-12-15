@@ -285,7 +285,13 @@ export const inlineStyleMethods = {
       }
 
       let effRole = isTextClip && (prop === 'background-image' || prop === 'background' || prop === 'background-color') ? ROLE.TEXT : role;
-      if (isSvg && !isSvgText && (prop === 'fill' || prop === 'stop-color') && svgRoot && this._isBackdropSvgRoot(svgRoot)) {
+      if (isSvg && !isSvgText && (prop === 'fill' || prop === 'stop-color' || prop === 'flood-color') && svgRoot && this._isBackdropSvgRoot(svgRoot)) {
+        if (curVal.indexOf('color-mix(') !== -1 || this._isTonalBackdropSvg(svgRoot)) {
+          if (svgRoot.style && svgRoot.style.getPropertyValue && !svgRoot.style.getPropertyValue('filter')) {
+            this._writeInlineProp(svgRoot, 'filter', 'brightness(0.84) contrast(1.02)', '', '', '', true);
+          }
+          continue;
+        }
         effRole = ROLE.BG;
       } else if (isMaskIcon && (prop === 'background-color' || prop === 'background')) {
         effRole = ROLE.TEXT;

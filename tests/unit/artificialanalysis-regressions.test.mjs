@@ -31,25 +31,26 @@ function makeMockStyle(initial = {}) {
 describe('artificialanalysis.ai visual & performance regressions', () => {
   const tr = new ThemeTransformer(DEFAULT_CONFIG);
 
-  it('uses ROLE.BG (--_dl-hb-*) for fill inside decorative backdrop <svg> (Optima mint-wave card)', () => {
+  it('preserves tonal color-mix fills & applies gentle dim filter on decorative backdrop <svg> (Optima mint-wave card)', () => {
     const vg = new VarGraph();
     const inline = new InlineEngine(tr, vg, { smartIcons: true });
     inline._ensureSvgMixin();
+    const svgStyle = makeMockStyle();
     const svgRoot = {
       tagName: 'svg',
       namespaceURI: 'http://www.w3.org/2000/svg',
-      childElementCount: 1,
+      childElementCount: 2,
+      style: svgStyle,
       getAttribute(n) {
         if (n === 'preserveAspectRatio') return 'xMaxYMax slice';
         if (n === 'class') return 'pointer-events-none absolute inset-0 -z-10 h-full w-full';
         return null;
       },
-      querySelector() { return null; },
+      querySelector(sel) { return sel.includes('filter') ? { tagName: 'filter' } : null; },
       querySelectorAll() { return []; },
     };
-    const gStyle = makeMockStyle({
-      fill: 'color-mix(in oklab, hsl(var(--brand-mint)), hsl(var(--brand-green-dark)) 100%)',
-    });
+    const origFill = 'color-mix(in oklab, hsl(var(--brand-mint)), hsl(var(--brand-green-dark)) 54%)';
+    const gStyle = makeMockStyle({ fill: origFill });
     const gEl = {
       tagName: 'g',
       namespaceURI: 'http://www.w3.org/2000/svg',
@@ -58,11 +59,53 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
       closest() { return null; },
       getAttribute(n) { return n === 'style' ? gStyle.toCssText() : null; },
     };
+    const floodStyle = makeMockStyle({ 'flood-color': 'hsl(var(--brand-green-dark))' });
+    const floodEl = {
+      tagName: 'feFlood',
+      namespaceURI: 'http://www.w3.org/2000/svg',
+      ownerSVGElement: svgRoot,
+      style: floodStyle,
+      closest() { return null; },
+      getAttribute(n) { return n === 'style' ? floodStyle.toCssText() : null; },
+    };
 
     inline._processInlineStyle(gEl, false, undefined, true);
-    const outFill = gStyle.getPropertyValue('fill');
-    assert.ok(outFill.includes('--_dl-hb-brand-green-dark'), `Backdrop SVG fill must use BG role (--_dl-hb-*), got: ${outFill}`);
-    assert.ok(!outFill.includes('--_dl-ht-brand-green-dark'), `Backdrop SVG fill must NOT use TEXT role (--_dl-ht-*), got: ${outFill}`);
+    inline._processInlineStyle(floodEl, false, undefined, true);
+    assert.equal(gStyle.getPropertyValue('fill'), origFill, 'Tonal backdrop SVG color-mix fill must be preserved intact');
+    assert.equal(floodStyle.getPropertyValue('flood-color'), 'hsl(var(--brand-green-dark))', 'Tonal backdrop SVG flood-color must be preserved intact');
+    assert.equal(svgStyle.getPropertyValue('filter'), 'brightness(0.84) contrast(1.02)', 'Tonal backdrop SVG root should receive gentle dark-mode dimming');
+  });
+
+  it('still darkens plain light-neutral backdrop <svg> fills via ROLE.BG (--_dl-hb-*)', () => {
+    const vg = new VarGraph();
+    const inline = new InlineEngine(tr, vg, { smartIcons: true });
+    inline._ensureSvgMixin();
+    const svgRoot = {
+      tagName: 'svg',
+      namespaceURI: 'http://www.w3.org/2000/svg',
+      childElementCount: 1,
+      getAttribute(n) {
+        if (n === 'class') return 'pointer-events-none absolute inset-0 -z-10 h-full w-full';
+        return null;
+      },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    };
+    const pStyle = makeMockStyle({ fill: 'hsl(var(--bg-surface))' });
+    const pEl = {
+      tagName: 'path',
+      namespaceURI: 'http://www.w3.org/2000/svg',
+      ownerSVGElement: svgRoot,
+      style: pStyle,
+      closest() { return null; },
+      getAttribute(n) { return n === 'style' ? pStyle.toCssText() : null; },
+    };
+
+    inline._processInlineStyle(pEl, false, undefined, true);
+    const outFill = pStyle.getPropertyValue('fill');
+    assert.ok(outFill.includes('--_dl-hb-bg-surface'), `Plain backdrop SVG var() fill must still use BG role (--_dl-hb-*), got: ${outFill}`);
+    assert.equal(inline._classifySvgColorRole(pEl, 'fill', [255, 255, 255, 1], 'icon', svgRoot, false), 1, 'Plain white backdrop SVG fill must map to ROLE.BG');
+    assert.equal(inline._classifySvgColorRole(pEl, 'fill', [16, 185, 129, 1], 'icon', svgRoot, false), 0, 'Chromatic backdrop SVG fill must be preserved');
   });
 
   it('reuses per-URL logo probe cache across repeated <img> logos even past MAX_LOGO_PROBES', () => {

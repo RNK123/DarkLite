@@ -141,6 +141,23 @@ export const inlineSvgMethods = {
     return false;
   },
 
+  _isTonalBackdropSvg(svgRoot) {
+    if (!svgRoot) return false;
+    if (svgRoot.querySelector && svgRoot.querySelector('filter,linearGradient,radialGradient')) return true;
+    const parent = svgRoot.parentElement;
+    if (parent && typeof window !== 'undefined' && window.getComputedStyle) {
+      try {
+        const bg = window.getComputedStyle(parent).backgroundColor;
+        const p = bg ? parseColor(bg) : null;
+        if (p && p[3] >= 0.5) {
+          const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+          if (spread >= 24 && relativeLuminance(p[0], p[1], p[2]) < 0.25) return true;
+        }
+      } catch {}
+    }
+    return false;
+  },
+
   _isBackdropShape(el, svgRoot) {
     const tagLower = el.tagName.toLowerCase();
     const { w: sw, h: sh } = this._getSvgCoordSize(svgRoot);
@@ -213,9 +230,10 @@ export const inlineSvgMethods = {
     }
 
     // 1b. Decorative full-bleed / negative-z-index backdrop SVGs (e.g. Optima terrace card waves):
-    // treat fills as background surfaces (`ROLE.BG`) so dark card backdrops are never bleached into bright text!
+    // preserve chromatic / tonal artwork fills untouched (avoid bleaching via ROLE.TEXT or crushing
+    // multi-layer waves into flat mud via ROLE.BG), while darkening plain light-neutral paper backdrops.
     if (attr === 'fill' && this._isBackdropSvgRoot(svgRoot)) {
-      return ROLE.BG;
+      return isLightNeutral && !this._isTonalBackdropSvg(svgRoot) ? ROLE.BG : 0;
     }
 
     // 2. Preserve complex colorful artistic illustrations untouched
@@ -377,7 +395,7 @@ export const inlineSvgMethods = {
     // Rescue small attribute-less monochrome black `<svg>` icons (including `<use>` sprites and Material/Figma
     // exports with `fill="none"` bounding boxes or `<clipPath>` rects — default SVG fill is black!).
     // SVG `fill` presentation attribute has lower specificity than ANY author CSS rule.
-    if (tagLower === 'svg' && this.smartIcons && !el.hasAttribute('fill') && !el.hasAttribute('stroke')) {
+    if (tagLower === 'svg' && this.smartIcons && !el.hasAttribute('fill') && !el.hasAttribute('stroke') && !this._isBackdropSvgRoot(el)) {
       const prev = this.origSvgAttrs.get(el);
       if (!prev || !prev.has('fill')) {
         if (

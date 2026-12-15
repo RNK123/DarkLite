@@ -1,0 +1,90 @@
+// Helpers for bright decorative <canvas> hero backdrops (e.g. sky/mesh/shader canvases):
+// detects interactive maps/charts to exclude, darkens bright backdrops with hue-preserving
+// inversion, and watches unpainted/hydrating canvases with bounded ResizeObserver + timers.
+
+const EXCLUDED_CANVAS_RE = /(?:^|[\s_-])(?:map|mapbox|mapboxgl|leaflet|gm-style|ol-viewport|cesium|deckgl|widget-scene-canvas|echarts|highcharts|plotly|recharts|chartjs|canvasjs|chart)(?:$|[\s_-])/i;
+export const CANVAS_DARK_FILTER = 'invert(0.88) hue-rotate(180deg) brightness(0.85)';
+export const CANVAS_RETRY_DELAYS = [120, 260, 450, 750, 1100, 1500];
+
+export function isExcludedCanvasBackdrop(el) {
+  if (!el) return true;
+  if (
+    el.getAttribute('role') === 'application' ||
+    el.hasAttribute('tabindex') ||
+    el.isContentEditable ||
+    el.getAttribute('contenteditable') === 'true'
+  ) {
+    return true;
+  }
+  const label =
+    (el.getAttribute('aria-label') || '') + ' ' +
+    (el.id || '') + ' ' +
+    (typeof el.className === 'string' ? el.className : '');
+  if (label.trim() && EXCLUDED_CANVAS_RE.test(label)) return true;
+  let cur = el.parentElement;
+  for (let d = 0; d < 3 && cur && cur.nodeType === 1 && cur.tagName !== 'BODY'; d++) {
+    const pSig = (cur.id || '') + ' ' + (typeof cur.className === 'string' ? cur.className : '');
+    if (pSig.trim() && EXCLUDED_CANVAS_RE.test(pSig)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+export function observeCanvasResize(engine, el) {
+  if (!el || !el.isConnected || el.getAttribute('data-dl-dim') === '1') return;
+  if (typeof ResizeObserver !== 'function' || engine.observedCanvases.has(el)) return;
+  engine.observedCanvases.add(el);
+  if (!engine.canvasObserver) {
+    engine.canvasObserver = new ResizeObserver((entries) => {
+      if (!engine.transformer) return;
+      for (let i = 0; i < entries.length; i++) {
+        const t = entries[i].target;
+        if (!t || !t.isConnected || t.getAttribute('data-dl-dim') === '1') continue;
+        engine.canvasRetryCount.set(t, 0);
+        engine.checkedBackdropSig.delete(t);
+        engine.scheduleUiIconScan(t.parentElement || t);
+      }
+    });
+  }
+  try { engine.canvasObserver.observe(el); } catch {}
+}
+
+export function watchPendingCanvasBackdrop(engine, el, container) {
+  if (!el || !el.isConnected || el.getAttribute('data-dl-dim') === '1') return;
+  observeCanvasResize(engine, el);
+  if (engine.pendingCanvases.has(el)) return;
+  const prev = engine.canvasRetryCount.get(el) || 0;
+  if (prev >= CANVAS_RETRY_DELAYS.length) {
+    engine.checkedBackdropSig.set(el, `${el.width}x${el.height}`);
+    return;
+  }
+  const delay = CANVAS_RETRY_DELAYS[prev];
+  engine.canvasRetryCount.set(el, prev + 1);
+  engine.pendingCanvases.add(el);
+  const gen = engine._gen;
+  const tid = setTimeout(() => {
+    engine.canvasTimers.delete(tid);
+    engine.pendingCanvases.delete(el);
+    if (gen !== engine._gen || !engine.transformer || !el.isConnected || el.getAttribute('data-dl-dim') === '1') return;
+    if (engine.isVeilActive && engine.isVeilActive()) {
+      engine.canvasRetryCount.set(el, prev);
+      watchPendingCanvasBackdrop(engine, el, container);
+      return;
+    }
+    engine.scanBrightBackdrops(container || el.parentElement || el);
+  }, delay);
+  engine.canvasTimers.add(tid);
+}
+
+export function applyBackdropFilterClause(engine, el, clause) {
+  let existing = '';
+  try {
+    const inlineF = (el.style && el.style.getPropertyValue('filter') || '').trim();
+    const compF = window.getComputedStyle(el).filter || '';
+    if (inlineF && inlineF !== 'none') existing = inlineF;
+    else if (compF && compF !== 'none') existing = compF;
+  } catch {}
+  const fullFilter = existing ? `${existing} ${clause}` : clause;
+  engine._writeInlineProp(el, 'filter', fullFilter, 'important');
+  engine._markDimmed(el);
+}

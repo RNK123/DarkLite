@@ -1,0 +1,176 @@
+name: Release DarkLite (Chromium & Firefox)
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'Mark release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Verify & Release (Chromium + Firefox)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Resolve and validate release version
+        id: meta
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="$(node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+            const chr = JSON.parse(fs.readFileSync('src/extension/manifest.chromium.json', 'utf8')).version;
+            const ff  = JSON.parse(fs.readFileSync('src/extension/manifest.firefox.json', 'utf8')).version;
+            if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(pkg)) {
+              throw new Error('Invalid version in package.json: ' + pkg);
+            }
+            if (pkg !== chr || pkg !== ff) {
+              throw new Error('Version mismatch: package.json=' + pkg + ' chromium=' + chr + ' firefox=' + ff);
+            }
+            process.stdout.write(pkg);
+          ")"
+          TAG="v${VERSION}"
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match manifest/package version ${TAG}"
+            exit 1
+          fi
+
+          SHOULD_RELEASE="true"
+          if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release ${TAG} already exists — skipping automatic branch release."
+              SHOULD_RELEASE="false"
+            fi
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Lint, build and run unit tests
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          node scripts/lint.mjs
+          node scripts/build.mjs
+          node --test tests/unit/*.test.mjs
+
+      - name: Prepare versioned Chromium & Firefox release assets
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node scripts/release.mjs --package-only --out-dir dist/release
+
+      - name: Sign Firefox XPI via Mozilla AMO (when secrets are configured)
+        id: sign_ff
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ]; then
+            SIGNED_XPI="dist/release/darklite-v${RELEASE_VERSION}-firefox-signed.xpi"
+            node scripts/sign-firefox.mjs \
+              --input "dist/release/darklite-v${RELEASE_VERSION}-firefox.xpi" \
+              --output "$SIGNED_XPI"
+            (cd dist/release && sha256sum darklite-v*.zip darklite-v*.xpi > SHA256SUMS.txt)
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "AMO_JWT_ISSUER / AMO_JWT_SECRET not configured — publishing unsigned Firefox XPI."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate release notes
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          SIGNED_FF: ${{ steps.sign_ff.outputs.signed }}
+        run: |
+          node <<'EOF'
+          const fs = require('node:fs');
+          const v = process.env.RELEASE_VERSION;
+          const signed = process.env.SIGNED_FF === 'true';
+          const sums = fs.readFileSync('dist/release/SHA256SUMS.txt', 'utf8').trim();
+          const ffNote = signed
+            ? `- **Firefox (signed)** : \`darklite-v${v}-firefox-signed.xpi\` (installation directe sur Firefox Release)\n- **Firefox (unsigned)** : \`darklite-v${v}-firefox.xpi\` (Developer Edition / Nightly / ESR / LibreWolf / Floorp)`
+            : `- **Firefox** : \`darklite-v${v}-firefox.xpi\` (temporaire via \`about:debugging\` ou permanent sur Firefox Developer/Nightly/ESR/LibreWolf/Floorp ; configurez les secrets \`AMO_JWT_ISSUER\` et \`AMO_JWT_SECRET\` pour signer automatiquement le \`.xpi\` sur Mozilla AMO)`;
+          const body = [
+            `## DarkLite v${v}`,
+            '',
+            '### Paquets inclus / Included Packages',
+            `- **Chromium (Chrome, Brave, Edge, Vivaldi, Opera, Helium)** : \`darklite-v${v}-chromium.zip\``,
+            ffNote,
+            '',
+            '### Installation rapide',
+            `- **Chromium** : décompressez \`darklite-v${v}-chromium.zip\`, ouvrez \`chrome://extensions\`, activez le *Mode développeur*, puis *Charger l'extension non empaquetée*.`,
+            '- **Firefox** : installez le fichier `.xpi` (ou chargez-le temporairement dans `about:debugging#/runtime/this-firefox`).',
+            '',
+            '### SHA-256',
+            '```',
+            sums,
+            '```',
+          ].join('\n');
+          fs.writeFileSync('dist/release/RELEASE_NOTES.md', body + '\n');
+          EOF
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ inputs.prerelease == true && 'true' || 'false' }}
+        run: |
+          ASSETS=(dist/release/darklite-v${RELEASE_VERSION}-chromium.zip dist/release/darklite-v${RELEASE_VERSION}-firefox.xpi dist/release/SHA256SUMS.txt)
+          if [ -f "dist/release/darklite-v${RELEASE_VERSION}-firefox-signed.xpi" ]; then
+            ASSETS+=("dist/release/darklite-v${RELEASE_VERSION}-firefox-signed.xpi")
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --notes-file dist/release/RELEASE_NOTES.md
+          else
+            FLAGS=(--target "$GITHUB_SHA" --title "DarkLite ${RELEASE_TAG}" --notes-file dist/release/RELEASE_NOTES.md --generate-notes)
+            if [ "$IS_PRERELEASE" = "true" ] || [[ "$RELEASE_VERSION" == *-* ]]; then
+              FLAGS+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" "${FLAGS[@]}"
+          fi

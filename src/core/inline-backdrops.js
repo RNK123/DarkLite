@@ -3,6 +3,7 @@
 
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
+import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isExcludedCanvasBackdrop, observeCanvasResize, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
 
 const BACKDROP_BUDGET_MS = 12.0;
 const MAX_BACKDROP_CHECKS = 320;
@@ -446,14 +447,14 @@ export const inlineBackdropMethods = {
         const sw = Math.max(1, Math.min(nw - sx, (union[2] - union[0]) * scaleX));
         const sh = Math.max(1, Math.min(nh - sy, (union[3] - union[1]) * scaleY));
         res = sampleRegion(sx, sy, sw, sh);
-        // If pixels behind the text are mostly transparent (< 28% opaque), text sits on the darkened CSS background, NOT on an opaque bright photo!
-        if (res.count / totalPx < 0.28) return 0;
+        // Mostly transparent behind text: unpainted canvas returns -2 (retry); transparent image returns 0.
+        if (res.count / totalPx < 0.28) return isCanvas && res.count / totalPx < 0.05 ? -2 : 0;
         return res.mean;
       }
       res = sampleRegion(0, 0, nw, nh);
-      return (res.count / totalPx >= 0.28) ? res.mean : 0;
+      if (res.count / totalPx < 0.28) return isCanvas && res.count / totalPx < 0.05 ? -2 : 0;
+      return res.mean;
     } catch {
-      // Cross-origin tainted canvas SecurityError -> caller falls back to batched original-text check!
       return null;
     }
   },
@@ -519,19 +520,7 @@ export const inlineBackdropMethods = {
   },
 
   _applyBackdropDimFilter(el) {
-    // Gentle anti-glare softening keeps bright pastel artwork visually vibrant while overlaid
-    // text/wordmarks render in crisp dark ink via `[data-dl-on-light="1"]`!
-    const dimClause = 'brightness(0.84) contrast(1.02)';
-    let existing = '';
-    try {
-      const inlineF = (el.style && el.style.getPropertyValue('filter') || '').trim();
-      const compF = window.getComputedStyle(el).filter || '';
-      if (inlineF && inlineF !== 'none') existing = inlineF;
-      else if (compF && compF !== 'none') existing = compF;
-    } catch {}
-    const fullFilter = existing ? `${existing} ${dimClause}` : dimClause;
-    this._writeInlineProp(el, 'filter', fullFilter, 'important');
-    this._markDimmed(el);
+    applyBackdropFilterClause(this, el, 'brightness(0.84) contrast(1.02)');
   },
 
   _applyBgImageScrim(el, curBgImg, alpha = 0.12) {
@@ -640,12 +629,14 @@ export const inlineBackdropMethods = {
         if (lum < 0.55) eligibleEls.push(el);
       }
       if (c.knownBright) {
-        // Same-origin/CORS media already measured as bright (meanLum >= 0.32):
-        // protect hero posters where the author originally wrote bright white text (e.g. Apple TV+ banners)!
         if (validCount > 0 && minOrigLum >= 0.55) continue;
         if (eligibleEls.length === 0) continue;
-        this._applyBackdropDimFilter(c.el);
-        this._markOnLight(eligibleEls, c.el);
+        if (c.kind === 'canvas') {
+          applyBackdropFilterClause(this, c.el, CANVAS_DARK_FILTER);
+        } else {
+          this._applyBackdropDimFilter(c.el);
+          this._markOnLight(eligibleEls, c.el);
+        }
       } else if (c.kind === 'bg') {
         if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
           if (this.probeImage && c.bgUrl && /^https?:\/\//i.test(c.bgUrl)) {
@@ -666,8 +657,12 @@ export const inlineBackdropMethods = {
           this._markOnLight(eligibleEls, c.el);
         }
       } else if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
-        this._applyBackdropDimFilter(c.el);
-        this._markOnLight(eligibleEls, c.el);
+        if (c.kind === 'canvas') {
+          applyBackdropFilterClause(this, c.el, CANVAS_DARK_FILTER);
+        } else {
+          this._applyBackdropDimFilter(c.el);
+          this._markOnLight(eligibleEls, c.el);
+        }
       }
     }
   },
@@ -726,9 +721,10 @@ export const inlineBackdropMethods = {
     const deadline = performance.now() + BACKDROP_BUDGET_MS;
     const needsOrigTextCheck = [];
     const pendingDims = [];
+    const pendingCanvasDarks = [];
     let checks = 0;
 
-    // (a), (b), (c): Positioned/stacked <img>, large decorative <svg>, and <canvas> backdrops (pure READ pass!)
+    // (a), (b), (c): Positioned/stacked <img>, large decorative <svg>, and <canvas> backdrops
     const mediaNodes = [];
     const sTag = scope.tagName;
     if (sTag === 'IMG' || sTag === 'CANVAS' || (scope.namespaceURI === 'http://www.w3.org/2000/svg' && sTag.toLowerCase() === 'svg')) {
@@ -744,53 +740,61 @@ export const inlineBackdropMethods = {
       if (checks >= MAX_BACKDROP_CHECKS || (mediaChecks >= 16 && performance.now() >= deadline)) break;
       const el = mediaNodes[i];
       if (!el || !el.isConnected) continue;
-      const curSrc = el.tagName === 'IMG' ? (el.currentSrc || el.getAttribute('src') || '') : '';
+      const tag = el.tagName;
+      const curSrc = tag === 'IMG' ? (el.currentSrc || el.getAttribute('src') || '') : (tag === 'CANVAS' ? `${el.width}x${el.height}` : '');
       const prevSig = this.checkedBackdropSig.get(el);
       if (prevSig !== undefined && prevSig === curSrc) continue;
       if (el.getAttribute('data-dl-inv') === '1') continue;
       if (el.getAttribute('data-dl-dim') === '1' && prevSig === curSrc) continue;
-      // Attach load listener BEFORE bRect size check: `width: auto; height: 100%` hero images (e.g. Apple.com)
-      // report `bRect.width === 0` until the image finishes downloading!
-      if (el.tagName === 'IMG' && !el.complete) {
+      if (tag === 'IMG' && !el.complete) {
         this._attachBackdropImgLoadListener(el, null);
+        continue;
+      }
+      if (tag === 'CANVAS' && isExcludedCanvasBackdrop(el)) {
+        this.checkedBackdropSig.set(el, curSrc);
         continue;
       }
       if (!el.getBoundingClientRect) continue;
 
       const bRect = el.getBoundingClientRect();
-      if (bRect.width < 100 || bRect.height < 50) continue;
+      if (bRect.width < 100 || bRect.height < 50) { if (tag === 'CANVAS') observeCanvasResize(this, el); continue; }
       checks++;
       mediaChecks++;
 
       const container = this._findBackdropContainer(el, bRect);
       if (!container || container.tagName === 'HTML') continue;
-      if (container.tagName === 'BODY') {
+      if (container.tagName === 'BODY' && tag !== 'CANVAS') {
         const vw = window.innerWidth || 1280;
         const vh = window.innerHeight || 900;
         if (bRect.width > vw * 0.95 && bRect.height > vh * 0.95) continue;
       }
 
       const overlaid = this._findOverlaidLightText(el, bRect, container, true);
-      if (!overlaid) continue; // Rule 0: NO overlaid light text -> NEVER touch!
+      if (!overlaid) continue;
       if (this._isOccludedNegativeZ(el)) {
         this.checkedBackdropSig.set(el, curSrc);
         continue;
       }
 
-      const tag = el.tagName;
       if (tag === 'IMG' || tag === 'CANVAS') {
         if (tag === 'IMG' && (!el.complete || el.naturalWidth <= 4 || el.naturalHeight <= 4)) {
           this._attachBackdropImgLoadListener(el, container);
           continue;
         }
-        this.checkedBackdropSig.set(el, curSrc);
         const meanLum = this._sampleMediaLuminance(el, bRect, overlaid.textRects);
+        if (tag === 'CANVAS' && (meanLum === -1 || meanLum === -2)) {
+          watchPendingCanvasBackdrop(this, el, container);
+          continue;
+        }
+        this.checkedBackdropSig.set(el, curSrc);
         if (meanLum === null) {
           const region = tag === 'IMG' ? this._buildOverlapRegion(bRect, overlaid.textRects) : null;
-          needsOrigTextCheck.push({ kind: 'img', el, textEls: overlaid.textEls, region });
+          needsOrigTextCheck.push({ kind: tag === 'CANVAS' ? 'canvas' : 'img', el, textEls: overlaid.textEls, region });
         } else if (meanLum >= 0.32) {
           if (typeof this.withoutOwnSheets === 'function') {
-            needsOrigTextCheck.push({ kind: 'img', el, textEls: overlaid.textEls, knownBright: true });
+            needsOrigTextCheck.push({ kind: tag === 'CANVAS' ? 'canvas' : 'img', el, textEls: overlaid.textEls, knownBright: true });
+          } else if (tag === 'CANVAS') {
+            pendingCanvasDarks.push(el);
           } else {
             pendingDims.push([el, overlaid.textEls]);
           }
@@ -878,10 +882,12 @@ export const inlineBackdropMethods = {
       }
     }
 
-    // Flush batched backdrop dim + on-light writes AFTER all reads complete (zero interleaved layout thrashing!)
     for (let i = 0; i < pendingDims.length; i++) {
       this._applyBackdropDimFilter(pendingDims[i][0]);
       this._markOnLight(pendingDims[i][1], pendingDims[i][0]);
+    }
+    for (let i = 0; i < pendingCanvasDarks.length; i++) {
+      applyBackdropFilterClause(this, pendingCanvasDarks[i], CANVAS_DARK_FILTER);
     }
 
     if (needsOrigTextCheck.length > 0) {

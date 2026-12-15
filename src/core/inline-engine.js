@@ -88,6 +88,11 @@ export class InlineEngine {
     this._eagerLogoRafId = 0;
     this._inlineStyleCache = new Map();
     this.imgObserver = null;
+    this.canvasObserver = null;
+    this.observedCanvases = new WeakSet();
+    this.pendingCanvases = new WeakSet();
+    this.canvasRetryCount = new WeakMap();
+    this.canvasTimers = new Set();
     this.probeCanvas = null;
     this.probeCtx = null;
     this.backdropCanvas = null;
@@ -653,6 +658,15 @@ export class InlineEngine {
       this.imgObserver.disconnect();
       this.imgObserver = null;
     }
+    if (this.canvasObserver) {
+      this.canvasObserver.disconnect();
+      this.canvasObserver = null;
+    }
+    for (const tid of this.canvasTimers) clearTimeout(tid);
+    this.canvasTimers.clear();
+    this.observedCanvases = new WeakSet();
+    this.pendingCanvases = new WeakSet();
+    this.canvasRetryCount = new WeakMap();
 
     for (const ref of this.touchedRefs) {
       const el = ref.deref();

@@ -51,7 +51,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="$(node -e "
+          VERSION="$(node --input-type=commonjs -e "
             const fs = require('node:fs');
             const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
             const chr = JSON.parse(fs.readFileSync('src/extension/manifest.chromium.json', 'utf8')).version;
@@ -107,11 +107,16 @@ jobs:
         run: |
           if [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ]; then
             SIGNED_XPI="dist/release/darklite-v${RELEASE_VERSION}-firefox-signed.xpi"
-            node scripts/sign-firefox.mjs \
+            if node scripts/sign-firefox.mjs \
               --input "dist/release/darklite-v${RELEASE_VERSION}-firefox.xpi" \
-              --output "$SIGNED_XPI"
-            (cd dist/release && sha256sum darklite-v*.zip darklite-v*.xpi > SHA256SUMS.txt)
-            echo "signed=true" >> "$GITHUB_OUTPUT"
+              --output "$SIGNED_XPI"; then
+              (cd dist/release && sha256sum darklite-v*.zip darklite-v*.xpi > SHA256SUMS.txt)
+              echo "signed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Mozilla AMO signing failed or timed out — publishing release with unsigned Firefox XPI."
+              rm -f "$SIGNED_XPI"
+              echo "signed=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "AMO_JWT_ISSUER / AMO_JWT_SECRET not configured — publishing unsigned Firefox XPI."
             echo "signed=false" >> "$GITHUB_OUTPUT"
@@ -124,7 +129,7 @@ jobs:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           SIGNED_FF: ${{ steps.sign_ff.outputs.signed }}
         run: |
-          node <<'EOF'
+          node --input-type=commonjs <<'EOF'
           const fs = require('node:fs');
           const v = process.env.RELEASE_VERSION;
           const signed = process.env.SIGNED_FF === 'true';
@@ -168,9 +173,12 @@ jobs:
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
             gh release edit "$RELEASE_TAG" --notes-file dist/release/RELEASE_NOTES.md
           else
-            FLAGS=(--target "$GITHUB_SHA" --title "DarkLite ${RELEASE_TAG}" --notes-file dist/release/RELEASE_NOTES.md --generate-notes)
+            BASE_FLAGS=(--target "$GITHUB_SHA" --title "DarkLite ${RELEASE_TAG}" --notes-file dist/release/RELEASE_NOTES.md)
             if [ "$IS_PRERELEASE" = "true" ] || [[ "$RELEASE_VERSION" == *-* ]]; then
-              FLAGS+=(--prerelease)
+              BASE_FLAGS+=(--prerelease)
             fi
-            gh release create "$RELEASE_TAG" "${ASSETS[@]}" "${FLAGS[@]}"
+            if ! gh release create "$RELEASE_TAG" "${ASSETS[@]}" "${BASE_FLAGS[@]}" --generate-notes; then
+              echo "::warning::gh release create with --generate-notes failed — retrying with RELEASE_NOTES.md only."
+              gh release create "$RELEASE_TAG" "${ASSETS[@]}" "${BASE_FLAGS[@]}"
+            fi
           fi

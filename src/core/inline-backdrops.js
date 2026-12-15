@@ -736,8 +736,9 @@ export const inlineBackdropMethods = {
     }
 
     let mediaChecks = 0;
+    // Enforce frame budget periodically even when mediaNodes are skipped before reaching 16 checks
     for (let i = 0; i < mediaNodes.length; i++) {
-      if (checks >= MAX_BACKDROP_CHECKS || (mediaChecks >= 16 && performance.now() >= deadline)) break;
+      if (checks >= MAX_BACKDROP_CHECKS || (((i & 15) === 15 || mediaChecks >= 16) && performance.now() >= deadline)) break;
       const el = mediaNodes[i];
       if (!el || !el.isConnected) continue;
       const tag = el.tagName;

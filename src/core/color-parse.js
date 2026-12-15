@@ -766,3 +766,37 @@ export function compositeOver(fg, bg) {
   const inv = 1 - a;
   return [fg[0] * a + bg[0] * inv, fg[1] * a + bg[1] * inv, fg[2] * a + bg[2] * inv, 1];
 }
+
+const TRANS_MIX_RE = /^transparent(?:\s+([0-9]*\.?[0-9]+)%)?$/i;
+const TRAIL_PCT_RE = /\s+([0-9]*\.?[0-9]+)%$/;
+const LEAD_PCT_RE = /^([0-9]*\.?[0-9]+)%\s+/;
+
+// Parse low-alpha `color-mix(..., transparent)` tints/borders for dark-mode polarity lifting
+export function parseLowAlphaTransparentMix(parts, isBg) {
+  const p1 = parts[1].trim(), p2 = parts[2].trim();
+  const m1t = TRANS_MIX_RE.exec(p1), m2t = TRANS_MIX_RE.exec(p2);
+  if (!!m1t === !!m2t) return null;
+  const colorIdx = m2t ? 1 : 2;
+  const colorArg = colorIdx === 1 ? p1 : p2;
+  const transArg = colorIdx === 1 ? p2 : p1;
+  const transMatch = m2t || m1t;
+  const tm = TRAIL_PCT_RE.exec(colorArg);
+  const lm = tm ? null : LEAD_PCT_RE.exec(colorArg);
+  const pct = tm ? parseFloat(tm[1]) : lm ? parseFloat(lm[1]) : (transMatch[1] !== undefined ? 100 - parseFloat(transMatch[1]) : 0);
+  if (!(pct > 0) || pct > (isBg ? 24 : 45)) return null;
+  const liftedPct = (isBg && pct <= 12) || (!isBg && pct <= 20)
+    ? Math.min(isBg ? 18 : 28, Math.round(pct * (isBg ? 1.6 : 1.4) * 10) / 10)
+    : pct;
+  return {
+    colorIdx,
+    colorArg,
+    transArg,
+    lifted: liftedPct > pct,
+    applyPct(colorOut) {
+      if (!(liftedPct > pct)) return [colorOut, transArg];
+      if (tm) return [colorOut.replace(TRAIL_PCT_RE, ` ${liftedPct}%`), transArg];
+      if (lm) return [colorOut.replace(LEAD_PCT_RE, `${liftedPct}% `), transArg];
+      return [colorOut, `transparent ${Math.max(0, Math.round((100 - liftedPct) * 10) / 10)}%`];
+    },
+  };
+}

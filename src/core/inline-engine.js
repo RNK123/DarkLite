@@ -83,6 +83,7 @@ export class InlineEngine {
     this.queuedSubtreeSet = new WeakSet();
     this.rafId = 0;
     this.uiIconRafId = 0;
+    this._uiScanDeferCount = 0;
     this.pendingUiRoots = new Set();
     this._eagerLogoQueue = [];
     this._eagerLogoRafId = 0;
@@ -206,6 +207,67 @@ export class InlineEngine {
     return this.scanBrightBackdrops(root);
   }
 
+  // Deduplicate and collapse sibling UI scan root bursts into shared parent containers
+  _coalesceUiRoots(rawRoots) {
+    const connected = [];
+    for (let i = 0; i < rawRoots.length; i++) {
+      const el = rawRoots[i];
+      if (!el || !el.isConnected) continue;
+      if (el.tagName === 'BODY') return [el];
+      connected.push(el);
+    }
+    if (connected.length <= 1) return connected;
+
+    const dedup = (list) => {
+      const set = new Set(list);
+      const out = [];
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        let p = el.parentElement;
+        let covered = false;
+        while (p) {
+          if (set.has(p)) { covered = true; break; }
+          p = p.parentElement;
+        }
+        if (!covered) out.push(el);
+      }
+      return out;
+    };
+
+    let roots = dedup(connected);
+    if (roots.length <= 4) return roots;
+
+    // Collapse sibling bursts (e.g. 200+ mounted/filtered catalog cards) up to shared parent containers
+    for (let pass = 0; pass < 2 && roots.length > 4; pass++) {
+      const counts = new Map();
+      for (let i = 0; i < roots.length; i++) {
+        const p = roots[i].parentElement;
+        if (p && p.isConnected) counts.set(p, (counts.get(p) || 0) + 1);
+      }
+      const next = [];
+      const promoted = new Set();
+      for (let i = 0; i < roots.length; i++) {
+        const p = roots[i].parentElement;
+        if (p && counts.get(p) >= 3) {
+          if (!promoted.has(p)) {
+            promoted.add(p);
+            next.push(p);
+          }
+        } else {
+          next.push(roots[i]);
+        }
+      }
+      if (promoted.size === 0) break;
+      roots = dedup(next);
+    }
+
+    if (roots.length > 8) {
+      const body = roots[0].ownerDocument && roots[0].ownerDocument.body;
+      return body && body.isConnected ? [body] : roots.slice(0, 8);
+    }
+    return roots;
+  }
+
   scheduleUiIconScan(root) {
     if (!this.transformer) return;
     if (this.isVeilActive && this.isVeilActive()) return;
@@ -213,30 +275,50 @@ export class InlineEngine {
     if (!target || target.nodeType !== 1) return;
     this.pendingUiRoots.add(target);
     if (this.uiIconRafId) return;
+    const scheduleNext = (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 16));
     const run = () => {
       this.uiIconRafId = 0;
       if (!this.transformer || (this.isVeilActive && this.isVeilActive())) {
         this.pendingUiRoots.clear();
+        this._uiScanDeferCount = 0;
         return;
       }
+      // Wait briefly while time-sliced DOM drain is still flushing sibling bursts so they coalesce into 1 scan
+      if (this.rafId !== 0 && this.queue.length > this.queueHead && this._uiScanDeferCount < 4) {
+        this._uiScanDeferCount++;
+        this.uiIconRafId = scheduleNext(run);
+        return;
+      }
+      this._uiScanDeferCount = 0;
       this._ensurePostPaintMixins();
-      const roots = [...this.pendingUiRoots];
+      const rawRoots = [...this.pendingUiRoots];
       this.pendingUiRoots.clear();
+      const roots = this._coalesceUiRoots(rawRoots);
+      if (roots.length === 0) return;
+
+      // Run each phase across all collapsed roots before the next phase to avoid interleaving
+      // `withoutOwnSheets()` style invalidations with `getBoundingClientRect()` layout reads.
+      const passDeadline = performance.now() + 18.0;
       for (let i = 0; i < roots.length; i++) {
         if (!roots[i].isConnected) continue;
         this.scanInvertedControls(roots[i]);
+        if (i + 1 < roots.length && performance.now() >= passDeadline) break;
+      }
+      for (let i = 0; i < roots.length; i++) {
+        if (!roots[i].isConnected) continue;
         this.scanBrightBackdrops(roots[i]);
-        if (this.smartIcons) {
-          this._ensureLogoMixin();
+        if (i + 1 < roots.length && performance.now() >= passDeadline) break;
+      }
+      if (this.smartIcons) {
+        this._ensureLogoMixin();
+        for (let i = 0; i < roots.length; i++) {
+          if (!roots[i].isConnected) continue;
           this.scanUiIcons(roots[i]);
+          if (i + 1 < roots.length && performance.now() >= passDeadline) break;
         }
       }
     };
-    if (typeof requestAnimationFrame === 'function') {
-      this.uiIconRafId = requestAnimationFrame(run);
-    } else {
-      this.uiIconRafId = setTimeout(run, 16);
-    }
+    this.uiIconRafId = scheduleNext(run);
   }
 
   isSelfStyleMutation(el) {
@@ -645,6 +727,7 @@ export class InlineEngine {
       else clearTimeout(this.uiIconRafId);
       this.uiIconRafId = 0;
     }
+    this._uiScanDeferCount = 0;
     if (this._eagerLogoRafId) {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._eagerLogoRafId);
       else clearTimeout(this._eagerLogoRafId);

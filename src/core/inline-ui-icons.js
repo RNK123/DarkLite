@@ -48,6 +48,17 @@ export const inlineUiIconMethods = {
     return (lum < maxLum && spread < maxSpread) || (lum < 0.06 && spread < 95);
   },
 
+  // Lift darkened chromatic/neutral small indicator dot backgrounds via ROLE.TEXT
+  _liftDarkDotBg(cssColor) {
+    if (!cssColor || cssColor === 'none' || cssColor === 'transparent') return null;
+    const p = parseColor(cssColor.trim());
+    if (!p || p[3] < 0.45) return null;
+    const lum = relativeLuminance(p[0], p[1], p[2]);
+    if (lum >= 0.14) return null;
+    const lifted = this.transformer.transformCss(cssColor, ROLE.TEXT);
+    return lifted && lifted !== cssColor ? lifted : null;
+  },
+
   _isOnDarkSurface(el, includeSelf = false, cache = null) {
     if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
       return true;
@@ -126,14 +137,31 @@ export const inlineUiIconMethods = {
       const found = scope.querySelectorAll(UI_CHROME_SELECTOR);
       for (let i = 0; i < found.length; i++) containers.push(found[i]);
     }
-    if (containers.length === 0) return;
-
     const deadline = performance.now() + UI_ICON_BUDGET_MS;
     const visited = new Set();
     const surfaceCache = new Map();
     // Batch all DOM writes until the read phase completes (collapses N interleaved style recalcs to 1!)
     const writes = [];
     let checks = 0;
+
+    // (g) Fast bounded pass for darkened small rounded accent/status indicator dots
+    // (e.g. `<span class="h-1.5 w-1.5 rounded-full bg-gold"></span>` inside hero badges or buttons).
+    // Runs first with O(1) child/text pointer rejection so it takes <0.2ms and is never starved by UI chrome scans!
+    if (typeof scope.getElementsByTagName === 'function') {
+      const spans = scope.getElementsByTagName('span');
+      const dotDeadline = performance.now() + 2.5;
+      let dotChecks = 0;
+      for (let i = 0; i < spans.length; i++) {
+        if (dotChecks >= 64 || ((i & 63) === 63 && performance.now() >= dotDeadline)) break;
+        const sp = spans[i];
+        if (!sp || visited.has(sp) || sp.firstElementChild !== null) continue;
+        const fc = sp.firstChild;
+        if (fc !== null && (fc.nextSibling !== null || fc.nodeType !== 3 || fc.nodeValue.trim().length > 0)) continue;
+        dotChecks++;
+        checks++;
+        if (this._inspectAccentDot(sp, surfaceCache, writes)) visited.add(sp);
+      }
+    }
 
     for (let c = 0; c < containers.length; c++) {
       if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) break;
@@ -188,6 +216,25 @@ export const inlineUiIconMethods = {
       else if (w[0] === 1) this._markPseudoBar(w[1], w[2]);
       else this._markInverted(w[1]);
     }
+  },
+
+  _inspectAccentDot(el, surfaceCache, writes) {
+    if (!el || !el.getBoundingClientRect) return false;
+    const rect = el.getBoundingClientRect();
+    const w = rect.width;
+    const h = rect.height;
+    if (w < 3 || w > 16 || h < 3 || h > 16 || Math.abs(w - h) > 4) return false;
+    let cs;
+    try { cs = window.getComputedStyle(el); } catch { return false; }
+    if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.02) return false;
+    if (cs.backgroundImage && cs.backgroundImage !== 'none') return false;
+    if (!isRoundedRadius(cs.borderRadius || '')) return false;
+    const lifted = this._liftDarkDotBg(cs.backgroundColor);
+    if (lifted && this._isOnDarkSurface(el, false, surfaceCache)) {
+      writeUiProp(this, writes, el, 'background-color', lifted);
+      return true;
+    }
+    return false;
   },
 
   _inspectPseudoBars(el, isChromeSelf, surfaceCache, writes, isSelectedTab = false) {
@@ -299,9 +346,9 @@ export const inlineUiIconMethods = {
       return;
     }
 
-    // (a1) Rounded dark pagination dot / progress pill element (`8x8` dot, `32x8` pill)
-    if (isRoundedRadius(cs.borderRadius || '') && w >= 4 && w <= 48 && h >= 4 && h <= 14 && (!cs.backgroundImage || cs.backgroundImage === 'none')) {
-      if (this._isDarkNeutralColor(cs.backgroundColor, 0.18, 38, 0.22) && this._isOnDarkSurface(el, false, surfaceCache)) {
+    // (a1) Rounded dark pagination dot / progress pill / darkened chromatic accent dot (`6x6` dot, `32x8` pill)
+    if (isRoundedRadius(cs.borderRadius || '') && w >= 3 && w <= 48 && h >= 3 && h <= 16 && (!cs.backgroundImage || cs.backgroundImage === 'none')) {
+      if (w >= 4 && h >= 4 && h <= 14 && this._isDarkNeutralColor(cs.backgroundColor, 0.18, 38, 0.22) && this._isOnDarkSurface(el, false, surfaceCache)) {
         const p = parseColor(cs.backgroundColor.trim());
         const trgb = this.transformer.textRgb;
         const targetBg = p && p[3] < 0.72
@@ -309,6 +356,13 @@ export const inlineUiIconMethods = {
           : this.transformer.textCss;
         writeUiProp(this, writes, el, 'background-color', targetBg);
         return;
+      }
+      if (w <= 16 && Math.abs(w - h) <= 4) {
+        const lifted = this._liftDarkDotBg(cs.backgroundColor);
+        if (lifted && this._isOnDarkSurface(el, false, surfaceCache)) {
+          writeUiProp(this, writes, el, 'background-color', lifted);
+          return;
+        }
       }
     }
 

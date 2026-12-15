@@ -73,6 +73,9 @@ export class DarkLiteEngine {
     this.remoteVeilTimer = 0;
     this.pendingRemoteCount = 0;
     this.baseSheet = null;
+    this._baseLayerName = ''; // Earliest author @layer name for baseSheet cascade safety
+    this._siteFixCss = '';
+    this._customCssForHost = '';
     this.overlaySheet = null;
     this.varSheet = null;
     this.filterSheet = null;
@@ -312,7 +315,9 @@ export class DarkLiteEngine {
       this.nextSheetId = 1;
 
       const siteFix = getSiteFixCss(this.host);
-      const baseCss = buildBaseCss(this.transformer, theme, siteFix, customCssForHost, false, this.isSubframe);
+      this._siteFixCss = siteFix;
+      this._customCssForHost = customCssForHost;
+      const baseCss = buildBaseCss(this.transformer, theme, siteFix, customCssForHost, false, this.isSubframe, this._baseLayerName);
       if (!this.baseSheet) this.baseSheet = this._makeSheet(baseCss, 'base');
       else updateStyleSheet(this.baseSheet, baseCss);
       if (this.overlaySheet) {
@@ -624,6 +629,9 @@ export class DarkLiteEngine {
     this.orderedEntries = [];
     if (this.varGraph) this.varGraph.reset();
     this.baseSheet = null;
+    this._baseLayerName = '';
+    this._siteFixCss = '';
+    this._customCssForHost = '';
     this.overlaySheet = null;
     this.varSheet = null;
     this._lastVarCss = undefined;

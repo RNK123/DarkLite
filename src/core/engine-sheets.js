@@ -3,7 +3,7 @@
 
 import /*@lazy*/ { compileCssomSheet } from './sheet-engine.js';
 import /*@lazy*/ { compileCssText } from './sheet-text.js';
-import /*@lazy*/ { buildOverlayCss, hashString } from './sheet-base-css.js';
+import /*@lazy*/ { buildBaseCss, buildOverlayCss, hashString } from './sheet-base-css.js';
 import /*@lazy*/ { readSeenMask, applySeenMask } from './sheet-decl.js';
 import {
   CURTAIN_ID,
@@ -15,6 +15,34 @@ import {
   makeStyleSheet,
   updateStyleSheet,
 } from './engine-sheet-utils.js';
+
+const FIRST_LAYER_CSS_RE = /@layer\s+([a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*)\s*(?:,|;|\{)/;
+const SAFE_LAYER_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*$/;
+
+// Extract earliest named @layer identifier from compiled/raw CSS text
+export function extractFirstLayerFromCss(css) {
+  if (!css || css.indexOf('@layer') === -1) return '';
+  const m = FIRST_LAYER_CSS_RE.exec(css);
+  return m ? m[1] : '';
+}
+
+function extractFirstLayerFromRules(rules) {
+  if (!rules || !rules.length) return '';
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    if (!r || r.type === 1) continue;
+    if (Array.isArray(r.nameList) && r.nameList.length > 0) {
+      const n = String(r.nameList[0] || '').trim();
+      if (SAFE_LAYER_RE.test(n)) return n;
+    }
+    const ctor = r.constructor ? r.constructor.name : '';
+    if (ctor === 'CSSLayerBlockRule' && r.name) {
+      const n = String(r.name).trim();
+      if (SAFE_LAYER_RE.test(n)) return n;
+    }
+  }
+  return '';
+}
 
 export const sheetMethods = {
   _makeSheet(css, tag = '') {
@@ -226,6 +254,7 @@ export const sheetMethods = {
           appendBytes: 0,
           appendRuleCount: 0,
           importSheets: [],
+          firstLayer: '',
           crossOrigin: false,
           cached: false,
           stats: { totalRules: 0, rewrittenRules: 0, skippedRules: 0 },
@@ -282,6 +311,7 @@ export const sheetMethods = {
     }
 
     this.orderedEntries = nextOrdered;
+    this._syncBaseLayerName();
     if (this.inlineEngine) {
       if (docSeen.bgUrl || hasUnloadedCrossOrigin) this.inlineEngine.hasCssBgUrl = true;
       else if (this.inlineEngine.hasCssBgUrl === undefined) this.inlineEngine.hasCssBgUrl = false;
@@ -295,6 +325,27 @@ export const sheetMethods = {
       }
     }
     return anyChanged;
+  },
+
+  _syncBaseLayerName() {
+    if (!this.transformer || !this.baseSheet) return;
+    let firstLayer = '';
+    for (let i = 0; i < this.orderedEntries.length; i++) {
+      const fl = this.orderedEntries[i].firstLayer;
+      if (fl) { firstLayer = fl; break; }
+    }
+    if (firstLayer === this._baseLayerName) return;
+    this._baseLayerName = firstLayer;
+    const baseCss = buildBaseCss(
+      this.transformer,
+      this.transformer.theme,
+      this._siteFixCss || '',
+      this._customCssForHost || '',
+      false,
+      this.isSubframe,
+      firstLayer
+    );
+    updateStyleSheet(this.baseSheet, baseCss);
   },
 
   _compileEntry(entry, opts, forceFull = false, preReadStyleText = null) {
@@ -404,6 +455,10 @@ export const sheetMethods = {
       entry.crossOrigin = false;
       entry.cached = false;
       entry.stats = res.stats;
+      entry.firstLayer =
+        (res.layerStatements && res.layerStatements.length > 0 ? extractFirstLayerFromCss(res.layerStatements[0]) : '') ||
+        extractFirstLayerFromRules(rules) ||
+        extractFirstLayerFromCss(res.css);
       entry.cssBytes = res.css.length;
       // Avoid retaining huge delta CSS strings in JS heap when Constructable Stylesheets + appendSheet handle incremental inserts
       entry.css = (this.useAdopted && res.css.length > 16384) ? '' : res.css;
@@ -450,6 +505,7 @@ export const sheetMethods = {
             if (cachedRec.v) entry.cachedVarFallback = cachedRec.v;
             const instantCss = cachedRec.v ? (cachedRec.css ? cachedRec.css + '\n' + cachedRec.v : cachedRec.v) : cachedRec.css;
             entry.css = instantCss;
+            entry.firstLayer = extractFirstLayerFromCss(instantCss);
             entry.cached = true;
             if (instantCss) {
               if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(instantCss, 'r' + entry.id);

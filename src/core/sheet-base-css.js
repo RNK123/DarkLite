@@ -112,10 +112,14 @@ export function buildOverlayCss(transformer, smartIcons = true) {
   return css;
 }
 
+const SAFE_LAYER_NAME_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*$/;
+
 /**
  * Build zero-specificity `:where(...)` base stylesheet so unstyled HTML elements get crisp dark defaults.
+ * When the page uses CSS Cascade Layers (`@layer`), wraps `:where(...)` defaults inside the document's
+ * earliest named layer so author `@layer` utilities and components always win over fallback defaults.
  */
-export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = '', includeOverlay = true, isSubframe = false) {
+export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = '', includeOverlay = true, isSubframe = false, baseLayerName = '') {
   const bg = transformer.bgCss;
   const text = transformer.textCss;
   const surface = transformer.surfaceCss;
@@ -128,6 +132,7 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   const markBg = transformer.markBgCss || transformer.transformCss('#fef08a', ROLE.BG);
   const selBg = transformer.selBgCss || transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78';
   const dim = Math.max(50, Math.min(100, Number(theme.imageDim ?? 100)));
+  const layerName = baseLayerName && SAFE_LAYER_NAME_RE.test(baseLayerName) ? baseLayerName : '';
 
   const rootDecls = isSubframe
     ? `color:${text};`
@@ -135,8 +140,7 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   const htmlBodyDecls = isSubframe
     ? `color:${text};`
     : `color-scheme:dark;background-color:${bg};color:${text};`;
-  let css =
-    `:root{${rootDecls}}` +
+  const whereRules =
     `:where(html,body){${htmlBodyDecls}}` +
     (isSubframe ? '' : `:where(iframe){color-scheme:normal;}`) +
     `:where(a:any-link){color:${link};}` +
@@ -158,6 +162,11 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
     `:where(svg:not([fill]),mjx-container svg,.MathJax_SVG svg){color:inherit;}` +
     `:where(.highcharts-text-outline){fill:${bg};stroke:${bg};}` +
     `:where(.highcharts-background,.highcharts-plot-background){fill:${bg};}`;
+
+  let css = layerName
+    ? (isSubframe ? '' : `:root{color-scheme:dark!important;}`) +
+      `@layer ${layerName}{:where(:root){${isSubframe ? `color:${text};` : `background-color:${bg};color:${text};`}}${whereRules}}`
+    : `:root{${rootDecls}}${whereRules}`;
 
   if (theme.smartIcons) {
     css +=

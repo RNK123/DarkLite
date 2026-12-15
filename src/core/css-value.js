@@ -11,6 +11,7 @@ import {
   parseBareRgbTriplet,
   parseBareHslTriplet,
   parseBareOklchTriplet,
+  parseLowAlphaTransparentMix,
 } from './color-parse.js';
 import { formatCssColor, formatTriplet, relativeLuminance } from './color-math.js';
 
@@ -32,6 +33,17 @@ const GRAD_DIR_RE = /^(?:to\s+|in\s+|circle\b|ellipse\b|closest-|farthest-|at\s+
 const FROM_REL_RE = /^\s*from\s+/i;
 const NON_COLOR_UNIT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:px|rem|em|vh|vw|dvh|svh|lvh|ch|ex|vmin|vmax|ms|s|fr|%|deg|rad|turn|pt|cm|mm|in)?$/i;
 const NON_TRIPLET_UNIT_RE = /(?:px|rem|em|vh|vw|ch|ex|vmin|vmax|ms|fr)\b/i;
+
+// Lift low-alpha `color-mix(..., transparent)` tints and hairline borders via ROLE.TEXT
+function rewriteLowAlphaTransparentMix(parts, tokenRole, transformer, onVarUse, opts) {
+  if (tokenRole !== ROLE.BG && tokenRole !== ROLE.BORDER) return null;
+  const info = parseLowAlphaTransparentMix(parts, tokenRole === ROLE.BG);
+  if (!info) return null;
+  const rw = rewriteCssValue(info.colorArg, ROLE.TEXT, transformer, onVarUse, opts);
+  if (!rw.changed && !info.lifted) return null;
+  const [cOut, tOut] = info.applyPct(rw.value);
+  return info.colorIdx === 1 ? `color-mix(${parts[0]}, ${cOut}, ${tOut})` : `color-mix(${parts[0]}, ${tOut}, ${cOut})`;
+}
 
 function isIdentChar(cc) {
   return (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || (cc >= 48 && cc <= 57) || cc === 45 || cc === 95;
@@ -420,12 +432,12 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           } else {
             const parts = splitTopLevel(body, ',');
             if (parts.length === 3) {
-              const r1 = rewriteCssValue(parts[1], tokenRole, transformer, onVarUse, opts);
-              const r2 = rewriteCssValue(parts[2], tokenRole, transformer, onVarUse, opts);
-              if (r1.changed || r2.changed) {
-                out += trimmed.slice(last, i) + `color-mix(${parts[0]}, ${r1.value}, ${r2.value})`;
-                last = close + 1;
-                changed = true;
+              const lifted = rewriteLowAlphaTransparentMix(parts, tokenRole, transformer, onVarUse, opts);
+              if (lifted !== null) { out += trimmed.slice(last, i) + lifted; last = close + 1; changed = true; }
+              else {
+                const r1 = rewriteCssValue(parts[1], tokenRole, transformer, onVarUse, opts);
+                const r2 = rewriteCssValue(parts[2], tokenRole, transformer, onVarUse, opts);
+                if (r1.changed || r2.changed) { out += trimmed.slice(last, i) + `color-mix(${parts[0]}, ${r1.value}, ${r2.value})`; last = close + 1; changed = true; }
               }
             }
           }

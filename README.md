@@ -91,7 +91,7 @@ python3 scripts/gen-icons.py
 # Compiler dist/chromium, dist/firefox, .zip et .xpi
 node scripts/build.mjs
 
-# Tests unitaires (74 tests)
+# Tests unitaires (151 tests)
 node --test tests/unit/*.test.mjs
 
 # Tests E2E réels sur Brave/Chromium

@@ -4,6 +4,7 @@
 import { ROLE } from './constants.js';
 import /*@lazy*/ { compileCssText } from './sheet-text.js';
 import /*@lazy*/ { hashString } from './sheet-base-css.js';
+import { extractFirstLayerFromCss } from './engine-sheets.js';
 import {
   FONT_ONLY_CSS_RE,
   SKIP_PROBE_WAIT_RE,
@@ -417,7 +418,13 @@ export const remoteMethods = {
       ? entry.cachedVarFallback
       : css;
     entry.css = effectiveCss;
+    // Propagate earliest named @layer from remote CSS so baseSheet stays below author layers
+    entry.firstLayer =
+      (res.layerStatements && res.layerStatements.length > 0 ? extractFirstLayerFromCss(res.layerStatements[0]) : '') ||
+      extractFirstLayerFromCss(effectiveCss) ||
+      extractFirstLayerFromCss(raw);
     this._setEntryDelta(entry, effectiveCss, 'r');
+    this._syncBaseLayerName();
     // Cache compiled delta CSS in background worker when sheet declares no cross-sheet vars.
     // Prefix with '\x01' when compiled with `hasPriorDelta === true` (all seen.* = true) so
     // cached CSS is 100% sound to reuse on Sheet #2+ across tabs and reloads!
@@ -488,8 +495,10 @@ export const remoteMethods = {
       if (precompiled !== null) {
         if (precompiled) this._registerCachedShadowUses(precompiled);
         entry.css = precompiled;
+        entry.firstLayer = extractFirstLayerFromCss(precompiled);
         entry.cached = true;
         if (precompiled) this._setEntryDelta(entry, precompiled, 'r');
+        this._syncBaseLayerName();
         this._writeSessionRemoteDelta(url, expectedHash, precompiled, '', false);
       } else if (typeof raw === 'string' && raw.length > 0) {
         this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash);

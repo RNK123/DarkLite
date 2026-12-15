@@ -107,6 +107,10 @@ const STRINGS = {
     // Updates
     updateAvailShort: 'Mise à jour disponible',
     updateBtn: 'Mettre à jour',
+    updateCheckBtn: 'Vérifier',
+    updateUpToDateShort: 'À jour',
+    updateCheckingShort: 'Vérification…',
+    updateCheckTitle: 'Vérifier les mises à jour sur GitHub',
     updateDismiss: 'Masquer pour cette version',
     secUpdates: 'Mises à jour (GitHub)',
     updAutoCheck: 'Vérifier automatiquement les nouvelles versions sur GitHub (toutes les 12 h)',
@@ -233,6 +237,10 @@ const STRINGS = {
     // Updates
     updateAvailShort: 'Update available',
     updateBtn: 'Update',
+    updateCheckBtn: 'Check',
+    updateUpToDateShort: 'Up to date',
+    updateCheckingShort: 'Checking…',
+    updateCheckTitle: 'Check GitHub for updates',
     updateDismiss: 'Dismiss for this version',
     secUpdates: 'Updates (GitHub)',
     updAutoCheck: 'Automatically check GitHub for new releases (every 12 h)',

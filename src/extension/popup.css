@@ -45,6 +45,7 @@ body {
 .hdr-actions { display: flex; align-items: center; gap: 7px; }
 
 .icon-btn {
+  position: relative;
   width: 26px; height: 26px;
   border-radius: 7px;
   border: 1px solid var(--border);
@@ -55,6 +56,15 @@ body {
   transition: color .12s, background .12s, border-color .12s;
 }
 .icon-btn:hover { color: var(--text); background: var(--card2); border-color: #3a4254; }
+.icon-btn.has-update { color: var(--accent); border-color: rgba(125, 211, 252, .45); }
+.icon-btn.has-update::after {
+  content: '';
+  position: absolute; top: 3px; right: 3px;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent);
+}
+.icon-btn.spinning svg { animation: dl-spin .75s linear infinite; }
+@keyframes dl-spin { to { transform: rotate(360deg); } }
 
 .power-switch { position: relative; cursor: pointer; display: inline-flex; }
 .power-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
@@ -119,6 +129,23 @@ body {
   color: #bae6fd;
   margin-bottom: 8px;
 }
+.update-banner.ok {
+  background: rgba(74, 222, 128, 0.11);
+  border-color: rgba(74, 222, 128, 0.34);
+  color: #bbf7d0;
+}
+.update-banner.err {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.36);
+  color: #fecaca;
+}
+.update-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 7px;
+}
+.update-card-info { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; color: #cbd5e1; }
+.update-card-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-btn:disabled { opacity: .5; cursor: default; }
 .update-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .update-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .update-close {

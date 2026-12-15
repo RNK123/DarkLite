@@ -268,17 +268,99 @@ async function checkHostPermission() {
   } catch {}
 }
 
-async function checkUpdateBanner() {
-  const st = await sendRuntimeMessage({ type: 'GET_UPDATE_STATE' });
-  updateState = st;
+let bannerNoticeTimer = 0;
+
+function openUpdateUrl() {
+  const url = (updateState && (updateState.downloadUrl || updateState.releaseUrl)) || '';
+  if (!url) return;
+  if (api.tabs && typeof api.tabs.create === 'function') {
+    api.tabs.create({ url });
+  } else {
+    window.open(url, '_blank', 'noopener');
+  }
+}
+
+function renderUpdateUi(st, { checking = false, showFeedback = false } = {}) {
+  if (st) updateState = st;
+  const curVer = (st && st.currentVersion)
+    || ($('extVersion') && $('extVersion').textContent)
+    || '—';
+  const hdrBtn = $('btnCheckUpdate');
   const banner = $('updateBanner');
+  const bannerText = $('updateBannerText');
+  const btnOpen = $('btnUpdateOpen');
+  const cardDot = $('popUpdDot');
+  const cardStatus = $('popUpdStatus');
+  const btnCardCheck = $('btnPopUpdCheck');
+  const btnCardDl = $('btnPopUpdDownload');
+
+  if (hdrBtn) {
+    hdrBtn.classList.toggle('spinning', checking);
+    hdrBtn.disabled = checking;
+    hdrBtn.classList.toggle('has-update', !!(st && st.hasUpdate && !checking));
+  }
+  if (btnCardCheck) btnCardCheck.disabled = checking;
+
+  if (checking) {
+    if (cardDot) cardDot.className = 'dot';
+    if (cardStatus) cardStatus.textContent = dict.updateCheckingShort || 'Checking…';
+    return;
+  }
+
+  clearTimeout(bannerNoticeTimer);
+  const hasUpd = !!(st && st.hasUpdate && st.latestVersion);
+
+  if (cardDot && cardStatus && btnCardDl) {
+    if (st && st.error) {
+      cardDot.className = 'dot warn';
+      cardStatus.textContent = st.error === 'rate_limit'
+        ? dict.updErrRateLimit
+        : (st.error === 'network' ? dict.updErrNetwork : `${dict.updErrGeneric} (${st.error})`);
+      btnCardDl.classList.toggle('hidden', !hasUpd);
+    } else if (hasUpd) {
+      cardDot.className = 'dot nat';
+      cardStatus.textContent = `${dict.updateAvailShort} · v${st.latestVersion}`;
+      btnCardDl.classList.remove('hidden');
+    } else {
+      cardDot.className = st && st.checkedAt ? 'dot ok' : 'dot';
+      cardStatus.textContent = st && st.checkedAt
+        ? `v${curVer} · ${dict.updateUpToDateShort}`
+        : `GitHub · v${curVer}`;
+      btnCardDl.classList.add('hidden');
+    }
+  }
+
   if (!banner) return;
-  if (st && st.hasUpdate && st.latestVersion && st.dismissedVersion !== st.latestVersion) {
-    $('updateBannerText').textContent = `${dict.updateAvailShort} · v${st.latestVersion}`;
-    banner.classList.remove('hidden');
+  if (hasUpd && (showFeedback || st.dismissedVersion !== st.latestVersion)) {
+    banner.className = 'update-banner';
+    bannerText.textContent = `${dict.updateAvailShort} · v${st.latestVersion}`;
+    if (btnOpen) btnOpen.classList.remove('hidden');
+  } else if (showFeedback && st && st.error) {
+    banner.className = 'update-banner err';
+    bannerText.textContent = st.error === 'rate_limit'
+      ? dict.updErrRateLimit
+      : (st.error === 'no_release' ? dict.updErrNoRelease : dict.updErrNetwork);
+    if (btnOpen) btnOpen.classList.add('hidden');
+    bannerNoticeTimer = setTimeout(() => banner.classList.add('hidden'), 4000);
+  } else if (showFeedback) {
+    banner.className = 'update-banner ok';
+    bannerText.textContent = `${dict.updateUpToDateShort} · v${curVer}`;
+    if (btnOpen) btnOpen.classList.add('hidden');
+    bannerNoticeTimer = setTimeout(() => banner.classList.add('hidden'), 3200);
   } else {
     banner.classList.add('hidden');
   }
+}
+
+async function checkUpdateBanner() {
+  const st = await sendRuntimeMessage({ type: 'GET_UPDATE_STATE' });
+  renderUpdateUi(st || null, { checking: false, showFeedback: false });
+}
+
+async function runManualUpdateCheck() {
+  renderUpdateUi(updateState, { checking: true });
+  const st = await sendRuntimeMessage({ type: 'CHECK_UPDATES', force: true });
+  renderUpdateUi(st || updateState, { checking: false, showFeedback: true });
 }
 
 async function init() {
@@ -318,16 +400,17 @@ async function init() {
   });
   $('btnOptions').addEventListener('click', () => api.runtime.openOptionsPage());
 
+  if ($('btnCheckUpdate')) {
+    $('btnCheckUpdate').addEventListener('click', runManualUpdateCheck);
+  }
+  if ($('btnPopUpdCheck')) {
+    $('btnPopUpdCheck').addEventListener('click', runManualUpdateCheck);
+  }
+  if ($('btnPopUpdDownload')) {
+    $('btnPopUpdDownload').addEventListener('click', openUpdateUrl);
+  }
   if ($('btnUpdateOpen')) {
-    $('btnUpdateOpen').addEventListener('click', () => {
-      const url = (updateState && (updateState.downloadUrl || updateState.releaseUrl)) || '';
-      if (!url) return;
-      if (api.tabs && typeof api.tabs.create === 'function') {
-        api.tabs.create({ url });
-      } else {
-        window.open(url, '_blank', 'noopener');
-      }
-    });
+    $('btnUpdateOpen').addEventListener('click', openUpdateUrl);
   }
   if ($('btnUpdateDismiss')) {
     $('btnUpdateDismiss').addEventListener('click', async () => {

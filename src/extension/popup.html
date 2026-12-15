@@ -13,6 +13,12 @@
       <div class="title">DarkLite <span class="ver" id="extVersion">1.3.3</span></div>
     </div>
     <div class="hdr-actions">
+      <button id="btnCheckUpdate" class="icon-btn" data-i18n-title="updateCheckTitle" title="Vérifier les mises à jour sur GitHub" aria-label="Updates">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7">
+          <path d="M16.2 10a6.2 6.2 0 1 1-1.6-4.1" stroke-linecap="round"/>
+          <path d="M16.2 3.8v3.1h-3.1" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
       <button id="btnAudit" class="icon-btn" data-i18n-title="auditPage" title="Auditer le rendu visuel de la page" aria-label="Audit">
         <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7">
           <circle cx="9" cy="9" r="5.5"/>
@@ -157,6 +163,17 @@
       <section class="perf" id="perfBox">
         <div class="perf-summary" id="perfSummary">⚡ —</div>
         <div class="perf-grid" id="perfGrid"></div>
+      </section>
+
+      <section class="block update-card" id="updateCard">
+        <div class="update-card-info">
+          <span class="dot" id="popUpdDot"></span>
+          <span class="update-card-text" id="popUpdStatus">GitHub · —</span>
+        </div>
+        <div class="update-actions">
+          <button id="btnPopUpdCheck" class="chip-btn" data-i18n="updateCheckBtn">Vérifier</button>
+          <button id="btnPopUpdDownload" class="chip-btn accent hidden" data-i18n="updateBtn">Mettre à jour</button>
+        </div>
       </section>
     </div>
   </main>

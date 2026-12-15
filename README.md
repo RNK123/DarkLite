@@ -1,8 +1,14 @@
-# DarkLite
+<p align="center">
+  <img src="assets/logo.svg" alt="DarkLite logo" width="112" height="112">
+</p>
 
-[![CI](https://github.com/RNK123/DarkLite/actions/workflows/ci.yml/badge.svg)](https://github.com/RNK123/DarkLite/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/RNK123/DarkLite)](https://github.com/RNK123/DarkLite/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<h1 align="center">DarkLite</h1>
+
+<p align="center">
+  <a href="https://github.com/RNK123/DarkLite/actions/workflows/ci.yml"><img src="https://github.com/RNK123/DarkLite/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/RNK123/DarkLite/releases/latest"><img src="https://img.shields.io/github/v/release/RNK123/DarkLite" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+</p>
 
 **Mode sombre dynamique ultra-rapide et léger pour Firefox et Chromium** — alternative moderne à *Dark Reader* (mode Dynamique), conçue exclusivement en **extension WebExtension MV3** (`Chromium` / `Brave` / `Helium` et `Firefox`).
 

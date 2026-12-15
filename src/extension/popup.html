@@ -145,10 +145,6 @@
           <input type="checkbox" id="chkSmartIcons">
           <span data-i18n="smartIcons">Inverser logos & formules sombres</span>
         </label>
-        <label class="check-row">
-          <input type="checkbox" id="chkAutoUpdates">
-          <span data-i18n="autoCheckUpdatesShort">Vérifier les mises à jour automatiquement</span>
-        </label>
         <div class="slider-row compact-slider">
           <label for="sGrayscale" data-i18n="grayscale">Niveaux de gris</label>
           <input id="sGrayscale" type="range" min="0" max="100" value="0">
@@ -167,6 +163,16 @@
       <section class="perf" id="perfBox">
         <div class="perf-summary" id="perfSummary">⚡ —</div>
         <div class="perf-grid" id="perfGrid"></div>
+      </section>
+
+      <section class="block update-section">
+        <div class="block-hdr">
+          <span class="label" data-i18n="updateSectionTitle">Mises à jour</span>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="chkAutoUpdates">
+          <span data-i18n="autoCheckUpdatesShort">Vérifier automatiquement sur GitHub</span>
+        </label>
       </section>
     </div>
   </main>

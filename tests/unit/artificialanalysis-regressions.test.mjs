@@ -964,4 +964,61 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
     assert.ok(eg >= 150, `0.4-alpha chromatic green border must stay lifted for visibility, got rgba(${er},${eg},${eb},${ea})`);
     assert.ok(Math.abs(ea - 0.4) < 0.01, `border alpha should be preserved (~0.4), got ${ea}`);
   });
+
+  it('skips non-color Radix/Floating UI inline custom properties and deduplicates unchanged inline shadow vars', () => {
+    const vg = new VarGraph();
+    vg.roles.set('--brand-surface', 1 /* ROLE.BG */);
+    const inline = new InlineEngine(tr, vg, { smartIcons: false });
+
+    let tooltipWrites = 0;
+    const tooltipStyle = makeMockStyle({
+      '--radix-tooltip-content-transform-origin': 'var(--radix-popper-transform-origin)',
+      '--radix-tooltip-content-available-width': 'var(--radix-popper-available-width)',
+      '--radix-tooltip-content-available-height': 'var(--radix-popper-available-height)',
+      '--radix-tooltip-trigger-width': 'var(--radix-popper-anchor-width)',
+      '--radix-tooltip-trigger-height': 'var(--radix-popper-anchor-height)',
+    });
+    const origTooltipSet = tooltipStyle.setProperty.bind(tooltipStyle);
+    tooltipStyle.setProperty = (...args) => { tooltipWrites++; return origTooltipSet(...args); };
+
+    const tooltipEl = {
+      tagName: 'DIV',
+      nodeType: 1,
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      isConnected: true,
+      childElementCount: 1,
+      firstChild: { nodeType: 3, data: 'Download data' },
+      style: tooltipStyle,
+      getAttribute(k) { return k === 'style' ? tooltipStyle.toCssText() : null; },
+    };
+
+    inline._processInlineStyle(tooltipEl);
+    assert.equal(tooltipWrites, 0, 'Radix tooltip geometry custom properties must trigger 0 inline shadow-var writes');
+    assert.ok(!tooltipStyle.toCssText().includes('--_dl-'), 'No --_dl-* shadow vars should be injected on Radix tooltip');
+
+    // Legitimate color custom property IS transformed once, and not re-written on subsequent external style updates
+    let cardWrites = 0;
+    const cardStyle = makeMockStyle({ '--brand-surface': '#ffffff', transform: 'translate(10px, 20px)' });
+    const origCardSet = cardStyle.setProperty.bind(cardStyle);
+    cardStyle.setProperty = (...args) => { cardWrites++; return origCardSet(...args); };
+    const cardEl = {
+      tagName: 'DIV',
+      nodeType: 1,
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      isConnected: true,
+      childElementCount: 0,
+      firstChild: { nodeType: 3, data: 'Card' },
+      style: cardStyle,
+      getAttribute(k) { return k === 'style' ? cardStyle.toCssText() : null; },
+    };
+
+    inline._processInlineStyle(cardEl);
+    assert.equal(cardWrites, 1, 'Known color custom property should write its single role shadow var');
+    assert.ok(cardStyle.getPropertyValue('--_dl-b-brand-surface'), 'Shadow var for --brand-surface should be present');
+
+    cardWrites = 0;
+    origCardSet('transform', 'translate(50px, 20px)');
+    inline._processInlineStyle(cardEl);
+    assert.equal(cardWrites, 0, 'Unchanged inline shadow var must not be re-written when unrelated style properties update');
+  });
 });

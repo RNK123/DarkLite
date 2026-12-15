@@ -35,6 +35,10 @@ const NON_BAR_TAGS = new Set([
   'IMG', 'VIDEO', 'CANVAS', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'FORM', 'HR',
 ]);
 const INLINE_BAR_TAGS = new Set(['SPAN', 'I', 'EM', 'B', 'DIV']);
+// Geometry/animation/layout inline custom properties (Radix poppers/tooltips, Floating UI, Tailwind transforms/enter/exit)
+// that never hold colors when unreferenced by any stylesheet color rule in `varGraph.roles`.
+const NON_COLOR_INLINE_VAR_RE =
+  /^--(?:radix-|floating-|popper-|anchor-|tw-(?:enter|exit|translate|rotate|skew|scale|space|divide|ring-offset-width|border-spacing|blur|brightness|contrast|grayscale|hue-rotate|invert|saturate|sepia|backdrop-|content|ordinal|slashed|numeric|pan|pinch|scroll)|.*-(?:width|height|size|origin|offset|radius|gap|padding|margin|scale|rotate|translate-[xyz]|opacity|duration|delay|z-index|index|top|left|right|bottom|inset|aspect|columns|rows|spacing|font-size|line-height|letter-spacing))$/i;
 const PROP_TO_CAMEL = new Map([
   ['color', 'color'],
   ['background-color', 'backgroundColor'],
@@ -235,11 +239,15 @@ export const inlineStyleMethods = {
       const prop = props[i];
       if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
         if (!isShadowVar(prop) && this.varGraph) {
-          const val = style.getPropertyValue(prop).trim();
-          if (val && mightBeColorVarValue(val)) {
-            const mask = this.varGraph.roles.get(prop) || (ROLE.BG | ROLE.TEXT | ROLE.BORDER);
-            this._writeInlineShadowVars(el, prop, val, mask, opts);
-            mutated = true;
+          const knownMask = this.varGraph.roles.get(prop);
+          if (knownMask || !NON_COLOR_INLINE_VAR_RE.test(prop)) {
+            const val = style.getPropertyValue(prop).trim();
+            if (val && mightBeColorVarValue(val)) {
+              const mask = knownMask || (ROLE.BG | ROLE.TEXT | ROLE.BORDER);
+              if (this._writeInlineShadowVars(el, prop, val, mask, opts)) {
+                mutated = true;
+              }
+            }
           }
         }
         continue;
@@ -489,14 +497,20 @@ export const inlineStyleMethods = {
   },
 
   _writeInlineShadowVars(el, prop, rawVal, mask, opts) {
+    let wrote = false;
+    const style = el.style;
     for (let i = 0; i < ALL_ROLE_BITS.length; i++) {
       const r = ALL_ROLE_BITS[i];
       if ((mask & r) === 0) continue;
       const out = transformCustomPropValue(rawVal, r, this.transformer, null, opts);
       if (out !== null) {
-        this._writeInlineProp(el, shadowVarName(prop, r), out, '');
+        const sv = shadowVarName(prop, r);
+        if (style.getPropertyValue(sv) === out) continue;
+        this._writeInlineProp(el, sv, out, '', undefined, undefined, true);
+        wrote = true;
       }
     }
+    return wrote;
   },
 
   _writeInlineProp(el, prop, newVal, newPrio, origVal = undefined, origPrio = undefined, deferAttrSync = false) {

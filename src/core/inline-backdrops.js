@@ -62,35 +62,27 @@ export const inlineBackdropMethods = {
         }
       } catch {}
       if (skipDarkSelf) continue;
-      if (!markedAny && this.onNeedOverlay) {
-        this.onNeedOverlay();
-        markedAny = true;
-      }
-      if (t.getAttribute('data-dl-on-light') !== '1') {
-        t.setAttribute('data-dl-on-light', '1');
-        this.onLightEls.add(new WeakRef(t));
-      }
-      // Protect nested dark-backed badges/buttons inside an on-light text container from getting black-on-black ink
+      // Collect mix-blend-mode targets and dark-backed nested children BEFORE mutating attributes/styles!
+      const blendTargets = [];
+      this._collectInvertBlendTargets(t, blendTargets);
+      const keepColorKids = [];
       if (t.childElementCount > 0 && typeof t.querySelectorAll === 'function') {
         const kids = t.querySelectorAll('a,button,span,div,[role="button"]');
-        const klim = Math.min(kids.length, 16);
-        for (let k = 0; k < klim; k++) {
+        for (let k = 0; k < Math.min(kids.length, 16); k++) {
           const kid = kids[k];
           if (!kid || kid.getAttribute('data-dl-keep-color') === '1') continue;
           try {
             const kcs = window.getComputedStyle(kid);
             const kbg = kcs && kcs.backgroundColor ? parseColor(kcs.backgroundColor) : null;
-            if (kbg && kbg[3] >= 0.65 && relativeLuminance(kbg[0], kbg[1], kbg[2]) < 0.22) {
-              kid.setAttribute('data-dl-keep-color', '1');
-              this.keepColorEls.add(new WeakRef(kid));
-            }
+            if (kbg && kbg[3] >= 0.65 && relativeLuminance(kbg[0], kbg[1], kbg[2]) < 0.22) keepColorKids.push(kid);
           } catch {}
         }
       }
-      this._normalizeInvertBlend(t);
-      if (t.getAttribute('data-dl-inv') === '1') {
-        t.removeAttribute('data-dl-inv');
-      }
+      if (!markedAny && this.onNeedOverlay) { this.onNeedOverlay(); markedAny = true; }
+      if (t.getAttribute('data-dl-on-light') !== '1') { t.setAttribute('data-dl-on-light', '1'); this.onLightEls.add(new WeakRef(t)); }
+      for (let k = 0; k < keepColorKids.length; k++) { keepColorKids[k].setAttribute('data-dl-keep-color', '1'); this.keepColorEls.add(new WeakRef(keepColorKids[k])); }
+      if (blendTargets.length > 0) this._applyInvertBlendNorm(blendTargets);
+      if (t.getAttribute('data-dl-inv') === '1') t.removeAttribute('data-dl-inv');
       this._revertInlineProp(t, 'color');
       this._revertInlineProp(t, 'fill');
       this._revertInlineProp(t, 'stroke');
@@ -816,68 +808,77 @@ export const inlineBackdropMethods = {
     // (d): CSS `background-image: url(...)` containers holding visible light text (check `backgroundImage` BEFORE `getBoundingClientRect`!)
     // Fast skip when zero compiled stylesheets or inline styles on this document contain any `url(...)` background-image!
     if (this.hasCssBgUrl !== false || this.hasInlineBgUrl) {
-      const bgContainers = [];
-      if (scope.matches && scope.matches(BG_CONTAINER_SELECTOR)) bgContainers.push(scope);
-      if (typeof scope.querySelectorAll === 'function') {
-        const found = scope.querySelectorAll(BG_CONTAINER_SELECTOR);
-        for (let i = 0; i < found.length; i++) bgContainers.push(found[i]);
-      }
-
       const curGen = this.sheetGen;
-      const bgDeadline = performance.now() + BACKDROP_BUDGET_MS;
-      let bgChecks = 0;
-      for (let i = 0; i < bgContainers.length; i++) {
-        if (checks >= MAX_BACKDROP_CHECKS || (((i & 31) === 31 || bgChecks >= 16) && performance.now() >= bgDeadline)) break;
-        const el = bgContainers[i];
-        if (!el || !el.isConnected || el.tagName === 'BODY' || el.tagName === 'HTML') continue;
-        if (this.checkedBgGen.get(el) === curGen) continue;
-        if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
-        if (el.childElementCount === 0 && !(el.textContent && el.textContent.trim())) continue;
-
-        let cs;
-        try { cs = window.getComputedStyle(el); } catch { continue; }
-        const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
-        if (!bgImg || bgImg === 'none' || !bgImg.includes('url(')) {
-          this.checkedBgGen.set(el, curGen);
-          continue;
-        }
-        if (this.checkedBackdropSig.get(el) === bgImg) continue;
-        // Repeating dot/grid textures, small fixed corner icons, or small non-cover SVG decorations are NOT full backdrops!
-        const bgSize = cs.backgroundSize || '';
-        const isCoverBg = /cover|100%/i.test(bgSize);
-        const pxSizeMatch = !isCoverBg ? bgSize.match(/^(\d+(?:\.\d+)?)px(?:\s+(\d+(?:\.\d+)?)px)?$/) : null;
-        if (pxSizeMatch && parseFloat(pxSizeMatch[1]) <= 48 && (!pxSizeMatch[2] || parseFloat(pxSizeMatch[2]) <= 48)) {
-          this.checkedBgGen.set(el, curGen);
-          continue;
-        }
-        if ((cs.backgroundRepeat === 'repeat' && !isCoverBg) || (/(?:data:image\/svg|\.svg(?:[?#")']|$))/i.test(bgImg) && !isCoverBg)) {
-          this.checkedBgGen.set(el, curGen);
-          continue;
-        }
-        if (!el.getBoundingClientRect) continue;
-        const bRect = el.getBoundingClientRect();
-        if (bRect.width < 100 || bRect.height < 50) continue;
-        checks++;
-        bgChecks++;
-        if (this._hasLeadingDarkScrim(bgImg)) {
-          this.checkedBgGen.set(el, curGen);
-          continue;
+      const isFullBody = scope.tagName === 'BODY' || scope.tagName === 'HTML';
+      const skipFullBgSweep = isFullBody && this._lastFullBgScanGen === curGen;
+      if (!skipFullBgSweep) {
+        const bgContainers = [];
+        if (scope.matches && scope.matches(BG_CONTAINER_SELECTOR)) bgContainers.push(scope);
+        if (typeof scope.querySelectorAll === 'function') {
+          const found = scope.querySelectorAll(BG_CONTAINER_SELECTOR);
+          for (let i = 0; i < found.length; i++) bgContainers.push(found[i]);
         }
 
-        let overlaid = this._findOverlaidLightText(el, bRect, el, false);
-        if (!overlaid && this._hasDirectNonEmptyText(el)) {
-          const p = cs.color ? parseColor(cs.color) : null;
-          if (p && p[3] >= 0.45 && relativeLuminance(p[0], p[1], p[2]) > 0.48) {
-            overlaid = { textEls: [el], textRects: [bRect] };
+        const bgDeadline = performance.now() + BACKDROP_BUDGET_MS;
+        let bgChecks = 0;
+        let hitBudget = false;
+        for (let i = 0; i < bgContainers.length; i++) {
+          if (checks >= MAX_BACKDROP_CHECKS || (((i & 31) === 31 || bgChecks >= 16) && performance.now() >= bgDeadline)) {
+            hitBudget = true;
+            break;
           }
-        }
-        if (!overlaid) continue;
+          const el = bgContainers[i];
+          if (!el || !el.isConnected || el.tagName === 'BODY' || el.tagName === 'HTML') continue;
+          if (this.checkedBgGen.get(el) === curGen) continue;
+          if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
+          if (el.childElementCount === 0 && !(el.textContent && el.textContent.trim())) continue;
 
-        const region = this._buildOverlapRegion(bRect, overlaid.textRects);
-        const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
-        const bgUrl = urlMatch && urlMatch[1] ? urlMatch[1].trim() : '';
-        this.checkedBackdropSig.set(el, bgImg);
-        needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg, bgUrl, region, isCoverBg });
+          let cs;
+          try { cs = window.getComputedStyle(el); } catch { continue; }
+          const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
+          if (!bgImg || bgImg === 'none' || !bgImg.includes('url(')) {
+            this.checkedBgGen.set(el, curGen);
+            continue;
+          }
+          if (this.checkedBackdropSig.get(el) === bgImg) continue;
+          // Repeating dot/grid textures, small fixed corner icons, or small non-cover SVG decorations are NOT full backdrops!
+          const bgSize = cs.backgroundSize || '';
+          const isCoverBg = /cover|100%/i.test(bgSize);
+          const pxSizeMatch = !isCoverBg ? bgSize.match(/^(\d+(?:\.\d+)?)px(?:\s+(\d+(?:\.\d+)?)px)?$/) : null;
+          if (pxSizeMatch && parseFloat(pxSizeMatch[1]) <= 48 && (!pxSizeMatch[2] || parseFloat(pxSizeMatch[2]) <= 48)) {
+            this.checkedBgGen.set(el, curGen);
+            continue;
+          }
+          if ((cs.backgroundRepeat === 'repeat' && !isCoverBg) || (/(?:data:image\/svg|\.svg(?:[?#")']|$))/i.test(bgImg) && !isCoverBg)) {
+            this.checkedBgGen.set(el, curGen);
+            continue;
+          }
+          if (!el.getBoundingClientRect) continue;
+          const bRect = el.getBoundingClientRect();
+          if (bRect.width < 100 || bRect.height < 50) continue;
+          checks++;
+          bgChecks++;
+          if (this._hasLeadingDarkScrim(bgImg)) {
+            this.checkedBgGen.set(el, curGen);
+            continue;
+          }
+
+          let overlaid = this._findOverlaidLightText(el, bRect, el, false);
+          if (!overlaid && this._hasDirectNonEmptyText(el)) {
+            const p = cs.color ? parseColor(cs.color) : null;
+            if (p && p[3] >= 0.45 && relativeLuminance(p[0], p[1], p[2]) > 0.48) {
+              overlaid = { textEls: [el], textRects: [bRect] };
+            }
+          }
+          if (!overlaid) continue;
+
+          const region = this._buildOverlapRegion(bRect, overlaid.textRects);
+          const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
+          const bgUrl = urlMatch && urlMatch[1] ? urlMatch[1].trim() : '';
+          this.checkedBackdropSig.set(el, bgImg);
+          needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg, bgUrl, region, isCoverBg });
+        }
+        if (isFullBody && !hitBudget) this._lastFullBgScanGen = curGen;
       }
     }
 

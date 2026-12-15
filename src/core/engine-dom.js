@@ -1,9 +1,19 @@
 // Same-origin srcdoc/about:blank iframe mirroring, MutationObserver, MAIN-world hook
 // event handling, and urgent/batch pending flush attached to DarkLiteEngine.prototype.
 
-import { NON_SHADOW_TAGS } from './engine-shadow.js';
 import { CURTAIN_ID } from './engine-sheet-utils.js';
 
+// Per WHATWG DOM spec, these HTML/SVG tags cannot legally host a ShadowRoot (skips C++ getter crossings!)
+export const NON_SHADOW_TAGS = new Set([
+  'A', 'BUTTON', 'IMG', 'INPUT', 'LABEL', 'LI', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TFOOT',
+  'TR', 'TD', 'TH', 'SELECT', 'OPTION', 'OPTGROUP', 'TEXTAREA', 'BR', 'HR', 'STRONG', 'EM', 'B',
+  'I', 'SMALL', 'CODE', 'PRE', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'LEGEND', 'DL', 'DT',
+  'DD', 'SVG', 'PATH', 'G', 'RECT', 'CIRCLE', 'LINE', 'POLYGON', 'POLYLINE', 'ELLIPSE', 'TEXT',
+  'TSPAN', 'USE', 'DEFS', 'VIDEO', 'AUDIO', 'CANVAS', 'PICTURE', 'SOURCE', 'IFRAME', 'STYLE',
+  'SCRIPT', 'LINK', 'META', 'TITLE', 'HEAD', 'TIME', 'ABBR', 'SUP', 'SUB', 'MARK', 'KBD', 'SAMP',
+]);
+
+const INTERACTIVE_CONTROL_TAGS = new Set(['BUTTON', 'A', 'LABEL', 'SUMMARY']);
 const INTERACTIVE_CHROME_TAGS = new Set(['BUTTON', 'A', 'LABEL', 'SUMMARY', 'HEADER', 'NAV']);
 const INTERACTIVE_ROLES = new Set(['button', 'tab', 'radio', 'option', 'menuitem', 'switch']);
 const ROOT_THEME_ATTR_LIST = [
@@ -29,6 +39,13 @@ const SUBTREE_OBSERVE_ATTRS = [
 ];
 const THEME_CLASS_HINT_RE = /(?:dark|light|night|day|theme|mode|scheme|dim|oled|amoled|contrast|skin-|cds--g|invert)/i;
 const THEME_STYLE_HINT_RE = /(?:background|color-scheme)/i;
+
+function isInteractiveControlEl(el) {
+  if (INTERACTIVE_CONTROL_TAGS.has(el.tagName)) return true;
+  const role = el.getAttribute('role');
+  if (role && INTERACTIVE_ROLES.has(role)) return true;
+  return el.getAttribute('data-dl-inv-ctrl') === '1';
+}
 
 function isInteractiveChromeEl(el) {
   if (INTERACTIVE_CHROME_TAGS.has(el.tagName)) return true;
@@ -113,12 +130,32 @@ export const domMethods = {
       }
     }
 
-    // Ultra-lean ShadowRoot discovery using live HTMLCollection (1 C++ rare-data bitfield check per node!)
+    // Time-sliced ShadowRoot discovery using live HTMLCollection (skips NON_SHADOW_TAGS + ~2ms sync budget)
     if (typeof body.getElementsByTagName === 'function') {
       const all = body.getElementsByTagName('*');
-      for (let i = 0, len = all.length; i < len; i++) {
-        const sr = all[i].shadowRoot;
-        if (sr) this._processShadowRoot(sr);
+      if (all.length > 0) {
+        const scanChunk = (startIdx, budgetMs) => {
+          const end = performance.now() + budgetMs;
+          const curLen = all.length;
+          for (let i = startIdx; i < curLen; i++) {
+            if (i > startIdx && (i & 255) === 0 && performance.now() >= end) {
+              const nextIdx = i;
+              const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+              this._initialShadowScanRaf = schedule(() => {
+                this._initialShadowScanRaf = 0;
+                if (!this.active || this.mode !== 'dynamic') return;
+                scanChunk(nextIdx, 4.0);
+              });
+              return;
+            }
+            const el = all[i];
+            if (el && !NON_SHADOW_TAGS.has(el.tagName)) {
+              const sr = el.shadowRoot;
+              if (sr) this._processShadowRoot(sr);
+            }
+          }
+        };
+        scanChunk(0, 2.0);
       }
     }
   },
@@ -421,10 +458,12 @@ export const domMethods = {
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(el)) continue;
           if (m.attributeName === 'style') this.inlineEngine.markExternalStyleMutation(el);
           if (m.attributeName === 'style' || m.attributeName === 'bgcolor' || m.attributeName === 'color' || m.attributeName === 'fill' || m.attributeName === 'stroke') {
-            this.pendingInlineNodes.push(el);
+            if (this.pendingAttrNodes) this.pendingAttrNodes.push(el);
+            else this.pendingInlineNodes.push(el);
           } else if (m.attributeName === 'href' && el.tagName === 'image' && el.namespaceURI === 'http://www.w3.org/2000/svg') {
             if (this.inlineEngine.probedImgs) this.inlineEngine.probedImgs.delete(el);
-            this.pendingInlineNodes.push(el);
+            if (this.pendingAttrNodes) this.pendingAttrNodes.push(el);
+            else this.pendingInlineNodes.push(el);
           } else if (el.tagName === 'LINK' && (m.attributeName === 'href' || m.attributeName === 'disabled' || m.attributeName === 'rel' || m.attributeName === 'media')) {
             if (/\bstylesheet\b/i.test(el.getAttribute('rel') || '') && !el.disabled) {
               this._watchStylesheetLink(el);
@@ -479,10 +518,10 @@ export const domMethods = {
               }
               skipBackdrops = isSelAttr && (m.attributeName !== 'data-state' || (el.getAttribute('data-state') || '').trim().toLowerCase() !== 'open');
             } else {
-              // Fast shallow ancestor walk (max 4 levels) instead of 11-selector `el.closest(...)` on every class tick!
+              // Fast shallow ancestor walk (max 4 levels) — match interactive controls only, never widen to <header>/<nav>!
               let p = el.parentElement;
               for (let depth = 0; p && depth < 4; depth++, p = p.parentElement) {
-                if (isInteractiveChromeEl(p)) { scope = p; break; }
+                if (isInteractiveControlEl(p)) { scope = p; break; }
               }
               skipBackdrops = true;
             }
@@ -582,24 +621,23 @@ export const domMethods = {
               }
               this.pendingInlineNodes.push(n);
               if (!NON_SHADOW_TAGS.has(tag) && n.shadowRoot) this.pendingShadowRoots.push(n.shadowRoot);
-              // Single combined query instead of 3 separate subtree queries (`link`, `style`, `iframe`)!
-              if (n.childElementCount > 0 && n.querySelector('style,link[rel~="stylesheet" i],iframe')) {
-                const subLinks = n.querySelectorAll('link[rel~="stylesheet" i]');
-                if (subLinks.length > 0) {
-                  this.pendingSheetSync = true;
-                  for (let k = 0; k < subLinks.length; k++) {
-                    this._watchStylesheetLink(subLinks[k]);
-                    const href = subLinks[k].href || subLinks[k].getAttribute('href') || '';
-                    if (href && !subLinks[k].sheet) this._prefetchRemoteUrl(href, subLinks[k]);
+              // Single combined QSA pass for nested <style>, <link rel="stylesheet">, and <iframe>
+              if (n.childElementCount > 0 && typeof n.querySelectorAll === 'function') {
+                const subSpecial = n.querySelectorAll('style,link[rel~="stylesheet" i],iframe');
+                for (let k = 0; k < subSpecial.length; k++) {
+                  const sub = subSpecial[k];
+                  const stag = sub.tagName;
+                  if (stag === 'LINK') {
+                    this.pendingSheetSync = true;
+                    this._watchStylesheetLink(sub);
+                    const href = sub.href || sub.getAttribute('href') || '';
+                    if (href && !sub.sheet) this._prefetchRemoteUrl(href, sub);
+                  } else if (stag === 'STYLE' || stag === 'style') {
+                    this.pendingSheetSync = true;
+                    this._watchStyleNode(sub);
+                  } else if (stag === 'IFRAME') {
+                    this._checkIframe(sub);
                   }
-                }
-                const subStyles = n.querySelectorAll('style');
-                if (subStyles.length > 0) {
-                  this.pendingSheetSync = true;
-                  for (let k = 0; k < subStyles.length; k++) this._watchStyleNode(subStyles[k]);
-                }
-                if (n.querySelector('iframe')) {
-                  this._scanIframes(n);
                 }
               }
             }
@@ -624,7 +662,12 @@ export const domMethods = {
         this._queueThemeRecheck(true);
       }
 
-      if (this.pendingSheetSync || this.pendingInlineNodes.length > 0 || this.pendingShadowRoots.length > 0) {
+      if (
+        this.pendingSheetSync ||
+        this.pendingInlineNodes.length > 0 ||
+        (this.pendingAttrNodes && this.pendingAttrNodes.length > 0) ||
+        this.pendingShadowRoots.length > 0
+      ) {
         // Flush in a coalesced microtask BEFORE browser paints this frame (eliminates 1-frame white flash!)
         this._scheduleUrgentSync();
       }
@@ -680,7 +723,11 @@ export const domMethods = {
       if (this.shadowRefs && this.shadowRefs.size > 0) {
         for (const ref of this.shadowRefs) {
           const sr = ref.deref();
-          if (!sr || !sr.host || !sr.host.isConnected) continue;
+          if (!sr) {
+            this.shadowRefs.delete(ref);
+            continue;
+          }
+          if (!sr.host || !sr.host.isConnected) continue;
           const rec = this.shadowMap.get(sr);
           if (rec && sr.adoptedStyleSheets && sr.adoptedStyleSheets.length > 0) {
             rec.settled = false;
@@ -742,6 +789,7 @@ export const domMethods = {
     if (!this.active || this.mode !== 'dynamic') {
       this.pendingSheetSync = false;
       this.pendingInlineNodes.length = 0;
+      if (this.pendingAttrNodes) this.pendingAttrNodes.length = 0;
       this.pendingShadowRoots.length = 0;
       return;
     }
@@ -779,9 +827,19 @@ export const domMethods = {
       if (this.pendingShadowRoots.length > 0) this._scheduleBatch();
     }
 
+    if (this.pendingAttrNodes && this.pendingAttrNodes.length > 0) {
+      const attrNodes = this.pendingAttrNodes.splice(0);
+      const budgetMs = isUrgent ? 2.5 : 3.5;
+      if (typeof this.inlineEngine.processAttrSync === 'function') {
+        this.inlineEngine.processAttrSync(attrNodes, budgetMs);
+      } else {
+        this.inlineEngine.processSync(attrNodes, budgetMs, null);
+      }
+    }
+
     this._flushVarSheet();
     if (sheetsSynced && this._lastSyncMajor !== false) this._scheduleUiIconScan(this.doc.body);
     this.metrics.lastUpdateMs = Math.round((performance.now() - t0) * 100) / 100;
-    this._recomputeDeltaMetrics();
+    if (sheetsSynced) this._recomputeDeltaMetrics();
   },
 };

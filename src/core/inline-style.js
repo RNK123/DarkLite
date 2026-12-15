@@ -125,7 +125,7 @@ export const inlineStyleMethods = {
     const isSvg = preIsSvg !== undefined ? preIsSvg : (el.namespaceURI === 'http://www.w3.org/2000/svg');
     const origMap = this.origStyles.get(el);
     let cacheKey = '';
-    if (!origMap && !isSvg && this.onLightEls.size === 0 && this.invCtrlEls.size === 0) {
+    if (!origMap && !isSvg && !this._hasLiveLightZones()) {
       const rawAttr = preRawStyle !== undefined ? preRawStyle : (el.getAttribute('style') || '');
       if (!rawAttr || !COLOR_STYLE_ATTR_RE.test(rawAttr)) return;
       if (
@@ -206,7 +206,7 @@ export const inlineStyleMethods = {
       }
     }
     const isThinBar = !isSvg && !isMaskIcon && hasBgOrShadow && this._isInlineThinBar(el, style);
-    const inLightZone = (this.onLightEls.size > 0 || this.invCtrlEls.size > 0) &&
+    const inLightZone = this._hasLiveLightZones() &&
       !!(el.closest && el.closest('[data-dl-on-light="1"],[data-dl-inv-ctrl="1"]'));
 
     let svgTextHasLightStrokeHalo = false;
@@ -551,5 +551,51 @@ export const inlineStyleMethods = {
     smap.delete(prop);
     if (el.getAttribute('style') === '') el.removeAttribute('style');
     this.lastStyleAttr.set(el, el.getAttribute('style') || '');
+  },
+
+  _collectInvertBlendTargets(root, out) {
+    if (!root || root.nodeType !== 1 || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    const check = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      const tag = node.tagName;
+      if (tag === 'IMG' || tag === 'VIDEO' || tag === 'CANVAS') return;
+      if (node.getAttribute('data-dl-blend-norm') === '1') return;
+      let cs;
+      try { cs = window.getComputedStyle(node); } catch { return; }
+      if (cs && (cs.mixBlendMode === 'difference' || cs.mixBlendMode === 'exclusion')) out.push(node);
+    };
+    check(root);
+    if (root.childElementCount !== 0 && typeof root.querySelectorAll === 'function') {
+      const nodes = root.querySelectorAll('*');
+      for (let i = 0; i < Math.min(nodes.length, 24); i++) check(nodes[i]);
+    }
+  },
+
+  _applyInvertBlendNorm(targets) {
+    for (let i = 0; i < targets.length; i++) {
+      const node = targets[i];
+      if (node && node.getAttribute('data-dl-blend-norm') !== '1') {
+        node.setAttribute('data-dl-blend-norm', '1');
+        this.blendNormEls.add(new WeakRef(node));
+      }
+    }
+  },
+
+  _normalizeInvertBlend(root) {
+    const targets = [];
+    this._collectInvertBlendTargets(root, targets);
+    if (targets.length > 0) this._applyInvertBlendNorm(targets);
+  },
+
+  _pruneDeadRefs() {
+    const sets = [
+      this.touchedRefs, this.invertedImgs, this.dimmedEls, this.onLightEls,
+      this.keepColorEls, this.invCtrlEls, this.pseudoBarEls, this.blendNormEls,
+    ];
+    for (let i = 0; i < sets.length; i++) {
+      const s = sets[i];
+      if (!s || s.size === 0) continue;
+      for (const ref of s) { if (!ref.deref()) s.delete(ref); }
+    }
   },
 };

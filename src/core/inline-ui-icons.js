@@ -116,7 +116,7 @@ export const inlineUiIconMethods = {
     if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
       return true;
     }
-    if ((this.invCtrlEls.size > 0 || this.onLightEls.size > 0) && el.closest && el.closest('[data-dl-inv-ctrl="1"],[data-dl-on-light="1"]')) {
+    if (this._hasLiveLightZones() && el.closest && el.closest('[data-dl-inv-ctrl="1"],[data-dl-on-light="1"]')) {
       return false;
     }
     let cur = includeSelf ? el : el.parentElement;
@@ -299,13 +299,13 @@ export const inlineUiIconMethods = {
 
   _scanDarkIndicatorDots(scope, surfaceCache, writes, deadline) {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    if (deadline > 0 && performance.now() >= deadline) return;
     const dots = scope.querySelectorAll(INDICATOR_DOT_SELECTOR);
     if (!dots.length) return;
-    let dotDeadline = 0;
     let dotChecks = 0;
     const maxIter = Math.min(dots.length, 1500);
     for (let i = 0; i < maxIter; i++) {
-      if (dotChecks >= 300 || (dotDeadline > 0 && (i & 63) === 63 && performance.now() >= dotDeadline)) break;
+      if (dotChecks >= 300 || (deadline > 0 && (i & 31) === 31 && performance.now() >= deadline)) break;
       const el = dots[i];
       if (!el || !el.isConnected || el.childElementCount > 0 || el.firstChild) continue;
       if (this.checkedDots && this.checkedDots.has(el)) continue;
@@ -315,7 +315,6 @@ export const inlineUiIconMethods = {
       if (cls && (cls.includes('w-full') || cls.includes('h-full') || cls.includes('inset-0') || cls.includes('h-px') || cls.includes('w-px') || cls.includes('blur-'))) continue;
       if (!el.getBoundingClientRect) continue;
       const rect = el.getBoundingClientRect();
-      if (dotDeadline === 0) dotDeadline = Math.max(deadline, performance.now() + 14.0);
       if (rect.width === 0 && rect.height === 0) continue;
       if (this.checkedDots) this.checkedDots.add(el);
       if (rect.width < 5 || rect.width > 36 || rect.height < 5 || rect.height > 28) continue;

@@ -19,12 +19,15 @@ import { resolveSiteState, getCustomCssForHost } from './site-rules.js';
 import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, updateStyleSheet } from './engine-sheet-utils.js';
 import { curtainMethods } from './engine-curtain.js';
 import { sheetMethods } from './engine-sheets.js';
-import { remoteMethods } from './engine-remote.js';
-import { shadowMethods } from './engine-shadow.js';
+import /*@lazy*/ { remoteMethods } from './engine-remote.js';
+import /*@lazy*/ { shadowMethods } from './engine-shadow.js';
 import { domMethods } from './engine-dom.js';
 
 const HOOK_EVENT = '__dl_hook__';
 const PROBE_TIMEOUT_MS = 800;
+
+let _remoteMixed = false;
+let _shadowMixed = false;
 
 export class DarkLiteEngine {
   /**
@@ -129,8 +132,10 @@ export class DarkLiteEngine {
     this.pendingDarkRecheck = 0;
     this.pendingShadowRoots = [];
     this.pendingInlineNodes = [];
+    this.pendingAttrNodes = [];
     this.dirtyCssomSheets = new Set();
     this.batchRaf = 0;
+    this._initialShadowScanRaf = 0;
     this.curtainRemoved = false;
     this.nativeDarkChecked = false;
     this._inWithoutOwn = false;
@@ -372,7 +377,7 @@ export class DarkLiteEngine {
     if (wasChecked) this._probeDirty = false;
     this.metrics.sheetsMs = Math.round((performance.now() - tSheets) * 100) / 100;
     this._reusableSheets = null;
-    const hasPendingLinks = this._prefetchPendingLinks();
+    const hasPendingLinks = (isRetheme && this.doc.readyState === 'complete') ? false : this._prefetchPendingLinks();
 
     if (this.doc.body) {
       if (!isRetheme) {
@@ -416,8 +421,8 @@ export class DarkLiteEngine {
     const elapsed = Math.round((performance.now() - t0) * 100) / 100;
     this.metrics.lastUpdateMs = elapsed;
     if (!this.metrics.initMs) this.metrics.initMs = elapsed;
-    this._recomputeDeltaMetrics();
-    this._emitState();
+    if (this.onStateChange) this._emitState();
+    else this._recomputeDeltaMetrics();
   }
 
   _handleDomReady() {
@@ -472,8 +477,8 @@ export class DarkLiteEngine {
         this._flushVarSheet();
       }
       this.metrics.lastUpdateMs = Math.round((performance.now() - t0) * 100) / 100;
-      this._recomputeDeltaMetrics();
-      this._emitState();
+      if (this.onStateChange) this._emitState();
+      else this._recomputeDeltaMetrics();
       if (sheetsChanged || !hasPending) {
         this._scheduleUiIconScan(this.doc.body);
       }
@@ -515,8 +520,8 @@ export class DarkLiteEngine {
         this._scanInitialDom(this.doc.body);
         this._initialDomScanned = true;
       }
-      this._recomputeDeltaMetrics();
-      this._emitState();
+      if (this.onStateChange) this._emitState();
+      else this._recomputeDeltaMetrics();
       this._refreshCachedRemoteVars();
       if (sheetsChanged) this._scheduleUiIconScan(this.doc.body);
     } else if (this.status === 'paused-native-dark' && resolved.active && this.doc.body) {
@@ -571,6 +576,10 @@ export class DarkLiteEngine {
       cancelAnimationFrame(this.batchRaf);
       this.batchRaf = 0;
     }
+    if (this._initialShadowScanRaf) {
+      cancelAnimationFrame(this._initialShadowScanRaf);
+      this._initialShadowScanRaf = 0;
+    }
     this._clearNoTransCleanup();
     this._lastEarlyHintOk = null;
     this._teardownGen++;
@@ -579,6 +588,7 @@ export class DarkLiteEngine {
     this.pendingUiIconScan = false;
     this.pendingSheetSync = false;
     this.pendingInlineNodes.length = 0;
+    this.pendingAttrNodes.length = 0;
     this.pendingShadowRoots.length = 0;
     this.dirtyCssomSheets.clear();
     clearTimeout(this.probeTimer);
@@ -708,6 +718,82 @@ export class DarkLiteEngine {
     };
   }
 
+  _ensureRemoteMixin() {
+    if (!_remoteMixed) {
+      _remoteMixed = true;
+      Object.assign(DarkLiteEngine.prototype, remoteMethods);
+    }
+  }
+
+  _ensureShadowMixin() {
+    if (!_shadowMixed) {
+      _shadowMixed = true;
+      Object.assign(DarkLiteEngine.prototype, shadowMethods);
+    }
+  }
+
+  _hasActiveVeil() {
+    return !!(this.remoteVeilSheet || ((this.curtainSheet || this.curtainEl) && !this.curtainRemoved));
+  }
+
+  _isActiveStyleLink(link) {
+    if (link.disabled || this.failedLinks.has(link)) return false;
+    const media = (link.getAttribute('media') || '').trim().toLowerCase();
+    if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',')) return false;
+    if (media && media !== 'all' && media !== 'screen' && this.win.matchMedia) {
+      try { if (!this.win.matchMedia(media).matches) return false; } catch {}
+    }
+    return true;
+  }
+
+  _prefetchPendingLinks() {
+    if (!this.active || this.mode !== 'dynamic') return false;
+    if (!this.doc || typeof this.doc.querySelectorAll !== 'function') return false;
+    const links = this.doc.querySelectorAll('link[rel~="stylesheet" i]');
+    let needsRemote = false;
+    for (let i = 0; i < links.length; i++) {
+      if (!links[i].sheet && this._isActiveStyleLink(links[i])) {
+        needsRemote = true;
+        break;
+      }
+    }
+    if (!needsRemote) return false;
+    this._ensureRemoteMixin();
+    return this._prefetchPendingLinks();
+  }
+
+  _refreshCachedRemoteVars() {
+    if (!this._lastVarCss || !this.themeHash || this.metrics.sheetsCrossOrigin === 0) return;
+    this._ensureRemoteMixin();
+    return this._refreshCachedRemoteVars();
+  }
+
+  _isCrossOriginHref(href) { this._ensureRemoteMixin(); return this._isCrossOriginHref(href); }
+  _prefetchRemoteUrl(href, link) { this._ensureRemoteMixin(); return this._prefetchRemoteUrl(href, link); }
+  _watchStylesheetLink(link) { this._ensureRemoteMixin(); return this._watchStylesheetLink(link); }
+  _readStorageDeltaStore(storage) { this._ensureRemoteMixin(); return this._readStorageDeltaStore(storage); }
+  _flushSessionDeltaStore() { this._ensureRemoteMixin(); return this._flushSessionDeltaStore(); }
+  _writeStorageDeltaStore(storage, key, rec, maxTotal, maxEntries) { this._ensureRemoteMixin(); return this._writeStorageDeltaStore(storage, key, rec, maxTotal, maxEntries); }
+  _readSessionRemoteDelta(url, themeHash) { this._ensureRemoteMixin(); return this._readSessionRemoteDelta(url, themeHash); }
+  _writeSessionRemoteDelta(url, themeHash, css, varCss, hasVars) { this._ensureRemoteMixin(); return this._writeSessionRemoteDelta(url, themeHash, css, varCss, hasVars); }
+  _readSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask) { this._ensureRemoteMixin(); return this._readSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask); }
+  _writeSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask, css, defs, firstLayer, seenMask, stats) { this._ensureRemoteMixin(); return this._writeSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask, css, defs, firstLayer, seenMask, stats); }
+  _engageRemoteVeil() { this._ensureRemoteMixin(); return this._engageRemoteVeil(); }
+  _releaseRemoteVeil() { this._ensureRemoteMixin(); return this._releaseRemoteVeil(); }
+  _queueCrossOriginImports(entry, imports, depth) { this._ensureRemoteMixin(); return this._queueCrossOriginImports(entry, imports, depth); }
+  _makeRemoteCompileOpts(entry) { this._ensureRemoteMixin(); return this._makeRemoteCompileOpts(entry); }
+  _registerCachedShadowUses(css) { this._ensureRemoteMixin(); return this._registerCachedShadowUses(css); }
+  _compileRemoteRawIntoEntry(entry, url, raw, expectedHash) { this._ensureRemoteMixin(); return this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash); }
+  _fetchAndCompileRemote(entry, url, useVeil) { this._ensureRemoteMixin(); return this._fetchAndCompileRemote(entry, url, useVeil); }
+  _fetchRemoteRaw(url) { this._ensureRemoteMixin(); return this._fetchRemoteRaw(url); }
+
+  _scanShadowSubtree(rootEl) { this._ensureShadowMixin(); return this._scanShadowSubtree(rootEl); }
+  _ensureSharedShadowObserver() { this._ensureShadowMixin(); return this._ensureSharedShadowObserver(); }
+  _walkShadowElementsFast(container, forceRecompile, sr, rec) { this._ensureShadowMixin(); return this._walkShadowElementsFast(container, forceRecompile, sr, rec); }
+  _prepareShadowSource(s, sr, rec, forceRecompile) { this._ensureShadowMixin(); return this._prepareShadowSource(s, sr, rec, forceRecompile); }
+  _processShadowRoot(sr, forceRecompile, skipElementWalk) { this._ensureShadowMixin(); return this._processShadowRoot(sr, forceRecompile, skipElementWalk); }
+  _fetchShadowRemoteUrl(sr, rec, url) { this._ensureShadowMixin(); return this._fetchShadowRemoteUrl(sr, rec, url); }
+
   _emitState() {
     if (this.onStateChange) {
       try { this.onStateChange(this.getState()); } catch {}
@@ -715,4 +801,4 @@ export class DarkLiteEngine {
   }
 }
 
-Object.assign(DarkLiteEngine.prototype, curtainMethods, sheetMethods, remoteMethods, shadowMethods, domMethods);
+Object.assign(DarkLiteEngine.prototype, curtainMethods, sheetMethods, domMethods);

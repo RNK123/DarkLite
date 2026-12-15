@@ -17,7 +17,9 @@ export const LEGACY_COLOR_TAGS = new Set([
 ]);
 export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],summary,label,header,nav,aside';
 const INLINE_SELECTOR = '[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,text,marker,image';
+const COLOR_STYLE_ATTR_RE = /(?:color|background|border|outline|shadow|fill|stroke|--|decoration|column-rule|caret|accent|flood|stop|mask)/i;
 const FRAME_BUDGET_MS = 3.5;
+const WEAKREF_PRUNE_THRESHOLD = 2048;
 
 let _styleMixed = false;
 let _svgMixed = false;
@@ -52,9 +54,11 @@ export class InlineEngine {
     this.keepColorEls = new Set();
     // Inverted monochrome selected controls (`data-dl-inv-ctrl="1"`)
     this.invCtrlEls = new Set();
+    this._invCtrlRefMap = new WeakMap();
     // Elements marked with reversible `data-dl-pseudo-bar` / `data-dl-blend-norm`
     this.pseudoBarEls = new Set();
     this.blendNormEls = new Set();
+    this._lastFullBgScanGen = -1;
     this.probedImgs = new WeakSet();
     this.probedBgSvgs = new WeakSet();
     this.probedRemoteImgs = new WeakSet();
@@ -305,18 +309,21 @@ export class InlineEngine {
         this.scanBrightBackdrops(fullRoots[i]);
         if (i + 1 < fullRoots.length && performance.now() >= passDeadline) break;
       }
-      if (this.smartIcons) {
+      if (this.smartIcons && fullRoots.length > 0) {
         this._ensureLogoMixin();
-        for (let i = 0; i < allRoots.length; i++) {
-          if (!allRoots[i].isConnected) continue;
-          this.scanUiIcons(allRoots[i]);
-          if (i + 1 < allRoots.length && performance.now() >= passDeadline) {
-            for (let j = i + 1; j < allRoots.length; j++) {
-              if (allRoots[j].isConnected) this.scheduleUiIconScan(allRoots[j], fullRoots.length === 0);
+        for (let i = 0; i < fullRoots.length; i++) {
+          if (!fullRoots[i].isConnected) continue;
+          this.scanUiIcons(fullRoots[i]);
+          if (i + 1 < fullRoots.length && performance.now() >= passDeadline) {
+            for (let j = i + 1; j < fullRoots.length; j++) {
+              if (fullRoots[j].isConnected) this.scheduleUiIconScan(fullRoots[j], false);
             }
             break;
           }
         }
+      }
+      if (this.touchedRefs.size > WEAKREF_PRUNE_THRESHOLD) {
+        this._pruneDeadRefs();
       }
     };
     this.uiIconRafId = scheduleNext(run);
@@ -439,6 +446,7 @@ export class InlineEngine {
     const prevSmart = this.smartIcons;
     this._applyOpts(opts);
     this._inlineStyleCache.clear();
+    this._lastFullBgScanGen = -1;
 
     if (prevSmart && !this.smartIcons) {
       for (const ref of this.invertedImgs) {
@@ -619,23 +627,14 @@ export class InlineEngine {
         const desc = el.querySelectorAll(INLINE_SELECTOR);
         for (let j = 0; j < desc.length; j++) {
           const d = desc[j];
-          if (seen) {
-            if (seen.has(d)) continue;
-            seen.add(d);
-          }
+          if (seen) { if (seen.has(d)) continue; seen.add(d); }
           if (!timedOut && (j & 31) === 31 && performance.now() >= deadline) timedOut = true;
-          if (!timedOut) {
-            this.processElement(d);
-            processed++;
-          } else {
-            this.enqueue(d);
-          }
+          if (!timedOut) { this.processElement(d); processed++; }
+          else this.enqueue(d);
         }
         if (this.smartIcons && !isSvgInternal && typeof el.getElementsByTagName === 'function') {
           const imgs = el.getElementsByTagName('img');
-          for (let j = 0; j < imgs.length; j++) {
-            this.checkImage(imgs[j]);
-          }
+          for (let j = 0; j < imgs.length; j++) this.checkImage(imgs[j]);
         }
         if (!scheduleUi && !isSvgInternal && typeof el.querySelector === 'function') {
           scheduleUi = !!((this.smartIcons && el.querySelector(UI_CHROME_SELECTOR)) || el.querySelector('img,svg,canvas'));
@@ -643,10 +642,42 @@ export class InlineEngine {
       }
       if (scheduleUi) this.scheduleUiIconScan(el);
     }
+    if (this.varGraph && this.varGraph.dirty && this.onVarDirty) this.onVarDirty();
+    return processed;
+  }
 
-    if (this.varGraph && this.varGraph.dirty && this.onVarDirty) {
-      this.onVarDirty();
+  // Element-only fast path for attribute mutations (never rescans descendants/shadows; skips UI scan on non-color styles)
+  processAttrSync(nodes, budgetMs = 2.0) {
+    if (!nodes) return 0;
+    const list = Array.isArray(nodes) || typeof nodes.length === 'number' ? nodes : [nodes];
+    const len = list.length;
+    if (len === 0) return 0;
+    const deadline = performance.now() + Math.max(0.25, budgetMs);
+    const seen = len > 1 ? new Set() : null;
+    let processed = 0;
+    let timedOut = false;
+    for (let i = 0; i < len; i++) {
+      const el = list[i];
+      if (!el || el.nodeType !== 1 || !el.isConnected) continue;
+      if (seen) { if (seen.has(el)) continue; seen.add(el); }
+      if (!timedOut && (i & 31) === 31 && performance.now() >= deadline) timedOut = true;
+      if (timedOut) { this.enqueue(el, false); continue; }
+      const tag = el.tagName;
+      const isSvg = el.namespaceURI === 'http://www.w3.org/2000/svg';
+      const rawStyle = el.getAttribute ? (el.getAttribute('style') || '') : '';
+      const nonColorOnly = !this.origStyles.has(el) && !isSvg && rawStyle !== '' &&
+        !COLOR_STYLE_ATTR_RE.test(rawStyle) && !el.hasAttribute('bgcolor') && !el.hasAttribute('color');
+      if (!nonColorOnly) { this.processElement(el, tag); processed++; }
+      if (tag === 'IMG' && this.smartIcons) this.checkImage(el);
+      if (nonColorOnly || (isSvg && tag.charCodeAt(0) >= 97 && tag !== 'svg' && tag !== 'image')) continue;
+      if (tag === 'IMG' || tag === 'SVG' || tag === 'svg' || tag === 'CANVAS') {
+        this.scheduleUiIconScan(el, false);
+      } else if (this.smartIcons && (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || tag === 'LABEL' ||
+          tag === 'HEADER' || tag === 'NAV' || (el.hasAttribute('role') && el.getAttribute('role') === 'button'))) {
+        this.scheduleUiIconScan(el, true);
+      }
     }
+    if (this.varGraph && this.varGraph.dirty && this.onVarDirty) this.onVarDirty();
     return processed;
   }
 
@@ -740,6 +771,8 @@ export class InlineEngine {
     }
     this._eagerLogoQueue.length = 0;
     this._inlineStyleCache.clear();
+    this._lastFullBgScanGen = -1;
+    this._invCtrlRefMap = new WeakMap();
     this.pendingUiRoots.clear();
     this.pendingUiControlRoots.clear();
     this.queue.length = 0;
@@ -838,30 +871,20 @@ export class InlineEngine {
     this._rwOpts = { smartIcons: this.smartIcons };
   }
 
-  /**
-   * Neutralize `mix-blend-mode: difference` / `exclusion` on elements (and their
-   * non-media descendants) forced to dark ink inside `[data-dl-inv-ctrl="1"]` or
-   * `[data-dl-on-light="1"]`, preventing `|lightBg - darkInk|` light-on-light text.
-   */
-  _normalizeInvertBlend(root) {
-    if (!root || root.nodeType !== 1 || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
-    const check = (node) => {
-      if (!node || node.nodeType !== 1) return;
-      const tag = node.tagName;
-      if (tag === 'IMG' || tag === 'VIDEO' || tag === 'CANVAS') return;
-      let cs;
-      try { cs = window.getComputedStyle(node); } catch { return; }
-      if (cs && (cs.mixBlendMode === 'difference' || cs.mixBlendMode === 'exclusion')) {
-        if (node.getAttribute('data-dl-blend-norm') !== '1') {
-          node.setAttribute('data-dl-blend-norm', '1');
-          this.blendNormEls.add(new WeakRef(node));
-        }
-      }
-    };
-    check(root);
-    if (typeof root.querySelectorAll === 'function') {
-      const nodes = root.querySelectorAll('*');
-      for (let i = 0; i < Math.min(nodes.length, 24); i++) check(nodes[i]);
+  _hasLiveLightZones() {
+    for (const ref of this.invCtrlEls) {
+      const el = ref.deref();
+      if (!el || !el.isConnected || el.getAttribute('data-dl-inv-ctrl') !== '1') this.invCtrlEls.delete(ref);
+      else return true;
     }
+    for (const ref of this.onLightEls) {
+      const el = ref.deref();
+      if (!el || !el.isConnected || el.getAttribute('data-dl-on-light') !== '1') this.onLightEls.delete(ref);
+      else return true;
+    }
+    return false;
   }
+
+  _pruneDeadRefs() { this._ensureStyleMixin(); return this._pruneDeadRefs(); }
+  _normalizeInvertBlend(root) { this._ensureStyleMixin(); return this._normalizeInvertBlend(root); }
 }

@@ -440,24 +440,36 @@ export function isPageNativelyDark(doc, win) {
 
   const avgLum = lumWeight > 0 ? lumSum / lumWeight : bodyLum;
   const nonBodyAvgLum = nonBodyWeight > 0 ? nonBodyLumSum / nonBodyWeight : bodyLum;
-  const textLum = sampleVisibleTextLum(doc, win, candidates, viewportCanvas);
-  const textOk = textLum === null || textLum > 0.20;
+  let textLum;
+  const getTextLum = () => {
+    if (textLum === undefined) {
+      textLum = sampleVisibleTextLum(doc, win, candidates, viewportCanvas);
+    }
+    return textLum;
+  };
+  const isTextOk = () => {
+    const tl = getTextLum();
+    return tl === null || tl > 0.20;
+  };
 
-  if (spaShellDark && lightContentCount === 0 && (textOk || explicitAttr || browserCanvasDark)) {
+  if (spaShellDark && lightContentCount === 0 && (explicitAttr || browserCanvasDark || isTextOk())) {
     return { isDark: true, reason: 'native-dark-shell' };
   }
 
   // Deep dark SPA where html/body are left unstyled transparent while full viewport content paints dark
-  if (unstyledCanvas && viewportDarkHits >= 3 && viewportDarkHits >= Math.ceil(viewportHitCount * 0.75) && nonBodyAvgLum < 0.14 && lightContentCount === 0 && (textOk || explicitAttr || browserCanvasDark)) {
+  if (unstyledCanvas && viewportDarkHits >= 3 && viewportDarkHits >= Math.ceil(viewportHitCount * 0.75) && nonBodyAvgLum < 0.14 && lightContentCount === 0 && (explicitAttr || browserCanvasDark || isTextOk())) {
     return { isDark: true, reason: 'native-dark-viewport' };
   }
 
-  if (avgLum < 0.14 && bodyLum < 0.18 && lightContentCount === 0 && (textOk || explicitAttr || browserCanvasDark)) {
+  if (avgLum < 0.14 && bodyLum < 0.18 && lightContentCount === 0 && (explicitAttr || browserCanvasDark || isTextOk())) {
     return { isDark: true, reason: explicitAttr ? 'native-dark-attr' : 'native-dark-surface' };
   }
 
-  if (explicitAttr && avgLum < 0.21 && lightContentCount <= 1 && (textLum === null || textLum > 0.24)) {
-    return { isDark: true, reason: 'native-dark-attr' };
+  if (explicitAttr && avgLum < 0.21 && lightContentCount <= 1) {
+    const tl = getTextLum();
+    if (tl === null || tl > 0.24) {
+      return { isDark: true, reason: 'native-dark-attr' };
+    }
   }
 
   if (browserCanvasDark && avgLum < 0.18 && lightContentCount === 0) {

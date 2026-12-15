@@ -38,11 +38,13 @@ const INV_NON_COLOR_UTIL_RE =
   /^(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][trblxy]?-(?:\d+(?:\.\d+)?|px|auto)|relative|(?:[^:\s]*:)*(?:before|after):\S+)$/;
 
 export const inlineControlMethods = {
-  _markInvertedCtrl(el, hasOpaqueBorder = false) {
+  _markInvertedCtrl(el, hasOpaqueBorder = false, skipBlendNorm = false) {
     if (this.onNeedOverlay) this.onNeedOverlay();
     if (el.getAttribute('data-dl-inv-ctrl') !== '1') {
       el.setAttribute('data-dl-inv-ctrl', '1');
-      this.invCtrlEls.add(new WeakRef(el));
+      const ref = new WeakRef(el);
+      this.invCtrlEls.add(ref);
+      if (this._invCtrlRefMap) this._invCtrlRefMap.set(el, ref);
     }
     if (hasOpaqueBorder) el.setAttribute('data-dl-inv-bd', '1');
     else el.removeAttribute('data-dl-inv-bd');
@@ -68,7 +70,19 @@ export const inlineControlMethods = {
         this._revertInlineProp(shapes[i], 'stroke');
       }
     }
-    this._normalizeInvertBlend(el);
+    if (!skipBlendNorm) this._normalizeInvertBlend(el);
+  },
+
+  _unmarkInvertedCtrl(el) {
+    el.removeAttribute('data-dl-inv-ctrl');
+    el.removeAttribute('data-dl-inv-bd');
+    if (this._invCtrlRefMap) {
+      const ref = this._invCtrlRefMap.get(el);
+      if (ref) {
+        this.invCtrlEls.delete(ref);
+        this._invCtrlRefMap.delete(el);
+      }
+    }
   },
 
   _isLightNeutralColor(cssColor, minLum = 0.62, maxSpread = 28) {
@@ -320,10 +334,11 @@ export const inlineControlMethods = {
     map.set(sig, { sheetGen, inverted, hasBorder: !!hasBorder });
   },
 
-  _hasInvertedAncestor(el, confirmedSet) {
+  _hasInvertedAncestor(el, confirmedSet, unmarkedSet = null) {
     let p = el.parentElement;
     while (p && p.nodeType === 1) {
-      if ((confirmedSet && confirmedSet.has(p)) || p.getAttribute('data-dl-inv-ctrl') === '1') {
+      if (confirmedSet && confirmedSet.has(p)) return true;
+      if ((!unmarkedSet || !unmarkedSet.has(p)) && p.getAttribute('data-dl-inv-ctrl') === '1') {
         return true;
       }
       p = p.parentElement;
@@ -490,61 +505,43 @@ export const inlineControlMethods = {
     }
     const darkBgMaxLum = this._darkBgMaxLum || 0.08;
     let checks = 0;
+    const pendingWrites = [];
+    const pendingMarkedSet = new Set();
+    const pendingUnmarkedSet = new Set();
+    const recheckMarked = [];
 
-    // Fast pre-filter + signature/history/class cache BEFORE invoking withoutOwnSheets (0 overhead on stable/toggled pills!)
-    for (let i = 0; i < candidates.length; i++) {
-      const deadline = verifyList.length > 0 ? amortizeDeadline : baseDeadline;
-      if (checks >= MAX_INV_CTRL_CHECKS || ((checks >= 24 || (i & 31) === 31) && performance.now() >= deadline)) break;
-      const el = candidates[i];
-      if (!el.isConnected || INV_CTRL_EXCLUDED_TAGS.has(el.tagName)) continue;
-      const alreadyMarked = el.getAttribute('data-dl-inv-ctrl') === '1';
-      const sig = this._invCtrlSig(el);
-      const cached = this.invCtrlState.get(el);
-      if (cached && cached.sig === sig && cached.sheetGen === curGen) {
-        if (cached.inverted && !alreadyMarked) this._markInvertedCtrl(el, !!cached.hasBorder);
-        else if (!cached.inverted && alreadyMarked) {
-          el.removeAttribute('data-dl-inv-ctrl');
-          el.removeAttribute('data-dl-inv-bd');
-        }
-        continue;
+    const queueMark = (el, hasBd) => {
+      pendingWrites.push([1, el, !!hasBd]);
+      pendingMarkedSet.add(el);
+      pendingUnmarkedSet.delete(el);
+    };
+    const queueUnmark = (el) => {
+      pendingWrites.push([0, el, false]);
+      pendingUnmarkedSet.add(el);
+      pendingMarkedSet.delete(el);
+    };
+    const flushPendingWrites = () => {
+      if (pendingWrites.length === 0) return;
+      const batch = pendingWrites.splice(0);
+      // Collect mix-blend-mode targets during read phase BEFORE any DOM writes!
+      const blendTargets = [];
+      for (let k = 0; k < batch.length; k++) {
+        if (batch[k][0] === 1) this._collectInvertBlendTargets(batch[k][1], blendTargets);
       }
-
-      // Per-element state history cache (0ms O(1) hit when tabs/scroll-spy dots toggle back to a previously verified state!)
-      const hist = this.invCtrlHistory && this.invCtrlHistory.get(el);
-      const hRec = hist && hist.get(sig);
-      if (hRec && hRec.sheetGen === curGen) {
-        const effInv = hRec.inverted && !this._hasInvertedAncestor(el, null);
-        if (effInv) this._markInvertedCtrl(el, !!hRec.hasBorder);
-        else if (alreadyMarked) {
-          el.removeAttribute('data-dl-inv-ctrl');
-          el.removeAttribute('data-dl-inv-bd');
-        }
-        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: effInv, hasBorder: !!hRec.hasBorder });
-        continue;
+      for (let k = 0; k < batch.length; k++) {
+        const w = batch[k];
+        if (w[0] === 1) this._markInvertedCtrl(w[1], w[2], true);
+        else this._unmarkInvertedCtrl(w[1]);
       }
+      if (blendTargets.length > 0) this._applyInvertBlendNorm(blendTargets);
+    };
 
-      let strippedMark = false;
-      if (alreadyMarked) {
-        const info = this._isEligibleInvControl(el, vw);
-        if (!info) {
-          el.removeAttribute('data-dl-inv-ctrl');
-          el.removeAttribute('data-dl-inv-bd');
-          this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
-          this._recordInvCtrlHistory(el, sig, curGen, false, false);
-          continue;
-        }
-        // Temporarily strip `data-dl-inv-ctrl` on ONLY this element (no document-wide stylesheet detach!)
-        // so we can read its underlying DarkLite computed bg & immediately reject non-dark states or hit invClassCache!
-        el.removeAttribute('data-dl-inv-ctrl');
-        el.removeAttribute('data-dl-inv-bd');
-        strippedMark = true;
-      }
-
+    const evalCandidate = (el, sig, cached, strippedMark) => {
       // Check non-layout computed backgroundColor BEFORE `getBoundingClientRect()` inside `_isEligibleInvControl`
       // (eliminates 280+ layout queries on transparent <a> links & unstyled buttons!)
       let cs;
-      try { cs = window.getComputedStyle(el); } catch { continue; }
-      if (!cs || cs.visibility === 'hidden') continue;
+      try { cs = window.getComputedStyle(el); } catch { return; }
+      if (!cs || cs.visibility === 'hidden') return;
 
       // Visual fingerprint fast-skip: if this element was already verified non-inverted at this sheetGen
       // and neither its rendered bg/fg colors nor any positive selection attribute changed (e.g. hover/focus/
@@ -564,7 +561,7 @@ export const inlineControlMethods = {
       ) {
         if (cached.fgCss === undefined || cached.fgCss === this._invCtrlFgSig(el, cs)) {
           cached.sig = sig;
-          continue;
+          return;
         }
       }
 
@@ -585,15 +582,15 @@ export const inlineControlMethods = {
         if (stableKey) {
           const stHit = this.invStableClassCache.get(stableKey);
           if (stHit) {
-            const effInv = stHit.inverted && !this._hasInvertedAncestor(el, null);
+            const effInv = stHit.inverted && !this._hasInvertedAncestor(el, pendingMarkedSet, pendingUnmarkedSet);
             if (effInv) {
-              this._markInvertedCtrl(el, stHit.hasBorder);
+              queueMark(el, stHit.hasBorder);
               this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: stHit.hasBorder });
             } else {
               this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
             }
             this._recordInvCtrlHistory(el, sig, curGen, effInv, stHit.hasBorder);
-            continue;
+            return;
           }
         }
       }
@@ -601,29 +598,29 @@ export const inlineControlMethods = {
       if (bgImg && bgImg !== 'none') {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
         if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
-        continue;
+        return;
       }
 
       const bg = bgCss ? parseColor(bgCss) : null;
       if (!bg || bg[3] < 0.85) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
         if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
-        continue;
+        return;
       }
       const bgLum = relativeLuminance(bg[0], bg[1], bg[2]);
       const bgSpread = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
       if (bgLum >= darkBgMaxLum || bgSpread >= 26) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig });
         if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
-        continue;
+        return;
       }
 
       const info = this._isEligibleInvControl(el, vw);
-      if (info === 'unlaid') continue;
+      if (info === 'unlaid') return;
       if (!info) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
         if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
-        continue;
+        return;
       }
       checks++;
 
@@ -631,13 +628,13 @@ export const inlineControlMethods = {
       if (!info.isSolidBadge && !this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36)) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, fgCss, posSelSig });
         if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
-        continue;
+        return;
       }
 
       // Skip elements inside an already-inverted control (they can never be inverted themselves)
-      if (this._hasInvertedAncestor(el, null)) {
+      if (this._hasInvertedAncestor(el, pendingMarkedSet, pendingUnmarkedSet)) {
         this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, fgCss, posSelSig });
-        continue;
+        return;
       }
 
       const surf = preSurf || this._findNearestAncestorSurface(el, surfBgCache);
@@ -661,7 +658,7 @@ export const inlineControlMethods = {
             const bd = cs.borderTopColor ? parseColor(cs.borderTopColor) : null;
             if (bd && bd[3] >= 0.5 && relativeLuminance(bd[0], bd[1], bd[2]) < 0.18) hasBd = true;
           }
-          this._markInvertedCtrl(el, hasBd);
+          queueMark(el, hasBd);
           this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: hasBd });
           this._recordInvCtrlHistory(el, sig, curGen, true, hasBd);
           const ck = this._getInvCtrlClassKey(el, posSelSig, bgCss, bgImg, fgCss, info, surf);
@@ -671,7 +668,7 @@ export const inlineControlMethods = {
           if (stableKey && this.invStableClassCache && this.invStableClassCache.size < MAX_INV_CLASS_CACHE) {
             this.invStableClassCache.set(stableKey, { inverted: true, hasBorder: hasBd });
           }
-          continue;
+          return;
         }
       }
 
@@ -680,21 +677,21 @@ export const inlineControlMethods = {
       if (classKey) {
         const clsHit = this.invClassCache.get(classKey);
         if (clsHit) {
-          const effInv = clsHit.inverted && !this._hasInvertedAncestor(el, null);
+          const effInv = clsHit.inverted && !this._hasInvertedAncestor(el, pendingMarkedSet, pendingUnmarkedSet);
           if (effInv) {
-            this._markInvertedCtrl(el, clsHit.hasBorder);
+            queueMark(el, clsHit.hasBorder);
             this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: clsHit.hasBorder });
           } else {
             this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, fgCss, posSelSig });
           }
           this._recordInvCtrlHistory(el, sig, curGen, effInv, clsHit.hasBorder);
-          continue;
+          return;
         }
         const pendingRep = pendingByClassKey.get(classKey);
         if (pendingRep) {
           if (!pendingRep.peers) pendingRep.peers = [];
           pendingRep.peers.push({ el, sig, bgCss, bgImg, fgCss, posSelSig });
-          continue;
+          return;
         }
       }
 
@@ -705,6 +702,63 @@ export const inlineControlMethods = {
       };
       verifyList.push(item);
       if (classKey) pendingByClassKey.set(classKey, item);
+    };
+
+    // Pure read-only pass: zero DOM writes inside this loop (eliminates N interleaved style recalcs + layouts!)
+    for (let i = 0; i < candidates.length; i++) {
+      const deadline = verifyList.length > 0 ? amortizeDeadline : baseDeadline;
+      if (checks >= MAX_INV_CTRL_CHECKS || ((checks >= 24 || (i & 31) === 31) && performance.now() >= deadline)) break;
+      const el = candidates[i];
+      if (!el.isConnected || INV_CTRL_EXCLUDED_TAGS.has(el.tagName)) continue;
+      const alreadyMarked = el.getAttribute('data-dl-inv-ctrl') === '1';
+      const sig = this._invCtrlSig(el);
+      const cached = this.invCtrlState.get(el);
+      if (cached && cached.sig === sig && cached.sheetGen === curGen) {
+        if (cached.inverted && !alreadyMarked) queueMark(el, !!cached.hasBorder);
+        else if (!cached.inverted && alreadyMarked) queueUnmark(el);
+        continue;
+      }
+
+      // Per-element state history cache (0ms O(1) hit when tabs/scroll-spy dots toggle back to a previously verified state!)
+      const hist = this.invCtrlHistory && this.invCtrlHistory.get(el);
+      const hRec = hist && hist.get(sig);
+      if (hRec && hRec.sheetGen === curGen) {
+        const effInv = hRec.inverted && !this._hasInvertedAncestor(el, pendingMarkedSet, pendingUnmarkedSet);
+        if (effInv) queueMark(el, !!hRec.hasBorder);
+        else if (alreadyMarked) queueUnmark(el);
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: effInv, hasBorder: !!hRec.hasBorder });
+        continue;
+      }
+
+      if (alreadyMarked) {
+        const info = this._isEligibleInvControl(el, vw);
+        if (!info) {
+          queueUnmark(el);
+          this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+          this._recordInvCtrlHistory(el, sig, curGen, false, false);
+          continue;
+        }
+        // Defer strip + re-read until after the main read loop so this loop stays 100% write-free!
+        recheckMarked.push({ el, sig, cached });
+        continue;
+      }
+
+      evalCandidate(el, sig, cached, false);
+    }
+
+    // Flush all deferred DOM writes in a single write phase
+    flushPendingWrites();
+
+    // Rare mini-batch: previously-marked controls whose sig changed (strip all -> read all -> flush writes)
+    if (recheckMarked.length > 0) {
+      for (let i = 0; i < recheckMarked.length; i++) {
+        this._unmarkInvertedCtrl(recheckMarked[i].el);
+      }
+      for (let i = 0; i < recheckMarked.length; i++) {
+        const r = recheckMarked[i];
+        evalCandidate(r.el, r.sig, r.cached, true);
+      }
+      flushPendingWrites();
     }
 
     if (verifyList.length === 0) return;
@@ -782,6 +836,7 @@ export const inlineControlMethods = {
             }
           }
         }
+        const verifiedMarks = [];
         const applyVerified = (target, isConf, hasBd) => {
           const { el, sig } = target;
           if (!isConf) {
@@ -798,7 +853,7 @@ export const inlineControlMethods = {
             return;
           }
           if (!this._hasInvertedAncestor(el, confirmedSet)) {
-            this._markInvertedCtrl(el, hasBd);
+            verifiedMarks.push([el, hasBd]);
             this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: hasBd });
             this._recordInvCtrlHistory(el, sig, curGen, true, hasBd);
           } else {
@@ -814,6 +869,16 @@ export const inlineControlMethods = {
               applyVerified(item.peers[k], confirmed[i], confirmedBorder[i]);
             }
           }
+        }
+        if (verifiedMarks.length > 0) {
+          const vBlendTargets = [];
+          for (let i = 0; i < verifiedMarks.length; i++) {
+            this._collectInvertBlendTargets(verifiedMarks[i][0], vBlendTargets);
+          }
+          for (let i = 0; i < verifiedMarks.length; i++) {
+            this._markInvertedCtrl(verifiedMarks[i][0], verifiedMarks[i][1], true);
+          }
+          if (vBlendTargets.length > 0) this._applyInvertBlendNorm(vBlendTargets);
         }
       } finally {
         this._restoreTempProps(savedInline, savedAttrs);

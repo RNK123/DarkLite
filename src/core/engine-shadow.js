@@ -12,18 +12,12 @@ import {
   isOwnedSheet,
   filterNonOwnedAdopted,
 } from './engine-sheet-utils.js';
+import { NON_SHADOW_TAGS } from './engine-dom.js';
+
+export { NON_SHADOW_TAGS };
 
 const SHADOW_CACHE_MAX = 256;
-
-// Per WHATWG DOM spec, these HTML/SVG tags cannot legally host a ShadowRoot (skips C++ getter crossings!)
-export const NON_SHADOW_TAGS = new Set([
-  'A', 'BUTTON', 'IMG', 'INPUT', 'LABEL', 'LI', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TFOOT',
-  'TR', 'TD', 'TH', 'SELECT', 'OPTION', 'OPTGROUP', 'TEXTAREA', 'BR', 'HR', 'STRONG', 'EM', 'B',
-  'I', 'SMALL', 'CODE', 'PRE', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'LEGEND', 'DL', 'DT',
-  'DD', 'SVG', 'PATH', 'G', 'RECT', 'CIRCLE', 'LINE', 'POLYGON', 'POLYLINE', 'ELLIPSE', 'TEXT',
-  'TSPAN', 'USE', 'DEFS', 'VIDEO', 'AUDIO', 'CANVAS', 'PICTURE', 'SOURCE', 'IFRAME', 'STYLE',
-  'SCRIPT', 'LINK', 'META', 'TITLE', 'HEAD', 'TIME', 'ABBR', 'SUP', 'SUB', 'MARK', 'KBD', 'SAMP',
-]);
+const SHADOW_REF_PRUNE_THRESHOLD = 256;
 
 export const shadowMethods = {
   _scanShadowSubtree(rootEl) {
@@ -58,7 +52,8 @@ export const shadowMethods = {
           }
         } else if (m.type === 'attributes' && m.target.nodeType === 1) {
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(m.target)) continue;
-          this.pendingInlineNodes.push(m.target);
+          if (this.pendingAttrNodes) this.pendingAttrNodes.push(m.target);
+          else this.pendingInlineNodes.push(m.target);
         }
       }
       this._scheduleUrgentSync();
@@ -164,6 +159,11 @@ export const shadowMethods = {
     if (!rec) {
       rec = { attached: [], sheetKeys: '', settled: false, countedReuse: false };
       this.shadowMap.set(sr, rec);
+      if (this.shadowRefs.size >= SHADOW_REF_PRUNE_THRESHOLD && (this.shadowRefs.size & 63) === 0) {
+        for (const ref of this.shadowRefs) {
+          if (!ref.deref()) this.shadowRefs.delete(ref);
+        }
+      }
       this.shadowRefs.add(new WeakRef(sr));
       this._shadowCount++;
       this.metrics.shadowRoots = this._shadowCount;

@@ -133,29 +133,44 @@ export const domMethods = {
     // Time-sliced ShadowRoot discovery using live HTMLCollection (skips NON_SHADOW_TAGS + ~2ms sync budget)
     if (typeof body.getElementsByTagName === 'function') {
       const all = body.getElementsByTagName('*');
-      if (all.length > 0) {
-        const scanChunk = (startIdx, budgetMs) => {
-          const end = performance.now() + budgetMs;
-          const curLen = all.length;
-          for (let i = startIdx; i < curLen; i++) {
-            if (i > startIdx && (i & 255) === 0 && performance.now() >= end) {
-              const nextIdx = i;
-              const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
-              this._initialShadowScanRaf = schedule(() => {
-                this._initialShadowScanRaf = 0;
-                if (!this.active || this.mode !== 'dynamic') return;
-                scanChunk(nextIdx, 4.0);
-              });
-              return;
-            }
+      const total = all.length;
+      if (total > 0) {
+        if (total <= 256) {
+          for (let i = 0; i < total; i++) {
             const el = all[i];
             if (el && !NON_SHADOW_TAGS.has(el.tagName)) {
               const sr = el.shadowRoot;
               if (sr) this._processShadowRoot(sr);
             }
           }
-        };
-        scanChunk(0, 2.0);
+        } else {
+          const scanChunk = (startIdx, budgetMs) => {
+            let end = startIdx > 0 ? performance.now() + budgetMs : 0;
+            const curLen = all.length;
+            for (let i = startIdx; i < curLen; i++) {
+              if (i > startIdx && (i & 255) === 0) {
+                const now = performance.now();
+                if (!end) end = now + budgetMs;
+                else if (now >= end) {
+                  const nextIdx = i;
+                  const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+                  this._initialShadowScanRaf = schedule(() => {
+                    this._initialShadowScanRaf = 0;
+                    if (!this.active || this.mode !== 'dynamic') return;
+                    scanChunk(nextIdx, 4.0);
+                  });
+                  return;
+                }
+              }
+              const el = all[i];
+              if (el && !NON_SHADOW_TAGS.has(el.tagName)) {
+                const sr = el.shadowRoot;
+                if (sr) this._processShadowRoot(sr);
+              }
+            }
+          };
+          scanChunk(0, 2.0);
+        }
       }
     }
   },
@@ -819,7 +834,7 @@ export const domMethods = {
 
     if (this.pendingInlineNodes.length > 0) {
       const nodes = this.pendingInlineNodes.splice(0);
-      const budgetMs = isUrgent ? 2.5 : 3.5;
+      const budgetMs = isUrgent ? 1.5 : 3.5;
       this.inlineEngine.processSync(nodes, budgetMs, (target, isSubtree) => {
         if (isSubtree) this._scanShadowSubtree(target);
         else this._processShadowRoot(target);
@@ -829,7 +844,7 @@ export const domMethods = {
 
     if (this.pendingAttrNodes && this.pendingAttrNodes.length > 0) {
       const attrNodes = this.pendingAttrNodes.splice(0);
-      const budgetMs = isUrgent ? 2.5 : 3.5;
+      const budgetMs = isUrgent ? 1.5 : 3.5;
       if (typeof this.inlineEngine.processAttrSync === 'function') {
         this.inlineEngine.processAttrSync(attrNodes, budgetMs);
       } else {

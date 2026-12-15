@@ -44,6 +44,7 @@ export const inlineControlMethods = {
       el.setAttribute('data-dl-inv-ctrl', '1');
       const ref = new WeakRef(el);
       this.invCtrlEls.add(ref);
+      this._hasLightZone = true;
       if (this._invCtrlRefMap) this._invCtrlRefMap.set(el, ref);
     }
     if (hasOpaqueBorder) el.setAttribute('data-dl-inv-bd', '1');
@@ -81,6 +82,7 @@ export const inlineControlMethods = {
       if (ref) {
         this.invCtrlEls.delete(ref);
         this._invCtrlRefMap.delete(el);
+        if (this.invCtrlEls.size === 0 && this.onLightEls.size === 0) this._hasLightZone = false;
       }
     }
   },

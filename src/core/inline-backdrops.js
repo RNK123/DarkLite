@@ -79,7 +79,7 @@ export const inlineBackdropMethods = {
         }
       }
       if (!markedAny && this.onNeedOverlay) { this.onNeedOverlay(); markedAny = true; }
-      if (t.getAttribute('data-dl-on-light') !== '1') { t.setAttribute('data-dl-on-light', '1'); this.onLightEls.add(new WeakRef(t)); }
+      if (t.getAttribute('data-dl-on-light') !== '1') { t.setAttribute('data-dl-on-light', '1'); this.onLightEls.add(new WeakRef(t)); this._hasLightZone = true; }
       for (let k = 0; k < keepColorKids.length; k++) { keepColorKids[k].setAttribute('data-dl-keep-color', '1'); this.keepColorEls.add(new WeakRef(keepColorKids[k])); }
       if (blendTargets.length > 0) this._applyInvertBlendNorm(blendTargets);
       if (t.getAttribute('data-dl-inv') === '1') t.removeAttribute('data-dl-inv');

@@ -19,7 +19,70 @@ export { NON_SHADOW_TAGS };
 const SHADOW_CACHE_MAX = 256;
 const SHADOW_REF_PRUNE_THRESHOLD = 256;
 
+function isShadowFormTag(tag) {
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON';
+}
+
+function nodeHasFormControl(n) {
+  if (isShadowFormTag(n.tagName)) return true;
+  return !!(n.firstElementChild && n.querySelector && n.querySelector('input,textarea,select,button'));
+}
+
 export const shadowMethods = {
+  _buildShadowLeanBaseCss() {
+    let css = `:host{color-scheme:dark;}:where(a:any-link){color:${this.transformer.linkCss};}`;
+    if (this.transformer.theme && this.transformer.theme.smartIcons) {
+      css += `[data-dl-inv="1"]{filter:invert(0.91) hue-rotate(180deg)!important;}`;
+    }
+    return css;
+  },
+
+  _buildShadowFormCss() {
+    return `:where(input,textarea,select,button){color-scheme:dark;color:${this.transformer.textCss};caret-color:${this.transformer.textCss};}` +
+      `:where(input:not([type="range"]):not([type="file"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),textarea,select,button){background-color:${this.transformer.surfaceCss};border-color:${this.transformer.borderCss};}`;
+  },
+
+  _getShadowLeanBaseSheet() {
+    if (!this.shadowBaseSheet && this.useAdopted && this.transformer) {
+      this.shadowBaseSheet = this._makeSheet(this._buildShadowLeanBaseCss(), 'shadow-base');
+    }
+    return this.shadowBaseSheet;
+  },
+
+  _getShadowFormSheet() {
+    if (!this.shadowFormSheet && this.useAdopted && this.transformer) {
+      this.shadowFormSheet = this._makeSheet(this._buildShadowFormCss(), 'shadow-form');
+    }
+    return this.shadowFormSheet;
+  },
+
+  _setShadowAdopted(sr, sheets) {
+    if (this._shadowAdoptedOk && !this._usePageArray) {
+      this._settingAdopted = true;
+      this.win.__dlSettingAdopted = true;
+      try {
+        sr.adoptedStyleSheets = sheets;
+        return true;
+      } catch {
+        // Fall back to full _setAdopted (handles Firefox Xray / page Array)
+      } finally {
+        this._settingAdopted = false;
+        this.win.__dlSettingAdopted = false;
+      }
+    }
+    if (this._setAdopted(sr, sheets, this._shadowAdoptedOk)) {
+      this._shadowAdoptedOk = true;
+      return true;
+    }
+    return false;
+  },
+
+  _replayShadowVarUses(uses) {
+    if (!uses || uses.length === 0) return;
+    for (let k = 0; k < uses.length; k += 2) this.varGraph.addUse(uses[k], uses[k + 1]);
+    if (this.varGraph.dirty) this._flushVarSheet();
+  },
+
   _scanShadowSubtree(rootEl) {
     let el = rootEl.firstElementChild;
     while (el) {
@@ -46,6 +109,13 @@ export const shadowMethods = {
                 this.pendingShadowRoots.push(root);
               }
             } else {
+              const root = m.target.getRootNode ? m.target.getRootNode() : null;
+              const srec = root && this.shadowMap.get(root);
+              if (srec && !srec.hasForms && nodeHasFormControl(n)) {
+                srec.hasForms = true;
+                srec.settled = false;
+                this.pendingShadowRoots.push(root);
+              }
               this.pendingInlineNodes.push(n);
               if (n.shadowRoot) this.pendingShadowRoots.push(n.shadowRoot);
             }
@@ -78,6 +148,7 @@ export const shadowMethods = {
           }
         }
       } else if (tag !== 'STYLE' && tag !== 'style' && tag !== 'SCRIPT') {
+        if (rec && !rec.hasForms && isShadowFormTag(tag)) rec.hasForms = true;
         if (tag === 'IMG') {
           if (this.inlineEngine.smartIcons) this.inlineEngine.checkImage(el);
           if (el.hasAttribute('style')) this.inlineEngine.processElement(el, 'IMG');
@@ -149,6 +220,44 @@ export const shadowMethods = {
     return { s, rawKey, rawText, isRemote };
   },
 
+  _compileShadowSources(sources, cacheKey) {
+    const smartIcons = this.transformer.theme.smartIcons;
+    const localVars = new VarGraph();
+    const sharedSeen = { bg: false, bgImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+    const compileOpts = { smartIcons, seen: sharedSeen };
+    const chunks = [];
+    for (let i = 0; i < sources.length; i++) {
+      const { s, rawText, isRemote } = sources[i];
+      try {
+        const useText = rawText !== null && (isRemote || rawText.length >= 4096 || !s.cssRules);
+        const res = useText
+          ? compileCssText(rawText, i + 1, this.transformer, localVars, compileOpts, s.href || '')
+          : compileCssomSheet(s, i + 1, this.transformer, localVars, compileOpts);
+        if (res && res.css) chunks.push(res.css);
+      } catch {}
+    }
+    const uses = [];
+    for (const [vn, mask] of localVars.roles) {
+      uses.push(vn, mask);
+      this.varGraph.addUse(vn, mask);
+    }
+    if (this.varGraph.dirty) this._flushVarSheet();
+    const localVarCss = localVars.emitCss(this.transformer, { smartIcons });
+    if (localVarCss) chunks.push(localVarCss);
+    const combined = chunks.join('\n');
+
+    if (this.shadowDeltaCache.size >= SHADOW_CACHE_MAX) {
+      this.shadowDeltaCache.delete(this.shadowDeltaCache.keys().next().value);
+    }
+    let entry = null;
+    if (combined && this.useAdopted) {
+      const deltaSheet = this._makeSheet(this._buildShadowLeanBaseCss() + '\n' + combined, 'sh');
+      entry = { sheet: deltaSheet, uses };
+    }
+    this.shadowDeltaCache.set(cacheKey, entry);
+    return entry;
+  },
+
   _processShadowRoot(sr, forceRecompile = false, skipElementWalk = false) {
     if (!sr || !this.active || this.mode !== 'dynamic') return;
 
@@ -157,7 +266,7 @@ export const shadowMethods = {
       return;
     }
     if (!rec) {
-      rec = { attached: [], sheetKeys: '', settled: false, countedReuse: false };
+      rec = { attached: [], sheetKeys: '', settled: false, countedReuse: false, hasForms: false };
       this.shadowMap.set(sr, rec);
       if (this.shadowRefs.size >= SHADOW_REF_PRUNE_THRESHOLD && (this.shadowRefs.size & 63) === 0) {
         for (const ref of this.shadowRefs) {
@@ -174,126 +283,141 @@ export const shadowMethods = {
       rec.countedReuse = false;
     }
 
-    const opts = { smartIcons: this.transformer.theme.smartIcons };
     let firstDelta = null;
-
-    const shadowSources = [];
+    let sig = '';
     const srSheets = sr.styleSheets;
-    if (srSheets && srSheets.length > 0) {
-      for (let i = 0; i < srSheets.length; i++) {
+    const srLen = srSheets ? srSheets.length : 0;
+    const srAdoptedRef = SUPPORTS_ADOPTED ? sr.adoptedStyleSheets : null;
+    const hasExistingAdopted = !!(srAdoptedRef && srAdoptedRef.length > 0);
+    let fastHandled = false;
+
+    // Zero-overhead fast path for the 99% case: 0 or 1 <style> sheet and no existing adoptedStyleSheets
+    if (!hasExistingAdopted && srLen <= 1) {
+      if (srLen === 0) {
+        fastHandled = true;
+      } else {
+        const s0 = srSheets[0];
+        if (s0.disabled || (s0.ownerNode && s0.ownerNode.__dlOwned)) {
+          fastHandled = true;
+        } else if (s0.ownerNode && (s0.ownerNode.tagName === 'STYLE' || s0.ownerNode.tagName === 'style')) {
+          fastHandled = true;
+          const rawText = s0.ownerNode.textContent || '';
+          if (rawText === this._lastShadowRaw && this._lastShadowThemeHash === this.themeHash && this._lastShadowEntry !== undefined) {
+            sig = this._lastShadowCacheKey;
+            const hit = this._lastShadowEntry;
+            if (hit && hit.sheet) {
+              firstDelta = hit.sheet;
+              if (hit.uses && hit.uses.length > 0) this._replayShadowVarUses(hit.uses);
+              if (!rec.countedReuse) {
+                this.metrics.shadowSheetsReused++;
+                rec.countedReuse = true;
+              }
+            }
+          } else {
+            const rawKey = (rawText === this._lastShadowRaw && this._lastShadowHash) ? this._lastShadowHash : hashString(rawText);
+            const cacheKey = this.themeHash + '\x01' + rawKey;
+            sig = cacheKey;
+            let cached = this.shadowDeltaCache.get(cacheKey);
+            if (cached !== undefined) {
+              if (cached && cached.sheet) {
+                firstDelta = cached.sheet;
+                if (cached.uses && cached.uses.length > 0) this._replayShadowVarUses(cached.uses);
+                if (!rec.countedReuse) {
+                  this.metrics.shadowSheetsReused++;
+                  rec.countedReuse = true;
+                }
+              }
+            } else {
+              cached = this._compileShadowSources([{ s: s0, rawText, isRemote: false }], cacheKey);
+              if (cached && cached.sheet) firstDelta = cached.sheet;
+            }
+            this._lastShadowRaw = rawText;
+            this._lastShadowHash = rawKey;
+            this._lastShadowThemeHash = this.themeHash;
+            this._lastShadowCacheKey = cacheKey;
+            this._lastShadowEntry = cached;
+          }
+        }
+      }
+    }
+
+    if (!fastHandled) {
+      const shadowSources = [];
+      for (let i = 0; i < srLen; i++) {
         const s = srSheets[i];
         if (!s.disabled && !(s.ownerNode && s.ownerNode.__dlOwned)) shadowSources.push(s);
       }
-    }
-    const srAdoptedRef = SUPPORTS_ADOPTED ? sr.adoptedStyleSheets : null;
-    const hasExistingAdopted = !!(srAdoptedRef && srAdoptedRef.length > 0);
-    if (hasExistingAdopted) {
-      for (let i = 0; i < srAdoptedRef.length; i++) {
-        const s = srAdoptedRef[i];
-        if (!isOwnedSheet(s) && !s.disabled) shadowSources.push(s);
+      if (hasExistingAdopted) {
+        for (let i = 0; i < srAdoptedRef.length; i++) {
+          const s = srAdoptedRef[i];
+          if (!isOwnedSheet(s) && !s.disabled) shadowSources.push(s);
+        }
       }
-    }
 
-    const replayVarUses = (uses) => {
-      if (!uses || uses.length === 0) return;
-      for (let k = 0; k < uses.length; k += 2) this.varGraph.addUse(uses[k], uses[k + 1]);
-      if (this.varGraph.dirty) this._flushVarSheet();
-    };
-
-    const prepared = [];
-    const keys = [];
-    for (let i = 0; i < shadowSources.length; i++) {
-      const p = this._prepareShadowSource(shadowSources[i], sr, rec, forceRecompile);
-      if (p && p.rawKey) {
-        prepared.push(p);
-        keys.push(p.rawKey);
+      const prepared = [];
+      const keys = [];
+      for (let i = 0; i < shadowSources.length; i++) {
+        const p = this._prepareShadowSource(shadowSources[i], sr, rec, forceRecompile);
+        if (p && p.rawKey) {
+          prepared.push(p);
+          keys.push(p.rawKey);
+        }
       }
-    }
 
-    let sig = '';
-    if (prepared.length > 0) {
-      const cacheKey = this.themeHash + (prepared.length === 1 ? '\x01' : '\x02') + keys.join('|');
-      sig = cacheKey;
-      const cached = this.shadowDeltaCache.get(cacheKey);
-      if (cached !== undefined) {
-        if (cached && cached.sheet) {
-          firstDelta = cached.sheet;
-          replayVarUses(cached.uses);
-          if (!rec.countedReuse) {
-            this.metrics.shadowSheetsReused++;
-            rec.countedReuse = true;
+      if (prepared.length > 0) {
+        const cacheKey = this.themeHash + (prepared.length === 1 ? '\x01' : '\x02') + keys.join('|');
+        sig = cacheKey;
+        const cached = this.shadowDeltaCache.get(cacheKey);
+        if (cached !== undefined) {
+          if (cached && cached.sheet) {
+            firstDelta = cached.sheet;
+            if (cached.uses && cached.uses.length > 0) this._replayShadowVarUses(cached.uses);
+            if (!rec.countedReuse) {
+              this.metrics.shadowSheetsReused++;
+              rec.countedReuse = true;
+            }
           }
-        }
-      } else {
-        // Unified VarGraph + shared `seen` across all sheets in this ShadowRoot so Sheet 1 tokens resolve in Sheet 2!
-        const localVars = new VarGraph();
-        const sharedSeen = { bg: false, bgImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
-        const compileOpts = { smartIcons: this.transformer.theme.smartIcons, seen: sharedSeen };
-        const chunks = [];
-        for (let i = 0; i < prepared.length; i++) {
-          const { s, rawText, isRemote } = prepared[i];
-          try {
-            const useText = rawText !== null && (isRemote || rawText.length >= 4096 || !s.cssRules);
-            const res = useText
-              ? compileCssText(rawText, i + 1, this.transformer, localVars, compileOpts, s.href || '')
-              : compileCssomSheet(s, i + 1, this.transformer, localVars, compileOpts);
-            if (res && res.css) chunks.push(res.css);
-          } catch {}
-        }
-        const uses = [];
-        for (const [vn, mask] of localVars.roles) {
-          uses.push(vn, mask);
-          this.varGraph.addUse(vn, mask);
-        }
-        if (this.varGraph.dirty) this._flushVarSheet();
-        const localVarCss = localVars.emitCss(this.transformer, opts);
-        if (localVarCss) chunks.push(localVarCss);
-        const combined = chunks.join('\n');
-
-        if (this.shadowDeltaCache.size >= SHADOW_CACHE_MAX) {
-          this.shadowDeltaCache.delete(this.shadowDeltaCache.keys().next().value);
-        }
-        if (combined && this.useAdopted) {
-          const deltaSheet = this._makeSheet(this._buildShadowBaseCss() + '\n' + combined, 'sh');
-          this.shadowDeltaCache.set(cacheKey, { sheet: deltaSheet, uses });
-          firstDelta = deltaSheet;
         } else {
-          this.shadowDeltaCache.set(cacheKey, null);
+          const compiled = this._compileShadowSources(prepared, cacheKey);
+          if (compiled && compiled.sheet) firstDelta = compiled.sheet;
         }
       }
     }
 
-    let shared = this._shadowAttachCache.get(sig);
+    if (!skipElementWalk) {
+      this._walkShadowElementsFast(sr, forceRecompile, sr, rec);
+    }
+
+    const attachKey = rec.hasForms ? 'f:' + sig : sig;
+    let shared = this._shadowAttachCache.get(attachKey);
     if (!shared) {
-      if (firstDelta) {
-        shared = [firstDelta];
+      const baseOrDelta = firstDelta || this._getShadowLeanBaseSheet();
+      if (rec.hasForms) {
+        const formSheet = this._getShadowFormSheet();
+        shared = formSheet ? (baseOrDelta ? [formSheet, baseOrDelta] : [formSheet]) : (baseOrDelta ? [baseOrDelta] : []);
       } else {
-        const sb = this._getShadowBaseSheet();
-        shared = sb ? [sb] : [];
+        shared = baseOrDelta ? [baseOrDelta] : [];
       }
-      if (this._shadowAttachCache.size < SHADOW_CACHE_MAX) this._shadowAttachCache.set(sig, shared);
+      if (this._shadowAttachCache.size < SHADOW_CACHE_MAX) this._shadowAttachCache.set(attachKey, shared);
     }
 
     let hasOwnedAdopted = false;
-    if (SUPPORTS_ADOPTED && srAdoptedRef) {
+    if (SUPPORTS_ADOPTED && hasExistingAdopted) {
       for (let i = 0; i < srAdoptedRef.length; i++) {
         if (isOwnedSheet(srAdoptedRef[i])) { hasOwnedAdopted = true; break; }
       }
     }
-    if (forceRecompile || sig !== rec.sheetKeys || (SUPPORTS_ADOPTED && srAdoptedRef && !hasOwnedAdopted)) {
-      rec.sheetKeys = sig;
+    if (forceRecompile || attachKey !== rec.sheetKeys || (SUPPORTS_ADOPTED && srAdoptedRef && !hasOwnedAdopted)) {
+      rec.sheetKeys = attachKey;
       rec.attached = shared;
       if (SUPPORTS_ADOPTED && 'adoptedStyleSheets' in sr) {
         const nextAdopted = hasExistingAdopted ? filterNonOwnedAdopted(sr).concat(shared) : shared;
-        if (this._setAdopted(sr, nextAdopted, this._shadowAdoptedOk)) {
-          this._shadowAdoptedOk = true;
-        }
+        this._setShadowAdopted(sr, nextAdopted);
       }
     }
     rec.settled = true;
 
-    if (!skipElementWalk) {
-      this._walkShadowElementsFast(sr, forceRecompile, sr, rec);
+    if (!skipElementWalk && sr.nodeType !== 11) {
       this._scheduleUiIconScan(sr);
     }
   },

@@ -124,29 +124,37 @@ export const inlineStyleMethods = {
   _processInlineStyle(el, skipTrackedAdd = false, preRawStyle = undefined, preIsSvg = undefined) {
     const isSvg = preIsSvg !== undefined ? preIsSvg : (el.namespaceURI === 'http://www.w3.org/2000/svg');
     const origMap = this.origStyles.get(el);
+    const hasLightZones = (this._hasLightZone || this.invCtrlEls.size > 0 || this.onLightEls.size > 0) && this._hasLiveLightZones();
     let cacheKey = '';
-    if (!origMap && !isSvg && !this._hasLiveLightZones()) {
+    if (!origMap && !isSvg && !hasLightZones) {
       const rawAttr = preRawStyle !== undefined ? preRawStyle : (el.getAttribute('style') || '');
-      if (!rawAttr || !COLOR_STYLE_ATTR_RE.test(rawAttr)) return;
-      if (
-        rawAttr.length <= 256 &&
-        rawAttr.indexOf('--') === -1 &&
-        rawAttr.indexOf('var(') === -1
-      ) {
-        const hit = this._inlineStyleCache.get(rawAttr);
-        if (hit !== undefined) {
-          if (hit === null) return;
-          if (hit.barSafe || this._hasElementContent(el)) {
-            applyCachedInlineWrites(el, hit.writes);
-            this.origStyles.set(el, hit.origMap);
-            if (!skipTrackedAdd) {
-              this.touchedRefs.add(new WeakRef(el));
-              this.stats.inlineTouched++;
-            }
-            this.lastStyleAttr.set(el, hit.outAttr);
-            return;
+      if (!rawAttr) return;
+      const hit = this._inlineStyleCache.get(rawAttr);
+      if (hit !== undefined) {
+        if (hit === null) return;
+        if (hit.barSafe || this._hasElementContent(el)) {
+          applyCachedInlineWrites(el, hit.writes);
+          this.origStyles.set(el, hit.origMap);
+          if (!skipTrackedAdd) {
+            this.touchedRefs.add(new WeakRef(el));
+            this.stats.inlineTouched++;
           }
-        } else if (this._hasElementContent(el)) {
+          this.lastStyleAttr.set(el, hit.outAttr);
+          return;
+        }
+      } else {
+        if (!COLOR_STYLE_ATTR_RE.test(rawAttr)) {
+          if (rawAttr.length <= 256 && this._inlineStyleCache.size < 256) {
+            this._inlineStyleCache.set(rawAttr, null);
+          }
+          return;
+        }
+        if (
+          rawAttr.length <= 256 &&
+          rawAttr.indexOf('--') === -1 &&
+          rawAttr.indexOf('var(') === -1 &&
+          this._hasElementContent(el)
+        ) {
           cacheKey = rawAttr;
         }
       }
@@ -206,7 +214,7 @@ export const inlineStyleMethods = {
       }
     }
     const isThinBar = !isSvg && !isMaskIcon && hasBgOrShadow && this._isInlineThinBar(el, style);
-    const inLightZone = this._hasLiveLightZones() &&
+    const inLightZone = hasLightZones &&
       !!(el.closest && el.closest('[data-dl-on-light="1"],[data-dl-inv-ctrl="1"]'));
 
     let svgTextHasLightStrokeHalo = false;
@@ -597,5 +605,6 @@ export const inlineStyleMethods = {
       if (!s || s.size === 0) continue;
       for (const ref of s) { if (!ref.deref()) s.delete(ref); }
     }
+    this._hasLightZone = this.invCtrlEls.size > 0 || this.onLightEls.size > 0;
   },
 };

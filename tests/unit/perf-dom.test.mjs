@@ -7,6 +7,10 @@ import { isPageNativelyDark } from '../../src/core/dark-detect.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
 import { DarkLiteEngine } from '../../src/core/engine.js';
 import { domMethods } from '../../src/core/engine-dom.js';
+import { sheetMethods } from '../../src/core/engine-sheets.js';
+import { remoteMethods } from '../../src/core/engine-remote.js';
+import { shadowMethods } from '../../src/core/engine-shadow.js';
+import { VarGraph } from '../../src/core/var-graph.js';
 
 function makeTransformer() {
   return new ThemeTransformer(mergeConfig(null));
@@ -266,6 +270,7 @@ describe('Phase 2 DOM / Inline Engine / Observer performance optimizations', () 
       documentElement: makeEl('HTML'),
       body: makeEl('BODY'),
       styleSheets: [],
+      getElementById: () => null,
       querySelectorAll: () => [],
     };
     const win = { location: { hostname: 'example.com', href: 'https://example.com/', origin: 'https://example.com' }, self: null, top: null };
@@ -462,5 +467,249 @@ describe('Phase 2 DOM / Inline Engine / Observer performance optimizations', () 
     ctx._syncAllDocumentSheets = () => true;
     ctx._flushPending(true);
     assert.equal(recomputeCalls, 1, '_recomputeDeltaMetrics must run when sheetsSynced is true');
+  });
+});
+
+describe('Round 2 DOM / Shadow / Inline / Lazy-Sheets optimizations', () => {
+  it('lean shadow fast-path omits form CSS on non-form roots, skips nodeType=11 UI scan, reuses MRU cache, and upgrades on dynamic form controls', () => {
+    let shadowObserverCb = null;
+    const prevMO = globalThis.MutationObserver;
+    const prevCSS = globalThis.CSSStyleSheet;
+    globalThis.MutationObserver = class {
+      constructor(cb) { shadowObserverCb = cb; }
+      observe() {}
+      disconnect() {}
+    };
+    globalThis.CSSStyleSheet = class {
+      constructor() { this.cssText = ''; }
+      replaceSync(css) { this.cssText = css; }
+    };
+
+    try {
+      const doc = {
+        readyState: 'complete',
+        documentElement: makeEl('HTML'),
+        body: makeEl('BODY'),
+        styleSheets: [],
+        querySelectorAll: () => [],
+      };
+      const win = {
+        location: { hostname: 'example.com', href: 'https://example.com/', origin: 'https://example.com' },
+        self: null,
+        top: null,
+        CSSStyleSheet: globalThis.CSSStyleSheet,
+      };
+      win.self = win;
+      win.top = win;
+      const eng = new DarkLiteEngine({ doc, win });
+      eng.active = true;
+      eng.mode = 'dynamic';
+      eng.useAdopted = true;
+      eng.themeHash = 't1';
+      eng.transformer = makeTransformer();
+      eng.varGraph = new VarGraph();
+      eng.inlineEngine = new InlineEngine(eng.transformer, eng.varGraph, { smartIcons: true });
+      let uiScanCalls = 0;
+      eng._scheduleUiIconScan = () => { uiScanCalls++; };
+
+      const cssText = '.card { background: #ffffff; color: #111111; }';
+      const makeShadowRoot = (childEl) => {
+        const styleNode = { tagName: 'STYLE', textContent: cssText, __dlOwned: false };
+        const sr = {
+          nodeType: 11,
+          styleSheets: [{ ownerNode: styleNode, disabled: false, cssRules: null }],
+          adoptedStyleSheets: [],
+          firstElementChild: childEl || null,
+          getRootNode() { return sr; },
+        };
+        return sr;
+      };
+
+      const cardDiv1 = makeEl('DIV', { textContent: 'Card 1' });
+      const sr1 = makeShadowRoot(cardDiv1);
+      eng._processShadowRoot(sr1);
+
+      assert.equal(uiScanCalls, 0, 'nodeType=11 shadow root must skip _scheduleUiIconScan');
+      const rec1 = eng.shadowMap.get(sr1);
+      assert.equal(rec1.attached.length, 1, 'non-form shadow root must attach only 1 lean delta sheet');
+      assert.ok(!rec1.attached[0].cssText.includes('input:not('), 'lean shadow sheet must omit heavy input:not() form rules');
+      assert.ok(rec1.attached[0].cssText.includes(':host{color-scheme:dark;}'), 'lean shadow sheet must keep :host color-scheme');
+
+      // Second identical shadow root hits MRU cache without recompiling and reuses exact same sheet
+      const sr2 = makeShadowRoot(makeEl('DIV', { textContent: 'Card 2' }));
+      eng._processShadowRoot(sr2);
+      assert.equal(eng.shadowMap.get(sr2).attached[0], rec1.attached[0], 'identical <style> must share compiled sheet');
+      assert.equal(eng.metrics.shadowSheetsReused, 1);
+
+      // Shadow root with initial <button> gets [shadowFormSheet, deltaSheet]
+      const btn = makeEl('BUTTON', { textContent: 'Submit' });
+      const srForm = makeShadowRoot(btn);
+      eng._processShadowRoot(srForm);
+      const recForm = eng.shadowMap.get(srForm);
+      assert.equal(recForm.attached.length, 2, 'shadow root with form control must attach form sheet + delta sheet');
+      assert.ok(recForm.attached[0].cssText.includes('input:not('), 'form sheet must contain form-control rules');
+      assert.equal(recForm.attached[1], rec1.attached[0], 'form shadow root still shares compiled delta sheet');
+
+      // Dynamic <input> appended later into sr1 via sharedShadowObserver upgrades sr1 to include shadowFormSheet
+      const dynInput = makeEl('INPUT');
+      shadowObserverCb([{ type: 'childList', target: sr1, addedNodes: [dynInput], removedNodes: [] }]);
+      assert.ok(eng.pendingShadowRoots.includes(sr1), 'dynamic form control must queue shadow root for form sheet upgrade');
+      eng._processShadowRoot(sr1);
+      assert.equal(rec1.attached.length, 2, 'upgraded shadow root must now attach [shadowFormSheet, deltaSheet]');
+      assert.equal(rec1.attached[0], recForm.attached[0], 'shared shadowFormSheet must be reused');
+    } finally {
+      globalThis.MutationObserver = prevMO;
+      globalThis.CSSStyleSheet = prevCSS;
+    }
+  });
+
+  it('inline style cache checks Map before regex, caches non-color styles as null, and processSync skips DOM crossings after timeout', () => {
+    const tr = makeTransformer();
+    const eng = new InlineEngine(tr, null, { smartIcons: true });
+    eng._ensureStyleMixin();
+
+    // Non-color style caches as null on first miss
+    const plain = makeEl('DIV', { attrs: { style: 'display: flex; gap: 8px;' }, textContent: 'A' });
+    eng._processInlineStyle(plain);
+    assert.equal(eng._inlineStyleCache.get('display: flex; gap: 8px;'), null, 'non-color style must cache as null');
+
+    // Pre-populated cache hit bypasses regex/var checks completely
+    let writeCount = 0;
+    const fakeHit = {
+      writes: [['color', 'rgb(220, 220, 220)', null, '']],
+      origMap: new Map(),
+      outAttr: 'color: rgb(220, 220, 220);',
+      barSafe: true,
+    };
+    eng._inlineStyleCache.set('padding: 4px;', fakeHit);
+    const cachedEl = makeEl('DIV', {
+      attrs: { style: 'padding: 4px;' },
+      style: new Proxy(makeStyleDecl(), {
+        set(target, prop, val) { if (prop === 'color') writeCount++; target[prop] = val; return true; },
+      }),
+    });
+    eng._processInlineStyle(cachedEl, false, 'padding: 4px;', false);
+    assert.equal(writeCount, 1, 'cache lookup must run before COLOR_STYLE_ATTR_RE and apply cached writes');
+
+    // processSync after timeout must enqueue remaining nodes without crossing isConnected/firstElementChild/shadowRoot
+    let connectedReads = 0;
+    let firstChildReads = 0;
+    let shadowReads = 0;
+    const makeTrackedNode = () => ({
+      nodeType: 1,
+      tagName: 'DIV',
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      get isConnected() { connectedReads++; return true; },
+      get firstElementChild() { firstChildReads++; return null; },
+      get shadowRoot() { shadowReads++; return null; },
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      closest: () => null,
+    });
+    const nodes = Array.from({ length: 40 }, makeTrackedNode);
+    const prevNow = performance.now;
+    let nowVal = 100;
+    performance.now = () => { nowVal += 10; return nowVal; };
+    const prevRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = () => 1;
+    try {
+      eng.processSync(nodes, 0.25, () => {});
+    } finally {
+      performance.now = prevNow;
+      globalThis.requestAnimationFrame = prevRaf;
+    }
+    assert.ok(eng.queue.length >= 20, 'timed-out nodes must be enqueued');
+    assert.ok(connectedReads < 25, `timed-out nodes must skip isConnected reads (got ${connectedReads})`);
+    assert.ok(firstChildReads < 25, `timed-out nodes must skip firstElementChild reads (got ${firstChildReads})`);
+    assert.equal(shadowReads < 25, true, `timed-out nodes must skip shadowRoot reads (got ${shadowReads})`);
+  });
+
+  it('DarkLiteEngine lazy-loads engine-sheets.js via compact stubs with full method coverage and ...args forwarding', () => {
+    const engineSrc = fs.readFileSync(new URL('../../src/core/engine.js', import.meta.url), 'utf8');
+    assert.match(engineSrc, /import\s+\/\*@lazy\*\/\s+\{\s*sheetMethods\s*\}\s+from\s+'\.\/engine-sheets\.js'/);
+    assert.match(engineSrc, /function\s+installLazyStubs\(/);
+
+    // Every method exported by all 3 lazy mixins must exist on DarkLiteEngine.prototype
+    for (const k of Object.keys(sheetMethods)) {
+      assert.equal(typeof DarkLiteEngine.prototype[k], 'function', `sheetMethods.${k} must be stubbed on DarkLiteEngine.prototype`);
+    }
+    for (const k of Object.keys(remoteMethods)) {
+      assert.equal(typeof DarkLiteEngine.prototype[k], 'function', `remoteMethods.${k} must be stubbed on DarkLiteEngine.prototype`);
+    }
+    for (const k of Object.keys(shadowMethods)) {
+      assert.equal(typeof DarkLiteEngine.prototype[k], 'function', `shadowMethods.${k} must be stubbed on DarkLiteEngine.prototype`);
+    }
+
+    // Already-dark disable() must NOT call _getOwnedDocSheets when no sheets exist
+    const doc = {
+      readyState: 'complete',
+      documentElement: makeEl('HTML'),
+      body: makeEl('BODY'),
+      styleSheets: [],
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    };
+    const win = { location: { hostname: 'example.com', href: 'https://example.com/', origin: 'https://example.com' }, self: null, top: null };
+    win.self = win;
+    win.top = win;
+    const eng = new DarkLiteEngine({ doc, win });
+    let sheetMixinCalls = 0;
+    eng._ensureSheetMixin = () => { sheetMixinCalls++; };
+    eng._ensureDomObserver = () => {};
+    eng.disable('paused-native-dark', 'native-dark', true);
+    assert.equal(sheetMixinCalls, 0, 'already-dark disable() must not hydrate engine-sheets.js');
+  });
+
+  it('inlineEngine.retheme updates shared cached styles in-place with exact new theme colors and reversible restoreAll', () => {
+    const t1 = new ThemeTransformer(mergeConfig({ brightness: 100 }));
+    const t2 = new ThemeTransformer(mergeConfig({ brightness: 80 }));
+    const eng = new InlineEngine(t1, null, { smartIcons: false });
+
+    const makeCard = () => {
+      const styleMap = new Map([['background-color', '#ffffff'], ['color', '#111111']]);
+      const styleObj = {
+        get length() { return styleMap.size; },
+        getPropertyValue: (k) => styleMap.get(k) || '',
+        getPropertyPriority: () => '',
+        setProperty: (k, v) => { styleMap.set(k, String(v)); },
+        removeProperty: (k) => { styleMap.delete(k); },
+      };
+      const styleProxy = new Proxy(styleObj, {
+        get(target, prop) {
+          if (typeof prop === 'string' && /^\d+$/.test(prop)) return Array.from(styleMap.keys())[Number(prop)];
+          if (prop === 'backgroundColor') return styleMap.get('background-color') || '';
+          if (prop === 'color') return styleMap.get('color') || '';
+          return target[prop];
+        },
+        set(target, prop, val) {
+          if (prop === 'backgroundColor') { styleMap.set('background-color', String(val)); return true; }
+          if (prop === 'color') { styleMap.set('color', String(val)); return true; }
+          target[prop] = val;
+          return true;
+        },
+      });
+      return makeEl('DIV', {
+        attrs: { style: 'background-color: #ffffff; color: #111111;' },
+        style: styleProxy,
+        textContent: 'Card text',
+      });
+    };
+
+    const cards = [makeCard(), makeCard(), makeCard()];
+    for (const c of cards) eng.processElement(c, 'DIV');
+    const bgBefore = cards[0].style.getPropertyValue('background-color');
+    assert.notEqual(bgBefore, '#ffffff', 'initial theme must darken white background');
+    assert.equal(cards[1].style.getPropertyValue('background-color'), bgBefore);
+
+    eng.retheme(t2, { smartIcons: false });
+    const bgAfter = cards[0].style.getPropertyValue('background-color');
+    assert.notEqual(bgAfter, bgBefore, 'retheme must update background color for new brightness');
+    assert.equal(cards[1].style.getPropertyValue('background-color'), bgAfter, 'second shared-cache element must match retheme color');
+    assert.equal(cards[2].style.getPropertyValue('background-color'), bgAfter, 'third shared-cache element must match retheme color');
+
+    eng.restoreAll();
+    for (const c of cards) {
+      assert.equal(c.getAttribute('style'), 'background-color: #ffffff; color: #111111;', 'restoreAll must restore exact original inline style');
+    }
   });
 });

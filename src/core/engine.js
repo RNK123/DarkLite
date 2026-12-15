@@ -18,7 +18,7 @@ import /*@lazy*/ { InlineEngine } from './inline-engine.js';
 import { resolveSiteState, getCustomCssForHost } from './site-rules.js';
 import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, updateStyleSheet } from './engine-sheet-utils.js';
 import { curtainMethods } from './engine-curtain.js';
-import { sheetMethods } from './engine-sheets.js';
+import /*@lazy*/ { sheetMethods } from './engine-sheets.js';
 import /*@lazy*/ { remoteMethods } from './engine-remote.js';
 import /*@lazy*/ { shadowMethods } from './engine-shadow.js';
 import { domMethods } from './engine-dom.js';
@@ -26,6 +26,7 @@ import { domMethods } from './engine-dom.js';
 const HOOK_EVENT = '__dl_hook__';
 const PROBE_TIMEOUT_MS = 800;
 
+let _sheetMixed = false;
 let _remoteMixed = false;
 let _shadowMixed = false;
 
@@ -76,6 +77,7 @@ export class DarkLiteEngine {
     this.remoteVeilTimer = 0;
     this.pendingRemoteCount = 0;
     this.baseSheet = null;
+    this._lastBaseCss = '';
     this._baseLayerName = ''; // Earliest author @layer name for baseSheet cascade safety
     this._siteFixCss = '';
     this._customCssForHost = '';
@@ -118,8 +120,12 @@ export class DarkLiteEngine {
     this.sharedShadowObserver = null;
     this.shadowDeltaCache = new Map();
     this.shadowBaseSheet = null;
+    this.shadowFormSheet = null;
     this._lastShadowRaw = '';
     this._lastShadowHash = '';
+    this._lastShadowThemeHash = '';
+    this._lastShadowCacheKey = '';
+    this._lastShadowEntry = undefined;
 
     // Observers & batch timers
     this.domObserver = null;
@@ -315,6 +321,8 @@ export class DarkLiteEngine {
       this.transformer = new ThemeTransformer(theme);
       this.shadowDeltaCache.clear();
       this._shadowAttachCache.clear();
+      this._lastShadowThemeHash = '';
+      this._lastShadowEntry = undefined;
       this.metrics.shadowSheetsReused = 0;
       if (!this.varGraph) this.varGraph = new VarGraph();
       else this.varGraph.reset();
@@ -325,16 +333,24 @@ export class DarkLiteEngine {
       const siteFix = getSiteFixCss(this.host);
       this._siteFixCss = siteFix;
       this._customCssForHost = customCssForHost;
-      const baseCss = buildBaseCss(this.transformer, theme, siteFix, customCssForHost, false, this.isSubframe, this._baseLayerName);
-      if (!this.baseSheet) this.baseSheet = this._makeSheet(baseCss, 'base');
-      else updateStyleSheet(this.baseSheet, baseCss);
+      const baseCss = buildBaseCss(this.transformer, theme, siteFix, customCssForHost, false, this.isSubframe, this._baseLayerName, { usePaletteVars: true });
+      if (!this.baseSheet) {
+        this.baseSheet = this._makeSheet(baseCss, 'base');
+        this._lastBaseCss = baseCss;
+      } else if (baseCss !== this._lastBaseCss) {
+        updateStyleSheet(this.baseSheet, baseCss);
+        this._lastBaseCss = baseCss;
+      }
       if (this.overlaySheet) {
         updateStyleSheet(this.overlaySheet, buildOverlayCss(this.transformer, !!theme.smartIcons));
       }
 
-      // Update shadowBaseSheet only if already allocated (lazy-created on first shadow root!)
+      // Update shadowBaseSheet / shadowFormSheet only if already allocated (lazy-created on first shadow root!)
       if (this.shadowBaseSheet) {
-        updateStyleSheet(this.shadowBaseSheet, this._buildShadowBaseCss());
+        updateStyleSheet(this.shadowBaseSheet, this._buildShadowLeanBaseCss());
+      }
+      if (this.shadowFormSheet) {
+        updateStyleSheet(this.shadowFormSheet, this._buildShadowFormCss());
       }
 
       if (!this.varSheet) {
@@ -620,8 +636,10 @@ export class DarkLiteEngine {
       this.childEngines.clear();
     }
 
-    const owned = this._getOwnedDocSheets();
-    if (owned.length > 0) this._detachDocumentSheets(owned);
+    if (this.filterSheet || this.baseSheet || this.overlaySheet || this.varSheet || this.remoteVeilSheet || this.orderedEntries.length > 0) {
+      const owned = this._getOwnedDocSheets();
+      if (owned.length > 0) this._detachDocumentSheets(owned);
+    }
 
     // Detach shared shadow observer & all shadow root sheets
     if (this.sharedShadowObserver) {
@@ -642,6 +660,12 @@ export class DarkLiteEngine {
     this.shadowRefs.clear();
     this.shadowDeltaCache.clear();
     this.shadowBaseSheet = null;
+    this.shadowFormSheet = null;
+    this._lastShadowRaw = '';
+    this._lastShadowHash = '';
+    this._lastShadowThemeHash = '';
+    this._lastShadowCacheKey = '';
+    this._lastShadowEntry = undefined;
     this._initialDomScanned = false;
 
     if (this.inlineEngine) {
@@ -654,6 +678,7 @@ export class DarkLiteEngine {
     this._lastSyncMajor = false;
     if (this.varGraph) this.varGraph.reset();
     this.baseSheet = null;
+    this._lastBaseCss = '';
     this._baseLayerName = '';
     this._siteFixCss = '';
     this._customCssForHost = '';
@@ -718,6 +743,13 @@ export class DarkLiteEngine {
     };
   }
 
+  _ensureSheetMixin() {
+    if (!_sheetMixed) {
+      _sheetMixed = true;
+      Object.assign(DarkLiteEngine.prototype, sheetMethods);
+    }
+  }
+
   _ensureRemoteMixin() {
     if (!_remoteMixed) {
       _remoteMixed = true;
@@ -768,36 +800,6 @@ export class DarkLiteEngine {
     return this._refreshCachedRemoteVars();
   }
 
-  _isCrossOriginHref(href) { this._ensureRemoteMixin(); return this._isCrossOriginHref(href); }
-  _setRemoteRawCache(url, css) { this._ensureRemoteMixin(); return this._setRemoteRawCache(url, css); }
-  _getRemoteRawCache(url) { this._ensureRemoteMixin(); return this._getRemoteRawCache(url); }
-  _setRemoteCompiledCache(url, themeHash, compiledCss, hasVars) { this._ensureRemoteMixin(); return this._setRemoteCompiledCache(url, themeHash, compiledCss, hasVars); }
-  _takeRemoteCompiled(url, themeHash, hasPriorDelta) { this._ensureRemoteMixin(); return this._takeRemoteCompiled(url, themeHash, hasPriorDelta); }
-  _prefetchRemoteUrl(href, link, deferCommit) { this._ensureRemoteMixin(); return this._prefetchRemoteUrl(href, link, deferCommit); }
-  _watchStylesheetLink(link) { this._ensureRemoteMixin(); return this._watchStylesheetLink(link); }
-  _readStorageDeltaStore(storage) { this._ensureRemoteMixin(); return this._readStorageDeltaStore(storage); }
-  _flushSessionDeltaStore() { this._ensureRemoteMixin(); return this._flushSessionDeltaStore(); }
-  _writeStorageDeltaStore(storage, key, rec, maxTotal, maxEntries) { this._ensureRemoteMixin(); return this._writeStorageDeltaStore(storage, key, rec, maxTotal, maxEntries); }
-  _readSessionRemoteDelta(url, themeHash) { this._ensureRemoteMixin(); return this._readSessionRemoteDelta(url, themeHash); }
-  _writeSessionRemoteDelta(url, themeHash, css, varCss, hasVars) { this._ensureRemoteMixin(); return this._writeSessionRemoteDelta(url, themeHash, css, varCss, hasVars); }
-  _readSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask) { this._ensureRemoteMixin(); return this._readSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask); }
-  _writeSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask, css, defs, firstLayer, seenMask, stats) { this._ensureRemoteMixin(); return this._writeSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask, css, defs, firstLayer, seenMask, stats); }
-  _engageRemoteVeil() { this._ensureRemoteMixin(); return this._engageRemoteVeil(); }
-  _releaseRemoteVeil() { this._ensureRemoteMixin(); return this._releaseRemoteVeil(); }
-  _queueCrossOriginImports(entry, imports, depth) { this._ensureRemoteMixin(); return this._queueCrossOriginImports(entry, imports, depth); }
-  _makeRemoteCompileOpts(entry) { this._ensureRemoteMixin(); return this._makeRemoteCompileOpts(entry); }
-  _registerCachedShadowUses(css) { this._ensureRemoteMixin(); return this._registerCachedShadowUses(css); }
-  _compileRemoteRawIntoEntry(entry, url, raw, expectedHash) { this._ensureRemoteMixin(); return this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash); }
-  _fetchAndCompileRemote(entry, url, useVeil) { this._ensureRemoteMixin(); return this._fetchAndCompileRemote(entry, url, useVeil); }
-  _fetchRemoteRaw(url) { this._ensureRemoteMixin(); return this._fetchRemoteRaw(url); }
-
-  _scanShadowSubtree(rootEl) { this._ensureShadowMixin(); return this._scanShadowSubtree(rootEl); }
-  _ensureSharedShadowObserver() { this._ensureShadowMixin(); return this._ensureSharedShadowObserver(); }
-  _walkShadowElementsFast(container, forceRecompile, sr, rec) { this._ensureShadowMixin(); return this._walkShadowElementsFast(container, forceRecompile, sr, rec); }
-  _prepareShadowSource(s, sr, rec, forceRecompile) { this._ensureShadowMixin(); return this._prepareShadowSource(s, sr, rec, forceRecompile); }
-  _processShadowRoot(sr, forceRecompile, skipElementWalk) { this._ensureShadowMixin(); return this._processShadowRoot(sr, forceRecompile, skipElementWalk); }
-  _fetchShadowRemoteUrl(sr, rec, url) { this._ensureShadowMixin(); return this._fetchShadowRemoteUrl(sr, rec, url); }
-
   _emitState() {
     if (this.onStateChange) {
       try { this.onStateChange(this.getState()); } catch {}
@@ -805,4 +807,39 @@ export class DarkLiteEngine {
   }
 }
 
-Object.assign(DarkLiteEngine.prototype, curtainMethods, sheetMethods, domMethods);
+function installLazyStubs(proto, ensureMethod, names) {
+  for (let i = 0; i < names.length; i++) {
+    const k = names[i];
+    proto[k] = function (...args) {
+      this[ensureMethod]();
+      return this[k].apply(this, args);
+    };
+  }
+}
+
+installLazyStubs(DarkLiteEngine.prototype, '_ensureSheetMixin', [
+  '_makeSheet', '_setAdopted', '_ensureOverlaySheet', '_getOwnedDocSheets',
+  '_attachDocumentSheets', '_detachDocumentSheets', '_commitAdoptedOrder',
+  '_collectSourceSheets', '_syncAllDocumentSheets', '_syncBaseLayerName',
+  '_compileEntry', '_setEntryDelta', '_clearAppendSheet', '_flushVarSheet',
+  '_buildShadowBaseCss', '_getShadowBaseSheet',
+]);
+installLazyStubs(DarkLiteEngine.prototype, '_ensureRemoteMixin', [
+  '_isCrossOriginHref', '_setRemoteRawCache', '_getRemoteRawCache',
+  '_setRemoteCompiledCache', '_takeRemoteCompiled', '_prefetchRemoteUrl',
+  '_watchStylesheetLink', '_readStorageDeltaStore', '_flushSessionDeltaStore',
+  '_writeStorageDeltaStore', '_readSessionRemoteDelta', '_writeSessionRemoteDelta',
+  '_readSessionLocalDelta', '_writeSessionLocalDelta', '_engageRemoteVeil',
+  '_releaseRemoteVeil', '_queueCrossOriginImports', '_makeRemoteCompileOpts',
+  '_registerCachedShadowUses', '_compileRemoteRawIntoEntry',
+  '_fetchAndCompileRemote', '_fetchRemoteRaw',
+]);
+installLazyStubs(DarkLiteEngine.prototype, '_ensureShadowMixin', [
+  '_buildShadowLeanBaseCss', '_buildShadowFormCss', '_getShadowLeanBaseSheet',
+  '_getShadowFormSheet', '_setShadowAdopted', '_replayShadowVarUses',
+  '_compileShadowSources', '_scanShadowSubtree', '_ensureSharedShadowObserver',
+  '_walkShadowElementsFast', '_prepareShadowSource', '_processShadowRoot',
+  '_fetchShadowRemoteUrl',
+]);
+
+Object.assign(DarkLiteEngine.prototype, curtainMethods, domMethods);

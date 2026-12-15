@@ -55,6 +55,8 @@ export class InlineEngine {
     // Inverted monochrome selected controls (`data-dl-inv-ctrl="1"`)
     this.invCtrlEls = new Set();
     this._invCtrlRefMap = new WeakMap();
+    this._hasLightZone = false;
+    this._hasExtMutated = false;
     // Elements marked with reversible `data-dl-pseudo-bar` / `data-dl-blend-norm`
     this.pseudoBarEls = new Set();
     this.blendNormEls = new Set();
@@ -75,6 +77,8 @@ export class InlineEngine {
     this._invClassCacheGen = -1;
     this._origSurfLumCache = new WeakMap();
     this.extMutatedEls = new WeakSet();
+    this._hasLightZone = false;
+    this._hasExtMutated = false;
     this.hasCssBgUrl = undefined;
     this.hasInlineBgUrl = false;
     this.sheetGen = 0;
@@ -141,7 +145,7 @@ export class InlineEngine {
   }
 
   markExternalStyleMutation(el) {
-    if (el) this.extMutatedEls.add(el);
+    if (el) { this.extMutatedEls.add(el); this._hasExtMutated = true; }
   }
 
   _ensureStyleMixin() {
@@ -461,9 +465,11 @@ export class InlineEngine {
       this.pseudoBarEls.clear();
     }
 
-    const refs = Array.from(this.touchedRefs);
-    for (let i = 0; i < refs.length; i++) {
-      const ref = refs[i];
+    const hasExt = this._hasExtMutated;
+    const hasSvg = _svgMixed;
+    let lastSmap = null;
+    let lastHit = null;
+    for (const ref of this.touchedRefs) {
       const el = ref.deref();
       if (!el || !el.isConnected) {
         this.touchedRefs.delete(ref);
@@ -471,17 +477,25 @@ export class InlineEngine {
       }
       const smap = this.origStyles.get(el);
       if (smap) {
-        if (smap._rawAttr !== undefined && !this.extMutatedEls.has(el)) {
-          const rawAttr = smap._rawAttr;
-          const hit = this._inlineStyleCache.get(rawAttr);
+        if (smap._rawAttr !== undefined && (!hasExt || !this.extMutatedEls.has(el))) {
+          let hit;
+          if (smap === lastSmap) {
+            hit = lastHit;
+          } else {
+            hit = this._inlineStyleCache.get(smap._rawAttr);
+            if (hit) { lastSmap = smap; lastHit = hit; }
+          }
           if (hit) {
             applyCachedInlineWrites(el, hit.writes);
             this.origStyles.set(el, hit.origMap);
             this.lastStyleAttr.set(el, hit.outAttr);
           } else {
+            const rawAttr = smap._rawAttr;
             el.setAttribute('style', rawAttr);
             this.origStyles.delete(el);
             this._processInlineStyle(el, true, rawAttr, false);
+            const newHit = this._inlineStyleCache.get(rawAttr);
+            if (newHit) { lastSmap = smap; lastHit = newHit; }
             if (!this.origStyles.has(el)) {
               this.lastStyleAttr.set(el, rawAttr);
             }
@@ -498,15 +512,17 @@ export class InlineEngine {
           this.lastStyleAttr.set(el, el.getAttribute('style') || '');
         }
       }
-      const amap = this.origSvgAttrs.get(el);
-      if (amap) {
-        for (const [attr, rec] of amap) {
-          if (rec.orig === null) el.removeAttribute(attr);
-          else el.setAttribute(attr, rec.orig);
-        }
-        this.origSvgAttrs.delete(el);
-        if (el.namespaceURI === 'http://www.w3.org/2000/svg') {
-          this._processSvgElement(el);
+      if (hasSvg) {
+        const amap = this.origSvgAttrs.get(el);
+        if (amap) {
+          for (const [attr, rec] of amap) {
+            if (rec.orig === null) el.removeAttribute(attr);
+            else el.setAttribute(attr, rec.orig);
+          }
+          this.origSvgAttrs.delete(el);
+          if (el.namespaceURI === 'http://www.w3.org/2000/svg') {
+            this._processSvgElement(el);
+          }
         }
       }
     }
@@ -567,22 +583,23 @@ export class InlineEngine {
 
     for (let i = 0; i < len; i++) {
       const el = list[i];
-      if (!el || el.nodeType !== 1 || !el.isConnected) continue;
+      if (!el || el.nodeType !== 1) continue;
+      if (timedOut) {
+        this.enqueue(el, true);
+        continue;
+      }
+      if (!el.isConnected) continue;
       if (seen) {
         if (seen.has(el)) continue;
         seen.add(el);
       }
-
-      const hasKids = el.firstElementChild !== null;
-      if (!timedOut && (i & 31) === 31 && performance.now() >= deadline) {
+      if ((i & 15) === 15 && performance.now() >= deadline) {
         timedOut = true;
-      }
-      if (timedOut) {
-        this.enqueue(el, hasKids);
-        if (onShadowHost && el.shadowRoot) onShadowHost(el.shadowRoot, false);
+        this.enqueue(el, true);
         continue;
       }
 
+      const hasKids = el.firstElementChild !== null;
       const tag = el.tagName;
       this.processElement(el, tag);
       processed++;
@@ -616,7 +633,7 @@ export class InlineEngine {
               lastPar = par;
               lastParChrome = pc;
             }
-            scheduleUi = pc || (el.hasAttribute('role') && el.getAttribute('role') === 'button');
+            scheduleUi = pc || el.getAttribute('role') === 'button';
           }
         } else {
           scheduleUi = !!el.closest(UI_CHROME_SELECTOR);
@@ -658,10 +675,11 @@ export class InlineEngine {
     let timedOut = false;
     for (let i = 0; i < len; i++) {
       const el = list[i];
-      if (!el || el.nodeType !== 1 || !el.isConnected) continue;
-      if (seen) { if (seen.has(el)) continue; seen.add(el); }
-      if (!timedOut && (i & 31) === 31 && performance.now() >= deadline) timedOut = true;
+      if (!el || el.nodeType !== 1) continue;
       if (timedOut) { this.enqueue(el, false); continue; }
+      if (!el.isConnected) continue;
+      if (seen) { if (seen.has(el)) continue; seen.add(el); }
+      if ((i & 15) === 15 && performance.now() >= deadline) { timedOut = true; this.enqueue(el, false); continue; }
       const tag = el.tagName;
       const isSvg = el.namespaceURI === 'http://www.w3.org/2000/svg';
       const rawStyle = el.getAttribute ? (el.getAttribute('style') || '') : '';
@@ -673,7 +691,7 @@ export class InlineEngine {
       if (tag === 'IMG' || tag === 'SVG' || tag === 'svg' || tag === 'CANVAS') {
         this.scheduleUiIconScan(el, false);
       } else if (this.smartIcons && (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || tag === 'LABEL' ||
-          tag === 'HEADER' || tag === 'NAV' || (el.hasAttribute('role') && el.getAttribute('role') === 'button'))) {
+          tag === 'HEADER' || tag === 'NAV' || el.getAttribute('role') === 'button')) {
         this.scheduleUiIconScan(el, true);
       }
     }
@@ -754,21 +772,11 @@ export class InlineEngine {
 
   restoreAll() {
     this._gen++;
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = 0;
-    }
-    if (this.uiIconRafId) {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.uiIconRafId);
-      else clearTimeout(this.uiIconRafId);
-      this.uiIconRafId = 0;
-    }
+    const cancelFrame = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
+    if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
+    if (this.uiIconRafId) { cancelFrame(this.uiIconRafId); this.uiIconRafId = 0; }
     this._uiScanDeferCount = 0;
-    if (this._eagerLogoRafId) {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._eagerLogoRafId);
-      else clearTimeout(this._eagerLogoRafId);
-      this._eagerLogoRafId = 0;
-    }
+    if (this._eagerLogoRafId) { cancelFrame(this._eagerLogoRafId); this._eagerLogoRafId = 0; }
     this._eagerLogoQueue.length = 0;
     this._inlineStyleCache.clear();
     this._lastFullBgScanGen = -1;
@@ -776,14 +784,8 @@ export class InlineEngine {
     this.pendingUiRoots.clear();
     this.pendingUiControlRoots.clear();
     this.queue.length = 0;
-    if (this.imgObserver) {
-      this.imgObserver.disconnect();
-      this.imgObserver = null;
-    }
-    if (this.canvasObserver) {
-      this.canvasObserver.disconnect();
-      this.canvasObserver = null;
-    }
+    if (this.imgObserver) { this.imgObserver.disconnect(); this.imgObserver = null; }
+    if (this.canvasObserver) { this.canvasObserver.disconnect(); this.canvasObserver = null; }
     for (const tid of this.canvasTimers) clearTimeout(tid);
     this.canvasTimers.clear();
     this.observedCanvases = new WeakSet();
@@ -820,10 +822,10 @@ export class InlineEngine {
     }
     this.touchedRefs.clear();
 
-    const clearAttrRefs = (set, attr) => {
+    const clearAttrRefs = (set, attr, attr2) => {
       for (const ref of set) {
         const el = ref.deref();
-        if (el) el.removeAttribute(attr);
+        if (el) { el.removeAttribute(attr); if (attr2) el.removeAttribute(attr2); }
       }
       set.clear();
     };
@@ -831,14 +833,7 @@ export class InlineEngine {
     clearAttrRefs(this.dimmedEls, 'data-dl-dim');
     clearAttrRefs(this.onLightEls, 'data-dl-on-light');
     clearAttrRefs(this.keepColorEls, 'data-dl-keep-color');
-    for (const ref of this.invCtrlEls) {
-      const el = ref.deref();
-      if (el) {
-        el.removeAttribute('data-dl-inv-ctrl');
-        el.removeAttribute('data-dl-inv-bd');
-      }
-    }
-    this.invCtrlEls.clear();
+    clearAttrRefs(this.invCtrlEls, 'data-dl-inv-ctrl', 'data-dl-inv-bd');
     clearAttrRefs(this.pseudoBarEls, 'data-dl-pseudo-bar');
     clearAttrRefs(this.blendNormEls, 'data-dl-blend-norm');
 
@@ -858,6 +853,8 @@ export class InlineEngine {
     this._invClassCacheGen = -1;
     this._origSurfLumCache = new WeakMap();
     this.extMutatedEls = new WeakSet();
+    this._hasLightZone = false;
+    this._hasExtMutated = false;
     this.hasInlineBgUrl = false;
     this.imgProbeCache = new Map();
     this.logoUrlCache = new Map();
@@ -872,16 +869,21 @@ export class InlineEngine {
   }
 
   _hasLiveLightZones() {
+    if (this.invCtrlEls.size === 0 && this.onLightEls.size === 0) {
+      this._hasLightZone = false;
+      return false;
+    }
     for (const ref of this.invCtrlEls) {
       const el = ref.deref();
       if (!el || !el.isConnected || el.getAttribute('data-dl-inv-ctrl') !== '1') this.invCtrlEls.delete(ref);
-      else return true;
+      else { this._hasLightZone = true; return true; }
     }
     for (const ref of this.onLightEls) {
       const el = ref.deref();
       if (!el || !el.isConnected || el.getAttribute('data-dl-on-light') !== '1') this.onLightEls.delete(ref);
-      else return true;
+      else { this._hasLightZone = true; return true; }
     }
+    this._hasLightZone = false;
     return false;
   }
 

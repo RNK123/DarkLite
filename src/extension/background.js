@@ -568,10 +568,7 @@ function updateTabBadge(tabId, state) {
 
   try { api.action.setIcon({ tabId, path }); } catch {}
   try {
-    if (state && state.status === 'paused-native-dark') {
-      api.action.setBadgeText({ tabId, text: 'NAT' });
-      api.action.setBadgeBackgroundColor({ tabId, color: '#334155' });
-    } else if (state && state.reason === 'canvas-app') {
+    if (state && state.reason === 'canvas-app') {
       api.action.setBadgeText({ tabId, text: 'CAN' });
       api.action.setBadgeBackgroundColor({ tabId, color: '#475569' });
     } else {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ThemeTransformer } from '../../src/core/color-math.js';
+import { ROLE } from '../../src/core/constants.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
 import { curtainMethods } from '../../src/core/engine-curtain.js';
@@ -269,7 +270,7 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
     const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
     assert.ok(res.css.includes('.T-ays{background:transparent;border-color:transparent;}'),
       `Gmail Material .T-ays override must emit border-color:transparent so 10px spacer borders stay invisible, got: ${res.css}`);
-    assert.ok(res.css.includes('.T-ays-iP{background-color:#2a2f32;}'),
+    assert.ok(res.css.includes(`.T-ays-iP{background-color:${tr.transformCss('rgb(60,64,67)', ROLE.BG)};}`),
       `Gmail .T-ays-iP inner tooltip pill must compile cleanly, got: ${res.css}`);
     assert.ok(res.css.includes('background-color:rgba(240,244,248,0.149);'),
       `Gmail dark-surface hover tint rgba(255,255,255,0.149) must stay a visible light lift, got: ${res.css}`);

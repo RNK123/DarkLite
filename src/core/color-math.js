@@ -251,6 +251,15 @@ export class ThemeTransformer {
           const lift = this.hoverLiftRgb;
           return [lift[0], lift[1], lift[2], clamp(a, 0.02, 0.20)];
         }
+        // Preserve low-alpha chromatic accent tints (e.g. active tabs/pills like `rgba(125,211,252,0.14)`
+        // or `bg-blue-500/15`): darkening the RGB at low alpha turns the highlight invisible or darker
+        // than its container. Keep/lift lightness so the tint stays cleanly visible over dark surfaces.
+        if (C >= 0.03 && a <= 0.24) {
+          const tintL = clamp(L < 0.45 ? 0.66 : Math.max(L, 0.62), 0.62, 0.86);
+          const tintCScale = C > 0.18 ? (0.18 / C) : 0.96;
+          const tintRgb = this._applyPostFilter(oklabToRgb255Gamut(tintL, oa * tintCScale, ob * tintCScale));
+          return [tintRgb[0], tintRgb[1], tintRgb[2], clamp(a, 0.02, 0.24)];
+        }
       }
       const chromaWeight = clamp((C - 0.055) / 0.11, 0, 1);
       let neutralL = 0;
@@ -270,8 +279,9 @@ export class ThemeTransformer {
             neutralL = this.bgL + eased * (midTarget - this.bgL);
           }
         } else {
-          const lowFloor = this.isOled ? 0 : Math.max(0.06, this.bgL * 0.52);
-          neutralL = lowFloor + Math.pow(L / knee, 1.18) * (midTarget - lowFloor);
+          const lowFloor = this.isOled ? 0 : Math.max(0.035, this.bgL * 0.20);
+          const u = L / knee;
+          neutralL = lowFloor + (1 - Math.pow(1 - u, 1.22)) * (midTarget - lowFloor);
         }
       }
 
@@ -338,8 +348,8 @@ export class ThemeTransformer {
         const floorL = Math.max(0.67, this.textL - 0.24);
         outL = floorL + t * 0.10;
       } else {
-        const t = (L - 0.76) / 0.24;
-        outL = Math.min(this.textL, 0.78 + t * (this.textL - 0.78));
+        const floorL = Math.max(0.67, this.textL - 0.24);
+        outL = Math.min(this.textL, Math.max(floorL + 0.10, L));
       }
 
       if (isChromatic) {
@@ -433,14 +443,14 @@ export class ThemeTransformer {
       } else if (L >= 0.72) {
         const t = Math.pow((1 - L) / 0.28, this.isOled ? 0.58 : 0.72);
         const lo = this.bgL;
-        const hi = Math.max(0.39, this.bgL + 0.19);
+        const hi = Math.max(0.355, this.bgL + 0.15);
         outL = lo + t * (hi - lo);
         outA = oa * 0.7 + this.bgA * 0.85;
         outB = ob * 0.7 + this.bgB * 0.85;
       } else {
         const t = L / 0.72;
-        const lo = Math.max(0.39, this.bgL + 0.19);
-        const hi = Math.max(0.48, this.bgL + 0.265);
+        const lo = Math.max(0.355, this.bgL + 0.15);
+        const hi = Math.max(0.425, this.bgL + 0.205);
         outL = hi - t * (hi - lo);
         outA = oa * 0.7 + this.bgA * 0.7;
         outB = ob * 0.7 + this.bgB * 0.7;

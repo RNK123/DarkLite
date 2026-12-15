@@ -176,4 +176,35 @@ describe('ThemeTransformer — perceptual curves & WCAG AA contrast', () => {
     const hcFg = parseColor(hc.invertedTextCss);
     assert.ok(contrastRatio(hcBg, hcFg) >= ratio, `High contrast inverted pill ratio should be >= default`);
   });
+
+  it('preserves low-alpha chromatic active-pill tints, dark surface steps, bright text crispness, and restrained dark borders', () => {
+    // Low-alpha chromatic accent tint (e.g. active segmented pill `rgba(125,211,252,0.14)`) must stay bright/visible
+    const pill = parseColor(tr.transformCss('rgba(125, 211, 252, 0.14)', ROLE.BG));
+    assert.ok(pill[2] > 180 && pill[1] > 150 && pill[3] >= 0.12 && pill[3] <= 0.16,
+      `Active cyan pill tint must stay bright translucent cyan, got ${pill}`);
+
+    const twBlue = parseColor(tr.transformCss('rgba(37, 99, 235, 0.14)', ROLE.BG));
+    assert.ok(twBlue[2] > 150 && twBlue[3] >= 0.12,
+      `Low-alpha Tailwind blue tint must stay visibly tinted, got ${twBlue}`);
+
+    // Dark surface elevation ladder (#0c0e13 track < #14171f header < #1c202b button) preserves clear separation
+    const sTrack = parseColor(tr.transformCss('#0c0e13', ROLE.BG));
+    const sBar = parseColor(tr.transformCss('#14171f', ROLE.BG));
+    const sBtn = parseColor(tr.transformCss('#1c202b', ROLE.BG));
+    const [lTrack] = rgb255ToOklab(sTrack[0], sTrack[1], sTrack[2]);
+    const [lBar] = rgb255ToOklab(sBar[0], sBar[1], sBar[2]);
+    const [lBtn] = rgb255ToOklab(sBtn[0], sBtn[1], sBtn[2]);
+    assert.ok(lBar - lTrack >= 0.025 && lBtn - lBar >= 0.025,
+      `Dark surface steps should stay clearly separated (track=${lTrack.toFixed(3)}, bar=${lBar.toFixed(3)}, btn=${lBtn.toFixed(3)})`);
+
+    // Already-bright light text (#e6e9ef) stays crisp instead of dimming to muddy gray
+    const crisp = parseColor(tr.transformCss('#e6e9ef', ROLE.TEXT));
+    const [lCrisp] = rgb255ToOklab(crisp[0], crisp[1], crisp[2]);
+    assert.ok(lCrisp >= 0.91, `Crisp light text #e6e9ef should stay bright (L>=0.91), got L=${lCrisp.toFixed(3)}`);
+
+    // Dark neutral border (#272d3a) stays restrained instead of blowing up to harsh bright wireframe
+    const border = parseColor(tr.transformCss('#272d3a', ROLE.BORDER));
+    const [lBorder] = rgb255ToOklab(border[0], border[1], border[2]);
+    assert.ok(lBorder <= 0.415, `Dark border #272d3a should stay restrained (L<=0.415), got L=${lBorder.toFixed(3)}`);
+  });
 });

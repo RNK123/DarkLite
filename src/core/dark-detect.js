@@ -406,7 +406,7 @@ export function isPageNativelyDark(doc, win) {
       const pts = [[0.5, 0.40], [0.25, 0.58], [0.75, 0.58], [0.5, 0.78], [0.25, 0.86], [0.75, 0.86]];
       for (let i = 0; i < pts.length; i++) {
         const hit = doc.elementFromPoint(vw * pts[i][0], vh * pts[i][1]);
-        if (hit && hit !== root && hit.tagName !== 'IMG' && hit.tagName !== 'VIDEO' && hit.tagName !== 'CANVAS') {
+        if (hit && hit !== root && hit.tagName !== 'IMG' && hit.tagName !== 'VIDEO' && hit.tagName !== 'CANVAS' && hit.tagName !== 'IFRAME' && hit.tagName !== 'OBJECT' && hit.tagName !== 'EMBED') {
           if (hit !== body) {
             viewportHitCount++;
             const hbg = getEffectiveBg(hit, win, viewportCanvas);

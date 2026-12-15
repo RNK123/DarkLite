@@ -747,15 +747,16 @@ export const inlineBackdropMethods = {
       if (prevSig !== undefined && prevSig === curSrc) continue;
       if (el.getAttribute('data-dl-inv') === '1') continue;
       if (el.getAttribute('data-dl-dim') === '1' && prevSig === curSrc) continue;
-      if (tag === 'IMG' && !el.complete) { this._attachBackdropImgLoadListener(el, null); continue; }
-      if (tag === 'CANVAS' && isExcludedCanvasBackdrop(el)) { this.checkedBackdropSig.set(el, curSrc); continue; }
-      // Fast-skip tiny icons with explicit HTML width/height attributes BEFORE touching layout!
+      // Fast-skip tiny icons with explicit HTML width/height attributes BEFORE `!el.complete` load listeners
+      // or layout reads (avoids attaching 400+ load listeners on lazy 16x16 icons inside large dropdowns!).
       if (tag === 'IMG' || (el.namespaceURI === 'http://www.w3.org/2000/svg' && tag.toLowerCase() === 'svg')) {
         const wA = el.getAttribute('width') || '', hA = el.getAttribute('height') || '';
         if (wA && hA && !wA.includes('%') && !hA.includes('%') && parseFloat(wA) > 0 && parseFloat(hA) > 0 && (parseFloat(wA) < 100 || parseFloat(hA) < 50)) {
           this.checkedBackdropSig.set(el, curSrc); continue;
         }
       }
+      if (tag === 'IMG' && !el.complete) { this._attachBackdropImgLoadListener(el, null); continue; }
+      if (tag === 'CANVAS' && isExcludedCanvasBackdrop(el)) { this.checkedBackdropSig.set(el, curSrc); continue; }
       if (!el.getBoundingClientRect) continue;
 
       const bRect = el.getBoundingClientRect();

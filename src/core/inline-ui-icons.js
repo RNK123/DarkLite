@@ -83,6 +83,8 @@ const ACTIVE_TAB_SELECTOR = '[aria-selected="true"],[aria-current="page"],[aria-
 
 function isSelectedTabEl(el) {
   if (!el || !el.getAttribute) return false;
+  const role = el.getAttribute('role');
+  if (role === 'option' || role === 'menuitem' || role === 'menuitemradio' || role === 'menuitemcheckbox') return false;
   return el.getAttribute('aria-selected') === 'true' ||
     el.getAttribute('aria-current') === 'page' ||
     el.getAttribute('aria-current') === 'true' ||
@@ -360,7 +362,9 @@ export const inlineUiIconMethods = {
 
       const pw = parseFloat(pcs.width) || 0;
       const ph = parseFloat(pcs.height) || 0;
-      const isThinPseudo = isThinBarDim(pw, ph);
+      // Exclude 1px vertical hairline tree/column dividers on text-bearing controls (e.g. `before:w-px` nested options)
+      const isVerticalHairline = isChromeSelf && pw <= 1.5 && ph >= 16 && !!(el.textContent && el.textContent.trim().length > 0);
+      const isThinPseudo = !isVerticalHairline && isThinBarDim(pw, ph);
       const pMask = (pcs.maskImage || pcs.webkitMaskImage || '').toLowerCase();
       const isMaskPseudo = !!pMask && pMask !== 'none' && pMask.includes('url(') && pw <= 48 && ph <= 48;
       const isEmptyPseudo = pcs.content === '""' || pcs.content === "''";

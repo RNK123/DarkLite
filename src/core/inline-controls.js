@@ -29,6 +29,13 @@ const INV_CTRL_EXCLUDED_ROLES = new Set([
   'banner', 'contentinfo', 'main', 'region', 'complementary', 'status', 'alert',
 ]);
 const INV_CTRL_EXCLUDED_HINT_RE = /(?:tooltip|popover|toast|snackbar|navbar|topbar|header|footer|hero|banner|modal|dialog|drawer|sidebar|code|prism|hljs|syntax|terminal|console|player|video)/i;
+// Auto-generated ARIA / component-library IDs (Radix, React useId, HeadlessUI, Downshift, cmdk,
+// MUI, Chakra, Mantine, Ariakit, AntD, Base UI, Reka, Bits UI) are for ARIA wiring, never #id CSS.
+const AUTO_ARIA_ID_RE =
+  /^(?::[rR][0-9a-zA-Z_-]+:|radix-|headlessui-|downshift-|react-select-|react-aria|ariakit-|floating-ui-|cmdk-|mui-|mantine-|chakra-|rc_select_|base-ui-|el-id-|reka-|bits-|combobox-|listbox-)/;
+// Pure layout/typography/pseudo-element Tailwind utilities that never change an element's own background/text color
+const INV_NON_COLOR_UTIL_RE =
+  /^(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][trblxy]?-(?:\d+(?:\.\d+)?|px|auto)|relative|(?:[^:\s]*:)*(?:before|after):\S+)$/;
 
 export const inlineControlMethods = {
   _markInvertedCtrl(el, hasOpaqueBorder = false) {
@@ -346,8 +353,16 @@ export const inlineControlMethods = {
     return { el: null, bg: '' };
   },
 
+  _hasStyleableId(el) {
+    const id = el.id;
+    if (!id) return false;
+    if (AUTO_ARIA_ID_RE.test(id)) return false;
+    if (el.hasAttribute && el.hasAttribute('cmdk-item')) return false;
+    return true;
+  },
+
   _getInvCtrlStableKey(el, posSelSig, surf) {
-    if (el.id || (el.getAttribute && el.getAttribute('bgcolor') !== null) || this._invCtrlInlineColorSig(el)) return '';
+    if (this._hasStyleableId(el) || (el.getAttribute && el.getAttribute('bgcolor') !== null) || this._invCtrlInlineColorSig(el)) return '';
     const cls = typeof el.className === 'string' ? el.className.trim() : '';
     if (!cls) return '';
     const p = el.parentElement;
@@ -361,9 +376,23 @@ export const inlineControlMethods = {
     return el.tagName + '|' + cls + '|' + posSelSig + '|' + pTag + '|' + pCls + '|' + gpTag + '|' + gpCls + '|' + surfBg;
   },
 
+  _normalizeInvCtrlClassList(cls) {
+    if (!cls || cls.indexOf(' ') === -1) return cls;
+    const toks = cls.trim().split(/\s+/);
+    if (toks.length < 4) return cls;
+    let out = '';
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i];
+      if (INV_NON_COLOR_UTIL_RE.test(t)) continue;
+      out = out ? out + ' ' + t : t;
+    }
+    return out;
+  },
+
   _getInvCtrlClassKey(el, posSelSig, bgCss, bgImg, fgCss, info, surf) {
-    if (el.id || (el.getAttribute && el.getAttribute('bgcolor') !== null) || this._invCtrlInlineColorSig(el)) return '';
-    const cls = typeof el.className === 'string' ? el.className : '';
+    if (this._hasStyleableId(el) || (el.getAttribute && el.getAttribute('bgcolor') !== null) || this._invCtrlInlineColorSig(el)) return '';
+    const rawCls = typeof el.className === 'string' ? el.className : '';
+    const cls = this._normalizeInvCtrlClassList(rawCls);
     const p = el.parentElement;
     const pTag = p ? p.tagName : '';
     const surfBg = surf ? surf.bg : '';

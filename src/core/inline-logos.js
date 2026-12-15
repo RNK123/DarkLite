@@ -304,12 +304,36 @@ export const inlineLogoMethods = {
 
   _probeLogoNow(img, surfaceCache = null, pendingInverts = null) {
     if (!img.isConnected || this.probedImgs.has(img)) return;
+    const resolvedSrc = img.currentSrc || img.getAttribute('src') || '';
     if (!img.complete || img.naturalWidth === 0) {
+      // If a lazy icon has explicit small HTML dimensions and a cached URL verdict, apply it immediately
+      // without attaching hundreds of scroll-triggered `load` listeners!
+      if (resolvedSrc) {
+        const attrW = parseInt(img.getAttribute('width') || '', 10) || 0;
+        const attrH = parseInt(img.getAttribute('height') || '', 10) || 0;
+        if (attrW > 0 && attrH > 0 && attrW <= 340 && attrH <= 120 && attrW * attrH <= 28000) {
+          const isSvgImg = /\.svg(?:[?#]|$)/i.test(resolvedSrc);
+          const isSmallIcon = (attrW <= 48 && attrH <= 48) || (isSvgImg && attrW <= 64 && attrH <= 64);
+          const cachedVerdict = this._getCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg);
+          if (cachedVerdict !== undefined) {
+            this.probedImgs.add(img);
+            if (cachedVerdict) {
+              if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
+              if (this._isOnDarkSurface(img, false, surfaceCache)) {
+                if (pendingInverts) pendingInverts.push(img);
+                else this._markInverted(img);
+              } else if (isSmallIcon) {
+                this.probedImgs.delete(img);
+              }
+            }
+            return;
+          }
+        }
+      }
       // Lazy-loaded image may report `complete === true && naturalWidth === 0` before network fetch!
       this._attachImgLoadListener(img);
       return;
     }
-    const resolvedSrc = img.currentSrc || img.getAttribute('src') || '';
     if (resolvedSrc) {
       if (/\.(?:jpe?g|avif|bmp)(?:[?#]|$)/i.test(resolvedSrc)) {
         this.probedImgs.add(img);

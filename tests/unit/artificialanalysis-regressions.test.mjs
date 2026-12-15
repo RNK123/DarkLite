@@ -739,4 +739,219 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
       globalThis.MutationObserver = origMO;
     }
   });
+
+  it('shares invClassCache across auto-generated Radix/ARIA IDs and non-color utility variants (0 extra withoutOwnSheets on dropdown hover)', () => {
+    let withoutOwnCalls = 0;
+    let darkSheetsActive = true;
+    const inline = new InlineEngine(tr, null, {
+      smartIcons: true,
+      withoutOwnSheets: (fn) => {
+        withoutOwnCalls++;
+        darkSheetsActive = false;
+        try { return fn(); } finally { darkSheetsActive = true; }
+      },
+    });
+    inline._ensurePostPaintMixins();
+
+    const listbox = { tagName: 'DIV', nodeType: 1, isConnected: true, className: '', parentElement: null, getAttribute: () => null };
+    const baseCls = '[&_svg]:size-4 relative select-none outline-none data-[selected=true]:bg-neutral-50 data-[selected=true]:text-accent-foreground flex items-baseline gap-2 py-1 px-2 rounded text-sm cursor-pointer';
+    const makeOption = (id, extraCls = '', hasCmdk = true) => {
+      const cls = extraCls ? `${baseCls} ${extraCls}` : baseCls;
+      const attrs = new Map([
+        ['role', 'option'],
+        ['aria-selected', 'true'],
+        ['data-selected', 'true'],
+        ['class', cls],
+      ]);
+      if (hasCmdk) attrs.set('cmdk-item', '');
+      return {
+        tagName: 'DIV',
+        nodeType: 1,
+        isConnected: true,
+        id,
+        className: cls,
+        textContent: 'Claude Fable 5.2',
+        childElementCount: 2,
+        parentElement: listbox,
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        hasAttribute(k) { return attrs.has(k); },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        removeAttribute(k) { attrs.delete(k); },
+        matches(sel) { return sel.includes('[role="option"]'); },
+        closest() { return null; },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        getBoundingClientRect() { return { width: 320, height: 32 }; },
+      };
+    };
+
+    const optSelected = makeOption('radix-_r_ic_', 'font-medium');
+    const optUnselected = makeOption('radix-_r_id_', '');
+    const optNested = makeOption('radix-_r_ie_', 'pl-8 before:absolute before:-top-1 before:bottom-0 before:left-4 before:w-px before:bg-neutral-100');
+    const optHeadless = makeOption('headlessui-listbox-option-9', '');
+    const optCustomId = makeOption('custom-promo-option', '', false);
+
+    const origWin = globalThis.window;
+    globalThis.window = {
+      innerWidth: 1440,
+      getComputedStyle(el) {
+        if (el === listbox) return { backgroundColor: darkSheetsActive ? 'rgb(24, 26, 27)' : 'rgb(255, 255, 255)' };
+        return {
+          visibility: 'visible',
+          backgroundColor: darkSheetsActive ? 'rgb(28, 29, 30)' : 'rgb(250, 250, 250)',
+          backgroundImage: 'none',
+          color: darkSheetsActive ? 'rgb(210, 208, 205)' : 'rgb(23, 23, 23)',
+          transitionDuration: '0s',
+          borderTopStyle: 'none',
+        };
+      },
+    };
+    try {
+      inline.scanInvertedControls([optSelected]);
+      assert.equal(withoutOwnCalls, 1, 'First hovered Radix option verifies once via withoutOwnSheets');
+      inline.scanInvertedControls([optUnselected]);
+      inline.scanInvertedControls([optNested]);
+      inline.scanInvertedControls([optHeadless]);
+      assert.equal(withoutOwnCalls, 1, 'Subsequent Radix/HeadlessUI options with font-medium/pl-8/before:* diffs must hit invClassCache with 0 extra withoutOwnSheets');
+      inline.scanInvertedControls([optCustomId]);
+      assert.equal(withoutOwnCalls, 2, 'Hand-authored custom #id outside ARIA/cmdk patterns must still verify independently');
+    } finally {
+      globalThis.window = origWin;
+    }
+  });
+
+  it('scopes role=option and large-parent selection mutations to target element with skipBackdrops=true', async () => {
+    const { DarkLiteEngine } = await import('../../src/core/engine.js');
+    let capturedCb = null;
+    const origMO = globalThis.MutationObserver;
+    globalThis.MutationObserver = class {
+      constructor(cb) { capturedCb = cb; }
+      observe() {}
+      disconnect() {}
+    };
+    try {
+      const body = { tagName: 'BODY', nodeType: 1, isConnected: true, childElementCount: 5, getAttribute: () => null };
+      const html = { tagName: 'HTML', nodeType: 1, isConnected: true, getAttribute: () => null, hasAttribute: () => false };
+      const doc = {
+        documentElement: html,
+        body,
+        styleSheets: [],
+        adoptedStyleSheets: [],
+        getElementById: () => null,
+        querySelectorAll: () => [],
+      };
+      const win = {
+        location: { href: 'https://artificialanalysis.ai/', origin: 'https://artificialanalysis.ai', hostname: 'artificialanalysis.ai' },
+        matchMedia: () => ({ matches: false }),
+      };
+      const eng = new DarkLiteEngine({ doc, win });
+      eng.active = true;
+      eng.mode = 'dynamic';
+      eng.status = 'active';
+      const scheduled = [];
+      eng.inlineEngine = {
+        isSelfStyleMutation: () => false,
+        markExternalStyleMutation: () => {},
+        scheduleUiIconScan: (root, skipBackdrops) => { scheduled.push({ root, skipBackdrops: !!skipBackdrops }); },
+      };
+      eng._ensureDomObserver(false);
+
+      const bigList = { tagName: 'DIV', nodeType: 1, isConnected: true, childElementCount: 937, parentElement: body, getAttribute: () => null };
+      const optionEl = { tagName: 'DIV', nodeType: 1, isConnected: true, childElementCount: 2, parentElement: bigList, getAttribute: (k) => (k === 'role' ? 'option' : null) };
+      capturedCb([{ type: 'attributes', attributeName: 'aria-selected', target: optionEl }]);
+      assert.equal(scheduled.length, 1);
+      assert.equal(scheduled[0].root, optionEl, 'role=option hover must stay scoped to the single option, not the 937-item listbox');
+      assert.equal(scheduled[0].skipBackdrops, true, 'Selection attribute toggle must skip scanBrightBackdrops');
+
+      scheduled.length = 0;
+      const smallTabs = { tagName: 'DIV', nodeType: 1, isConnected: true, childElementCount: 4, parentElement: body, getAttribute: () => 'tablist' };
+      const tabEl = { tagName: 'BUTTON', nodeType: 1, isConnected: true, childElementCount: 0, parentElement: smallTabs, getAttribute: (k) => (k === 'role' ? 'tab' : null) };
+      capturedCb([{ type: 'attributes', attributeName: 'aria-selected', target: tabEl }]);
+      assert.equal(scheduled.length, 1);
+      assert.equal(scheduled[0].root, smallTabs, 'Compact tablist (<= 16 siblings) should still scan sibling tabs');
+      assert.equal(scheduled[0].skipBackdrops, true, 'Tab selection attribute toggle should still skip scanBrightBackdrops');
+    } finally {
+      globalThis.MutationObserver = origMO;
+    }
+  });
+
+  it('skips lazy incomplete tiny <img> in scanBrightBackdrops and applies cached logo verdicts before load', () => {
+    const inline = new InlineEngine(tr, null, { smartIcons: true });
+    inline._ensurePostPaintMixins();
+    inline._ensureLogoMixin();
+    inline.hasCssBgUrl = false;
+    inline._isOnDarkSurface = () => true;
+
+    let loadListeners = 0;
+    let layoutCalls = 0;
+    const attrs = new Map([
+      ['width', '16'],
+      ['height', '16'],
+      ['src', 'https://artificialanalysis.ai/img/logos/anthropic.svg'],
+    ]);
+    const lazyIcon = {
+      tagName: 'IMG',
+      nodeType: 1,
+      isConnected: true,
+      complete: false,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      currentSrc: 'https://artificialanalysis.ai/img/logos/anthropic.svg',
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      addEventListener() { loadListeners++; },
+      getBoundingClientRect() { layoutCalls++; return { width: 16, height: 16 }; },
+    };
+    const scope = { nodeType: 1, isConnected: true, tagName: 'DIV', querySelectorAll: () => [lazyIcon] };
+
+    const origWin = globalThis.window;
+    globalThis.window = { getComputedStyle: () => ({}), innerWidth: 1440, innerHeight: 900 };
+    try {
+      inline.scanBrightBackdrops(scope);
+      assert.equal(loadListeners, 0, 'Incomplete lazy 16x16 icon must NOT attach backdrop load listener');
+      assert.equal(layoutCalls, 0, 'Incomplete lazy 16x16 icon must NOT call getBoundingClientRect');
+      assert.equal(inline.checkedBackdropSig.get(lazyIcon), lazyIcon.currentSrc);
+
+      inline._setCachedLogoVerdict(lazyIcon.currentSrc, true, true, true);
+      inline._probeLogoNow(lazyIcon);
+      assert.equal(loadListeners, 0, 'Cached lazy 16x16 logo URL must invert immediately without attaching load listener');
+      assert.equal(lazyIcon.getAttribute('data-dl-inv'), '1');
+    } finally {
+      globalThis.window = origWin;
+    }
+  });
+
+  it('does not mark 1px vertical tree-indent ::before lines on text-bearing role=option rows as pseudo-bars', () => {
+    const inline = new InlineEngine(tr, null, { smartIcons: true });
+    inline._ensurePostPaintMixins();
+    inline._isOnDarkSurface = () => true;
+
+    const attrs = new Map([['role', 'option'], ['aria-selected', 'true']]);
+    const optEl = {
+      tagName: 'DIV',
+      nodeType: 1,
+      isConnected: true,
+      textContent: 'GPT-6.2 Sol (Max)',
+      childElementCount: 2,
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getBoundingClientRect() { return { width: 220, height: 32 }; },
+    };
+    const origWin = globalThis.window;
+    globalThis.window = {
+      getComputedStyle(_el, pseudo) {
+        if (pseudo === '::before') {
+          return { content: '""', width: '1px', height: '32px', backgroundColor: 'rgb(30, 32, 33)', borderRadius: '0px', maskImage: 'none' };
+        }
+        return { content: 'none' };
+      },
+    };
+    try {
+      const writes = [];
+      inline._inspectUiChromeElement(optEl, true, new Map(), writes);
+      assert.equal(writes.length, 0, '1px vertical tree-indent divider on a text-bearing option must not be marked with data-dl-pseudo-bar');
+    } finally {
+      globalThis.window = origWin;
+    }
+  });
 });

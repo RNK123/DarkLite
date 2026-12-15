@@ -525,7 +525,7 @@ export class DarkLiteEngine {
     this.removeEarlyCurtain();
   }
 
-  _scheduleUiIconScan(root) {
+  _scheduleUiIconScan(root, skipBackdrops = false) {
     if (!this.active || this.mode !== 'dynamic' || !this.inlineEngine) return;
     if (typeof this.inlineEngine.scheduleUiIconScan !== 'function') return;
     const target = root || this.doc.body;
@@ -535,7 +535,7 @@ export class DarkLiteEngine {
       return;
     }
     this.pendingUiIconScan = false;
-    this.inlineEngine.scheduleUiIconScan(target);
+    this.inlineEngine.scheduleUiIconScan(target, skipBackdrops);
   }
 
   _recomputeDeltaMetrics() {

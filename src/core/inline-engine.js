@@ -94,6 +94,7 @@ export class InlineEngine {
     this.uiIconRafId = 0;
     this._uiScanDeferCount = 0;
     this.pendingUiRoots = new Set();
+    this.pendingUiControlRoots = new Set();
     this._eagerLogoQueue = [];
     this._eagerLogoRafId = 0;
     this._inlineStyleCache = new Map();
@@ -170,51 +171,15 @@ export class InlineEngine {
     }
   }
 
-  _processInlineStyle(el, skipTrackedAdd, preRawStyle, preIsSvg) {
-    this._ensureStyleMixin();
-    return this._processInlineStyle(el, skipTrackedAdd, preRawStyle, preIsSvg);
-  }
-
-  _processLegacyAttrs(el) {
-    this._ensureStyleMixin();
-    return this._processLegacyAttrs(el);
-  }
-
-  _revertInlineProp(el, prop) {
-    this._ensureStyleMixin();
-    return this._revertInlineProp(el, prop);
-  }
-
-  _processSvgElement(el) {
-    this._ensureSvgMixin();
-    return this._processSvgElement(el);
-  }
-
-  scanImages(root) {
-    this._ensureLogoMixin();
-    return this.scanImages(root);
-  }
-
-  checkImage(img) {
-    this._ensureLogoMixin();
-    return this.checkImage(img);
-  }
-
-  scanUiIcons(root) {
-    this._ensurePostPaintMixins();
-    this._ensureLogoMixin();
-    return this.scanUiIcons(root);
-  }
-
-  scanInvertedControls(root) {
-    this._ensurePostPaintMixins();
-    return this.scanInvertedControls(root);
-  }
-
-  scanBrightBackdrops(root) {
-    this._ensurePostPaintMixins();
-    return this.scanBrightBackdrops(root);
-  }
+  _processInlineStyle(el, skipTrackedAdd, preRawStyle, preIsSvg) { this._ensureStyleMixin(); return this._processInlineStyle(el, skipTrackedAdd, preRawStyle, preIsSvg); }
+  _processLegacyAttrs(el) { this._ensureStyleMixin(); return this._processLegacyAttrs(el); }
+  _revertInlineProp(el, prop) { this._ensureStyleMixin(); return this._revertInlineProp(el, prop); }
+  _processSvgElement(el) { this._ensureSvgMixin(); return this._processSvgElement(el); }
+  scanImages(root) { this._ensureLogoMixin(); return this.scanImages(root); }
+  checkImage(img) { this._ensureLogoMixin(); return this.checkImage(img); }
+  scanUiIcons(root) { this._ensurePostPaintMixins(); this._ensureLogoMixin(); return this.scanUiIcons(root); }
+  scanInvertedControls(root) { this._ensurePostPaintMixins(); return this.scanInvertedControls(root); }
+  scanBrightBackdrops(root) { this._ensurePostPaintMixins(); return this.scanBrightBackdrops(root); }
 
   // Deduplicate and collapse sibling UI scan root bursts into shared parent containers
   _coalesceUiRoots(rawRoots) {
@@ -292,18 +257,24 @@ export class InlineEngine {
     return roots;
   }
 
-  scheduleUiIconScan(root) {
+  scheduleUiIconScan(root, skipBackdrops = false) {
     if (!this.transformer) return;
     if (this.isVeilActive && this.isVeilActive()) return;
     const target = root && root.nodeType === 9 ? root.body : root;
     if (!target || target.nodeType !== 1) return;
-    this.pendingUiRoots.add(target);
+    if (skipBackdrops) {
+      if (!this.pendingUiRoots.has(target)) this.pendingUiControlRoots.add(target);
+    } else {
+      this.pendingUiRoots.add(target);
+      this.pendingUiControlRoots.delete(target);
+    }
     if (this.uiIconRafId) return;
     const scheduleNext = (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 16));
     const run = () => {
       this.uiIconRafId = 0;
       if (!this.transformer || (this.isVeilActive && this.isVeilActive())) {
         this.pendingUiRoots.clear();
+        this.pendingUiControlRoots.clear();
         this._uiScanDeferCount = 0;
         return;
       }
@@ -315,28 +286,33 @@ export class InlineEngine {
       }
       this._uiScanDeferCount = 0;
       this._ensurePostPaintMixins();
-      const rawRoots = [...this.pendingUiRoots];
+      const rawFull = [...this.pendingUiRoots];
+      const rawCtrl = [...this.pendingUiControlRoots];
       this.pendingUiRoots.clear();
-      const roots = this._coalesceUiRoots(rawRoots);
-      if (roots.length === 0) return;
+      this.pendingUiControlRoots.clear();
+      const fullRoots = rawFull.length > 0 ? this._coalesceUiRoots(rawFull) : [];
+      const allRoots = rawCtrl.length > 0
+        ? (fullRoots.length > 0 ? this._coalesceUiRoots([...fullRoots, ...rawCtrl]) : this._coalesceUiRoots(rawCtrl))
+        : fullRoots;
+      if (allRoots.length === 0) return;
 
       // Run each phase across all collapsed roots before the next phase to avoid interleaving
       // `withoutOwnSheets()` style invalidations with `getBoundingClientRect()` layout reads.
       const passDeadline = performance.now() + 18.0;
-      this.scanInvertedControls(roots);
-      for (let i = 0; i < roots.length; i++) {
-        if (!roots[i].isConnected) continue;
-        this.scanBrightBackdrops(roots[i]);
-        if (i + 1 < roots.length && performance.now() >= passDeadline) break;
+      this.scanInvertedControls(allRoots);
+      for (let i = 0; i < fullRoots.length; i++) {
+        if (!fullRoots[i].isConnected) continue;
+        this.scanBrightBackdrops(fullRoots[i]);
+        if (i + 1 < fullRoots.length && performance.now() >= passDeadline) break;
       }
       if (this.smartIcons) {
         this._ensureLogoMixin();
-        for (let i = 0; i < roots.length; i++) {
-          if (!roots[i].isConnected) continue;
-          this.scanUiIcons(roots[i]);
-          if (i + 1 < roots.length && performance.now() >= passDeadline) {
-            for (let j = i + 1; j < roots.length; j++) {
-              if (roots[j].isConnected) this.scheduleUiIconScan(roots[j]);
+        for (let i = 0; i < allRoots.length; i++) {
+          if (!allRoots[i].isConnected) continue;
+          this.scanUiIcons(allRoots[i]);
+          if (i + 1 < allRoots.length && performance.now() >= passDeadline) {
+            for (let j = i + 1; j < allRoots.length; j++) {
+              if (allRoots[j].isConnected) this.scheduleUiIconScan(allRoots[j], fullRoots.length === 0);
             }
             break;
           }
@@ -765,6 +741,7 @@ export class InlineEngine {
     this._eagerLogoQueue.length = 0;
     this._inlineStyleCache.clear();
     this.pendingUiRoots.clear();
+    this.pendingUiControlRoots.clear();
     this.queue.length = 0;
     if (this.imgObserver) {
       this.imgObserver.disconnect();

@@ -401,6 +401,7 @@ export const domMethods = {
     this.domObserver = new MutationObserver((muts) => {
       let recheckTheme = false;
       let uiScanTargets = null;
+      let uiControlTargets = null;
       const isProbing = this.status === 'probing';
 
       for (let i = 0; i < muts.length; i++) {
@@ -456,20 +457,43 @@ export const domMethods = {
               }
             }
             let scope = null;
+            let skipBackdrops = false;
             if (isVisAttr) {
               scope = el;
             } else if (isSelAttr || isInteractiveChromeEl(el)) {
-              scope = el.parentElement || el;
+              const parent = el.parentElement;
+              const role = el.getAttribute('role');
+              // Never widen single option/menuitem hover or large list/grid mutations (> 16 siblings)
+              // to the parent container (avoids rescanning 799+ listbox options on every mouse move!).
+              if (
+                parent &&
+                parent !== this.doc.body &&
+                parent !== this.doc.documentElement &&
+                role !== 'option' &&
+                role !== 'menuitem' &&
+                parent.childElementCount <= 16
+              ) {
+                scope = parent;
+              } else {
+                scope = el;
+              }
+              skipBackdrops = isSelAttr && (m.attributeName !== 'data-state' || (el.getAttribute('data-state') || '').trim().toLowerCase() !== 'open');
             } else {
               // Fast shallow ancestor walk (max 4 levels) instead of 11-selector `el.closest(...)` on every class tick!
               let p = el.parentElement;
               for (let depth = 0; p && depth < 4; depth++, p = p.parentElement) {
                 if (isInteractiveChromeEl(p)) { scope = p; break; }
               }
+              skipBackdrops = true;
             }
             if (scope) {
-              if (!uiScanTargets) uiScanTargets = new Set();
-              if (uiScanTargets.size < 8) uiScanTargets.add(scope);
+              if (skipBackdrops) {
+                if (!uiControlTargets) uiControlTargets = new Set();
+                if (uiControlTargets.size < 8) uiControlTargets.add(scope);
+              } else {
+                if (!uiScanTargets) uiScanTargets = new Set();
+                if (uiScanTargets.size < 8) uiScanTargets.add(scope);
+              }
             }
           }
           continue;
@@ -605,9 +629,18 @@ export const domMethods = {
         this._scheduleUrgentSync();
       }
 
-      if (uiScanTargets && this.active && this.mode === 'dynamic') {
-        for (const sc of uiScanTargets) {
-          this._scheduleUiIconScan(sc);
+      if (this.active && this.mode === 'dynamic') {
+        if (uiScanTargets) {
+          for (const sc of uiScanTargets) {
+            this._scheduleUiIconScan(sc, false);
+          }
+        }
+        if (uiControlTargets) {
+          for (const sc of uiControlTargets) {
+            if (!uiScanTargets || !uiScanTargets.has(sc)) {
+              this._scheduleUiIconScan(sc, true);
+            }
+          }
         }
       }
     });

@@ -561,12 +561,6 @@ function syncContentScripts(cfg, force = false) {
 
 function updateTabBadge(tabId, state) {
   if (!tabId || tabId < 0 || !api.action) return;
-  const isOn = !!(state && state.active);
-  const path = isOn
-    ? { 16: 'icons/icon-16.png', 32: 'icons/icon-32.png', 48: 'icons/icon-48.png' }
-    : { 16: 'icons/icon-off-16.png', 32: 'icons/icon-off-32.png', 48: 'icons/icon-off-48.png' };
-
-  try { api.action.setIcon({ tabId, path }); } catch {}
   try {
     if (state && state.reason === 'canvas-app') {
       api.action.setBadgeText({ tabId, text: 'CAN' });

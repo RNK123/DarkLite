@@ -375,8 +375,8 @@ function buildWorkbenchHtml() {
           <button id="btnPanelPopup" class="active">Popup</button>
           <button id="btnPanelOptions">Options</button>
         </div>
-        <a class="btn" href="/dist/darklite-chromium.zip" download>Chromium .zip</a>
-        <a class="btn" href="/dist/darklite-firefox.xpi" download>Firefox .xpi</a>
+        <a class="btn" href="/dist/darklite-chromium.zip?v=${PKG.version}" download="darklite-v${PKG.version}-chromium.zip">Chromium .zip</a>
+        <a class="btn" href="/dist/darklite-firefox.xpi?v=${PKG.version}" download="darklite-v${PKG.version}-firefox.xpi">Firefox .xpi</a>
       </div>
     </header>
     <div class="workspace">
@@ -803,9 +803,13 @@ const server = http.createServer((req, res) => {
     if (file === 'darklite-chromium.zip' || file === 'darklite-firefox.xpi') {
       const fp = path.join(DIST_DIR, file);
       if (fs.existsSync(fp)) {
+        const dlName = file === 'darklite-chromium.zip'
+          ? `darklite-v${PKG.version}-chromium.zip`
+          : `darklite-v${PKG.version}-firefox.xpi`;
         res.writeHead(200, {
           'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
-          'Content-Disposition': `attachment; filename="${file}"`,
+          'Content-Disposition': `attachment; filename="${dlName}"`,
+          'Cache-Control': 'no-store',
         });
         return fs.createReadStream(fp).pipe(res);
       }

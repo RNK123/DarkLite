@@ -93,6 +93,15 @@ export function createEmptyTelemetry(now = Date.now()) {
       userFilter: 0,
       sheetsTotal: 0,
       sheetsCached: 0,
+      sheetsCrossOrigin: 0,
+      sumRemoteMs: 0,
+      rulesScanned: 0,
+      rulesRewritten: 0,
+      rulesSkipped: 0,
+      varsMapped: 0,
+      shadowRoots: 0,
+      shadowSheetsReused: 0,
+      iconsInverted: 0,
     },
     sites: {},
     recent: [],
@@ -139,6 +148,7 @@ export function hydrateTelemetry(raw, now = Date.now()) {
           activeMaxInitMs: posNum(st.activeMaxInitMs),
           sumSheetsMs: posNum(st.sumSheetsMs),
           sumInlineMs: posNum(st.sumInlineMs),
+          sumRemoteMs: posNum(st.sumRemoteMs),
           sumDeltaBytes: posInt(st.sumDeltaBytes),
           maxInlineTouched: posInt(st.maxInlineTouched),
           maxUpdateMs: posNum(st.maxUpdateMs),
@@ -146,7 +156,10 @@ export function hydrateTelemetry(raw, now = Date.now()) {
           mutationPasses: posInt(st.mutationPasses),
           sheetsTotal: posInt(st.sheetsTotal),
           sheetsCached: posInt(st.sheetsCached),
+          sheetsCrossOrigin: posInt(st.sheetsCrossOrigin),
           sheetsFailed: posInt(st.sheetsFailed),
+          shadowRoots: posInt(st.shadowRoots),
+          iconsInverted: posInt(st.iconsInverted),
           curtainTimeouts: posInt(st.curtainTimeouts),
           anomalies: posInt(st.anomalies),
           lastAnomalies: Array.isArray(st.lastAnomalies) ? st.lastAnomalies.slice(0, 6) : [],
@@ -230,6 +243,7 @@ export function normalizeSample(raw, now = Date.now()) {
     rulesSkipped: posInt(m.rulesSkipped),
     varsMapped: posInt(m.varsMapped),
     shadowRoots: posInt(m.shadowRoots),
+    shadowSheetsReused: posInt(m.shadowSheetsReused),
     inlineTouched: posInt(m.inlineTouched),
     iconsInverted: posInt(m.iconsInverted),
     deltaBytes: posInt(m.deltaBytes),
@@ -257,6 +271,7 @@ function getOrCreateSite(state, host) {
       activeMaxInitMs: 0,
       sumSheetsMs: 0,
       sumInlineMs: 0,
+      sumRemoteMs: 0,
       sumDeltaBytes: 0,
       maxInlineTouched: 0,
       maxUpdateMs: 0,
@@ -264,7 +279,10 @@ function getOrCreateSite(state, host) {
       mutationPasses: 0,
       sheetsTotal: 0,
       sheetsCached: 0,
+      sheetsCrossOrigin: 0,
       sheetsFailed: 0,
+      shadowRoots: 0,
+      iconsInverted: 0,
       curtainTimeouts: 0,
       anomalies: 0,
       lastAnomalies: [],
@@ -329,6 +347,15 @@ export function recordSample(state, rawSample, now = Date.now()) {
   if (sample.maxUpdateMs > (t.maxUpdateMs || 0)) t.maxUpdateMs = sample.maxUpdateMs;
   t.sheetsTotal += sample.sheetsTotal;
   t.sheetsCached += sample.sheetsCached;
+  t.sheetsCrossOrigin = (t.sheetsCrossOrigin || 0) + sample.sheetsCrossOrigin;
+  t.sumRemoteMs = round2((t.sumRemoteMs || 0) + sample.remoteMs);
+  t.rulesScanned = (t.rulesScanned || 0) + sample.rulesScanned;
+  t.rulesRewritten = (t.rulesRewritten || 0) + sample.rulesRewritten;
+  t.rulesSkipped = (t.rulesSkipped || 0) + sample.rulesSkipped;
+  t.varsMapped = (t.varsMapped || 0) + sample.varsMapped;
+  t.shadowRoots = (t.shadowRoots || 0) + sample.shadowRoots;
+  t.shadowSheetsReused = (t.shadowSheetsReused || 0) + sample.shadowSheetsReused;
+  t.iconsInverted = (t.iconsInverted || 0) + sample.iconsInverted;
 
   // Update per-site aggregate (LRU by lastSeen)
   const site = getOrCreateSite(state, sample.host);
@@ -347,6 +374,7 @@ export function recordSample(state, rawSample, now = Date.now()) {
   }
   site.sumSheetsMs = round2(site.sumSheetsMs + sample.sheetsMs);
   site.sumInlineMs = round2(site.sumInlineMs + sample.inlineMs);
+  site.sumRemoteMs = round2((site.sumRemoteMs || 0) + sample.remoteMs);
   site.sumDeltaBytes += sample.deltaBytes;
   if (sample.inlineTouched > site.maxInlineTouched) site.maxInlineTouched = sample.inlineTouched;
   if (sample.maxUpdateMs > (site.maxUpdateMs || 0)) site.maxUpdateMs = sample.maxUpdateMs;
@@ -354,7 +382,10 @@ export function recordSample(state, rawSample, now = Date.now()) {
   site.mutationPasses = (site.mutationPasses || 0) + sample.mutationPasses;
   site.sheetsTotal += sample.sheetsTotal;
   site.sheetsCached += sample.sheetsCached;
+  site.sheetsCrossOrigin = (site.sheetsCrossOrigin || 0) + sample.sheetsCrossOrigin;
   site.sheetsFailed += sample.sheetsFailed;
+  site.shadowRoots = (site.shadowRoots || 0) + sample.shadowRoots;
+  site.iconsInverted = (site.iconsInverted || 0) + sample.iconsInverted;
   if (sample.curtainTimedOut) site.curtainTimeouts += 1;
   if (sample.anomalies.length > 0) {
     site.anomalies += 1;
@@ -531,13 +562,19 @@ export function buildTelemetryReport(state, opts = 12) {
       activeMaxInitMs: s.activeMaxInitMs || 0,
       avgSheetsMs: s.visits > 0 ? round2(s.sumSheetsMs / s.visits) : 0,
       avgInlineMs: s.visits > 0 ? round2(s.sumInlineMs / s.visits) : 0,
+      avgRemoteMs: s.visits > 0 ? round2((s.sumRemoteMs || 0) / s.visits) : 0,
       avgDeltaBytes: s.visits > 0 ? Math.round(s.sumDeltaBytes / s.visits) : 0,
       maxInlineTouched: s.maxInlineTouched,
       maxUpdateMs: s.maxUpdateMs || 0,
       totalUpdateMs: s.totalUpdateMs || 0,
       mutationPasses: s.mutationPasses || 0,
       cacheHitPct: s.sheetsTotal > 0 ? round2((s.sheetsCached / s.sheetsTotal) * 100) : 0,
+      sheetsTotal: s.sheetsTotal || 0,
+      sheetsCached: s.sheetsCached || 0,
+      sheetsCrossOrigin: s.sheetsCrossOrigin || 0,
       sheetsFailed: s.sheetsFailed,
+      shadowRoots: s.shadowRoots || 0,
+      iconsInverted: s.iconsInverted || 0,
       curtainTimeouts: s.curtainTimeouts,
       anomalies: s.anomalies,
       lastAnomalies: s.lastAnomalies || [],
@@ -571,12 +608,80 @@ export function buildTelemetryReport(state, opts = 12) {
     recentVisits = recentVisits.filter((r) => (r.ts || 0) >= filterSince);
   }
 
-  return {
-    version: state.version,
-    lastVersion: state.lastVersion || '',
-    startedAt: state.startedAt,
-    updatedAt: state.updatedAt,
-    summary: {
+  const hasFilter = Boolean(filterVersion || filterSince > 0);
+  let summary;
+  if (hasFilter) {
+    let fVisits = 0, fActive = 0, fNativeDark = 0, fDisabled = 0, fFilter = 0;
+    let fSumInit = 0, fMaxInit = 0, fActiveSumInit = 0, fActiveMaxInit = 0;
+    let fMaxUpdate = 0, fUserDisabled = 0, fUserFilter = 0;
+    let fSheetsTotal = 0, fSheetsCached = 0, fSheetsXOrigin = 0;
+    let fAnomalies = 0, fErrors = 0, fRemoteFailed = 0, fCurtainTimeouts = 0;
+    let fShadowRoots = 0, fIconsInverted = 0, fSumRemote = 0;
+    const fBuckets = [0, 0, 0, 0, 0, 0, 0];
+    for (const s of siteList) {
+      fVisits += s.visits;
+      fActive += s.activeVisits;
+      if (s.lastStatus === 'paused-native-dark') fNativeDark += Math.max(0, s.visits - s.activeVisits);
+      else fDisabled += Math.max(0, s.visits - s.activeVisits);
+      fSumInit += s.avgInitMs * s.visits;
+      if (s.maxInitMs > fMaxInit) fMaxInit = s.maxInitMs;
+      fActiveSumInit += s.activeAvgInitMs * s.activeVisits;
+      if (s.activeMaxInitMs > fActiveMaxInit) fActiveMaxInit = s.activeMaxInitMs;
+      if (s.maxUpdateMs > fMaxUpdate) fMaxUpdate = s.maxUpdateMs;
+      fUserDisabled += s.userDisabled;
+      fUserFilter += s.userFilter;
+      fSheetsTotal += s.sheetsTotal;
+      fSheetsCached += s.sheetsCached;
+      fSheetsXOrigin += s.sheetsCrossOrigin;
+      fAnomalies += s.anomalies;
+      fErrors += s.errors;
+      fRemoteFailed += s.sheetsFailed;
+      fCurtainTimeouts += s.curtainTimeouts;
+      fShadowRoots += s.shadowRoots;
+      fIconsInverted += s.iconsInverted;
+      fSumRemote += s.avgRemoteMs * s.visits;
+    }
+    for (const r of recentVisits) {
+      if (r.status === 'active') {
+        if (r.mode === 'filter') fFilter += 1;
+        fBuckets[bucketIndex(posNum(r.initMs))] += 1;
+      }
+    }
+    summary = {
+      filtered: true,
+      visits: fVisits,
+      uniqueSites: siteList.length,
+      active: fActive,
+      nativeDark: fNativeDark,
+      disabled: fDisabled,
+      filter: fFilter,
+      avgInitMs: fVisits > 0 ? round2(fSumInit / fVisits) : 0,
+      maxInitMs: fMaxInit,
+      activeAvgInitMs: fActive > 0 ? round2(fActiveSumInit / fActive) : 0,
+      activeMaxInitMs: fActiveMaxInit,
+      p50InitMs: estimatePercentile(fBuckets, 0.5),
+      p95InitMs: estimatePercentile(fBuckets, 0.95),
+      avgRemoteMs: fVisits > 0 ? round2(fSumRemote / fVisits) : 0,
+      postLoadUpdates: 0,
+      maxUpdateMs: fMaxUpdate,
+      userDisabled: fUserDisabled,
+      userFilter: fUserFilter,
+      cacheHitPct: fSheetsTotal > 0 ? round2((fSheetsCached / fSheetsTotal) * 100) : 0,
+      anomalies: fAnomalies,
+      errors: fErrors,
+      remoteFailed: fRemoteFailed,
+      curtainTimeouts: fCurtainTimeouts,
+      sheetsCrossOrigin: fSheetsXOrigin,
+      rulesScanned: 0,
+      rulesRewritten: 0,
+      rulesSkipped: 0,
+      varsMapped: 0,
+      shadowRoots: fShadowRoots,
+      shadowSheetsReused: 0,
+      iconsInverted: fIconsInverted,
+    };
+  } else {
+    summary = {
       visits: t.visits,
       uniqueSites: siteList.length,
       active: t.active,
@@ -589,6 +694,7 @@ export function buildTelemetryReport(state, opts = 12) {
       activeMaxInitMs: t.activeMaxInitMs || 0,
       p50InitMs,
       p95InitMs,
+      avgRemoteMs: t.visits > 0 ? round2((t.sumRemoteMs || 0) / t.visits) : 0,
       postLoadUpdates: t.postLoadUpdates || 0,
       maxUpdateMs: t.maxUpdateMs || 0,
       userDisabled: t.userDisabled || 0,
@@ -598,7 +704,23 @@ export function buildTelemetryReport(state, opts = 12) {
       errors: t.errors,
       remoteFailed: t.remoteFailed,
       curtainTimeouts: t.curtainTimeouts,
-    },
+      sheetsCrossOrigin: t.sheetsCrossOrigin || 0,
+      rulesScanned: t.rulesScanned || 0,
+      rulesRewritten: t.rulesRewritten || 0,
+      rulesSkipped: t.rulesSkipped || 0,
+      varsMapped: t.varsMapped || 0,
+      shadowRoots: t.shadowRoots || 0,
+      shadowSheetsReused: t.shadowSheetsReused || 0,
+      iconsInverted: t.iconsInverted || 0,
+    };
+  }
+
+  return {
+    version: state.version,
+    lastVersion: state.lastVersion || '',
+    startedAt: state.startedAt,
+    updatedAt: state.updatedAt,
+    summary,
     slowestSites,
     recentErrors: recentErrors.slice(-20).reverse(),
     recentVisits: recentVisits.slice(-25).reverse(),

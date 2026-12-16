@@ -10,7 +10,7 @@ import {
 } from '../core/telemetry.js';
 import { api, storageGetKeys, storageSetObj } from './storage.js';
 
-const FLUSH_DELAY_MS = 30000;
+const FLUSH_DELAY_MS = 5000;
 const FLUSH_BATCH_SIZE = 8;
 
 let state = null;
@@ -144,6 +144,11 @@ export async function getTelemetryReport() {
   const st = await ensureLoaded();
   if (dirty) await flushNow();
   return buildTelemetryReport(st);
+}
+
+export async function flushTelemetryNow() {
+  if (!state || !dirty) return;
+  await flushNow();
 }
 
 export async function clearTelemetry() {

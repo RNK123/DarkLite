@@ -179,6 +179,16 @@ function findFirefoxProfiles() {
           activePaths.add(path.isAbsolute(rel) ? rel : path.join(root, rel));
         }
       }
+      // Also include all [Profile*] Path= entries (respecting IsRelative=0/1) so non-default profiles are never missed
+      for (const section of ini.split(/\r?\n(?=\[)/)) {
+        const pathMatch = /^Path=(.+)$/m.exec(section);
+        if (!pathMatch) continue;
+        const pVal = pathMatch[1].trim();
+        if (!pVal) continue;
+        const relMatch = /^IsRelative=(\d)$/m.exec(section);
+        const isRel = relMatch ? relMatch[1] !== '0' : !path.isAbsolute(pVal);
+        activePaths.add(isRel ? path.join(root, pVal) : pVal);
+      }
     }
     if (activePaths.size === 0) {
       for (const d of fs.readdirSync(root)) {
@@ -481,17 +491,26 @@ function main() {
     const errs = entry.report.recentErrors || [];
     const sites = (entry.report.slowestSites || []).slice(0, opts.top);
     const verSuffix = entry.report.lastVersion ? ` v${entry.report.lastVersion}` : '';
-    console.log(`\n=== DarkLite Telemetry [${entry.browser} / ${entry.profile}] (${entry.extId}${verSuffix}) ===`);
+    const filterTag = s.filtered ? ' [filtered]' : '';
+    console.log(`\n=== DarkLite Telemetry [${entry.browser} / ${entry.profile}] (${entry.extId}${verSuffix})${filterTag} ===`);
+    const filterStr = s.filter > 0 ? ` | Filter: ${s.filter}` : '';
+    const postUpdStr = s.postLoadUpdates > 0 ? ` | PostLoadUpd: ${s.postLoadUpdates}` : '';
     console.log(
-      `  Visits: ${s.visits ?? 0} (${s.uniqueSites ?? 0} sites) | Active: ${s.active ?? 0} | NativeDark: ${s.nativeDark ?? 0} | Disabled: ${s.disabled ?? 0}`
+      `  Visits: ${s.visits ?? 0} (${s.uniqueSites ?? 0} sites) | Active: ${s.active ?? 0} | NativeDark: ${s.nativeDark ?? 0} | Disabled: ${s.disabled ?? 0}${filterStr}`
     );
     const activeInitStr = s.activeAvgInitMs > 0
       ? `Active init: avg=${s.activeAvgInitMs}ms p50=${s.p50InitMs}ms p95=${s.p95InitMs}ms max=${s.activeMaxInitMs}ms`
       : `Init: avg=${s.avgInitMs ?? 0}ms max=${s.maxInitMs ?? 0}ms`;
-    console.log(`  ${activeInitStr} | MaxUpdate: ${s.maxUpdateMs ?? 0}ms`);
+    const remoteStr = s.avgRemoteMs > 0 ? ` | AvgRemote: ${s.avgRemoteMs}ms` : '';
+    console.log(`  ${activeInitStr} | MaxUpdate: ${s.maxUpdateMs ?? 0}ms${postUpdStr}${remoteStr}`);
     console.log(
       `  Cache hit: ${s.cacheHitPct ?? 0}% | Anomalies: ${s.anomalies ?? 0} | Errors: ${s.errors ?? 0} | RemoteFailed: ${s.remoteFailed ?? 0} | CurtainTimeouts: ${s.curtainTimeouts ?? 0} | UserDisabled: ${s.userDisabled ?? 0} | UserFilter: ${s.userFilter ?? 0}`
     );
+    if ((s.rulesScanned || 0) > 0 || (s.shadowRoots || 0) > 0 || (s.iconsInverted || 0) > 0 || (s.sheetsCrossOrigin || 0) > 0) {
+      console.log(
+        `  Engine: rules=${s.rulesRewritten ?? 0}/${s.rulesScanned ?? 0} (skip=${s.rulesSkipped ?? 0}) | vars=${s.varsMapped ?? 0} | xorigin=${s.sheetsCrossOrigin ?? 0} | shadow=${s.shadowRoots ?? 0} (reused=${s.shadowSheetsReused ?? 0}) | icons=${s.iconsInverted ?? 0}`
+      );
+    }
     if (errs.length > 0) {
       console.log(`  Recent errors (${errs.length}):`);
       for (const e of errs.slice(0, 10)) {

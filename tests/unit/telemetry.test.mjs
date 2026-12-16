@@ -208,6 +208,57 @@ test('active-only init metrics, p50/p95 buckets, version filter, post-load delta
   const v149 = buildTelemetryReport(st, { topN: 10, version: '1.4.9', since: 3000 });
   assert.ok(v149.slowestSites.every((s) => s.lastVersion === '1.4.9'));
   assert.equal(v149.slowestSites.find((s) => s.host === 'github.com'), undefined);
+  assert.equal(v149.summary.filtered, true);
+  assert.equal(v149.summary.visits, 2);
+  assert.equal(v149.summary.active, 2);
+  assert.equal(v149.summary.nativeDark, 0);
+  assert.equal(v149.summary.activeAvgInitMs, 50);
+  assert.equal(v149.summary.userDisabled, 1);
+  assert.equal(v149.summary.userFilter, 1);
+});
+
+test('aggregates engine detail counters (rules, vars, shadow, icons, remoteMs) and preserves them on hydrate', () => {
+  const st = createEmptyTelemetry(1000);
+  recordSample(st, {
+    host: 'complex.app',
+    v: '1.4.13',
+    status: 'active',
+    mode: 'dynamic',
+    metrics: {
+      initMs: 18,
+      sheetsMs: 9,
+      inlineMs: 4,
+      remoteMs: 12.5,
+      sheetsTotal: 5,
+      sheetsCached: 2,
+      sheetsCrossOrigin: 2,
+      rulesScanned: 1200,
+      rulesRewritten: 450,
+      rulesSkipped: 750,
+      varsMapped: 64,
+      shadowRoots: 7,
+      shadowSheetsReused: 5,
+      iconsInverted: 11,
+      deltaBytes: 24_000,
+    },
+  }, 4000);
+
+  const hydrated = hydrateTelemetry(JSON.parse(JSON.stringify(st)), 5000);
+  const report = buildTelemetryReport(hydrated);
+  assert.equal(report.summary.avgRemoteMs, 12.5);
+  assert.equal(report.summary.sheetsCrossOrigin, 2);
+  assert.equal(report.summary.rulesScanned, 1200);
+  assert.equal(report.summary.rulesRewritten, 450);
+  assert.equal(report.summary.rulesSkipped, 750);
+  assert.equal(report.summary.varsMapped, 64);
+  assert.equal(report.summary.shadowRoots, 7);
+  assert.equal(report.summary.shadowSheetsReused, 5);
+  assert.equal(report.summary.iconsInverted, 11);
+  const site = report.slowestSites[0];
+  assert.equal(site.avgRemoteMs, 12.5);
+  assert.equal(site.sheetsCrossOrigin, 2);
+  assert.equal(site.shadowRoots, 7);
+  assert.equal(site.iconsInverted, 11);
 });
 
 test('impact ranking puts chronic anomaly sites above mostly-clean sites with one stale spike', () => {

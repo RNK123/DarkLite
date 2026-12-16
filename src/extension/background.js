@@ -11,7 +11,7 @@ import { mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.j
 import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
 import /*@lazy*/ { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
-import /*@lazy*/ { ingestTelemetryEvent, ingestTelemetryUpdate, trackConfigUserSignals, recordBackgroundError, getTelemetryReport, clearTelemetry } from './bg-telemetry.js';
+import /*@lazy*/ { ingestTelemetryEvent, ingestTelemetryUpdate, trackConfigUserSignals, recordBackgroundError, getTelemetryReport, clearTelemetry, flushTelemetryNow } from './bg-telemetry.js';
 import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
 
 try {
@@ -893,3 +893,4 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   return false;
 });
+api.runtime?.onSuspend?.addListener?.(() => { flushTelemetryNow().catch(() => {}); });

@@ -1067,5 +1067,63 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
     const hatchRgb = m ? parseColor(m[1]) : null;
     assert.ok(hatchRgb && relativeLuminance(hatchRgb[0], hatchRgb[1], hatchRgb[2]) > 0.5,
       `Crosshatch lines should stay light & legible, got ${hatchImg}`);
+
+    // 3. Background-image-only checkerboard swatch ("No publicly available API": no inline background-color!)
+    const checkerStyle = makeMockStyle({
+      'background-image': 'repeating-conic-gradient(#a0a0a0 0% 25%, transparent 0% 50%)',
+      'background-size': '6px 6px',
+    });
+    const checkerEl = {
+      tagName: 'DIV',
+      nodeType: 1,
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      className: 'mt-1 flex-shrink-0 w-4 h-3 rounded-sm bg-neutral-100',
+      isConnected: true,
+      childElementCount: 0,
+      firstChild: null,
+      textContent: '',
+      style: checkerStyle,
+      getAttribute(k) { return k === 'style' ? checkerStyle.toCssText() : null; },
+    };
+    inline._processInlineStyle(checkerEl);
+    const checkerImg = checkerStyle.getPropertyValue('background-image');
+    const cm = checkerImg.match(/(#[0-9a-f]{3,6}|rgb\([^)]+\))/i);
+    const checkerRgb = cm ? parseColor(cm[1]) : null;
+    assert.ok(checkerRgb && relativeLuminance(checkerRgb[0], checkerRgb[1], checkerRgb[2]) > 0.35,
+      `Background-image-only checkerboard swatch must stay light & legible via ROLE.TEXT, got ${checkerImg}`);
+  });
+
+  it('runs scanInvertedControls() inside removeEarlyCurtain() AFTER dropping curtainSheet so !isVeilActive() is true', async () => {
+    const { DarkLiteEngine } = await import('../../src/core/engine.js');
+    const curtainSheet = { replaceSync() {} };
+    let scanCalls = 0;
+    let veilActiveDuringScan = null;
+    const doc = {
+      body: { tagName: 'BODY', nodeType: 1, isConnected: true },
+      adoptedStyleSheets: [curtainSheet],
+      getElementById: () => null,
+    };
+    const eng = Object.create(DarkLiteEngine.prototype);
+    eng.doc = doc;
+    eng.win = {};
+    eng.active = true;
+    eng.mode = 'dynamic';
+    eng.curtainSheet = curtainSheet;
+    eng.curtainEl = null;
+    eng.curtainRemoved = false;
+    eng.curtainTimer = 0;
+    eng.pendingUiIconScan = false;
+    eng._claimBootCurtain = () => null;
+    eng._removeAdoptedSheet = (s) => { doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(x => x !== s); };
+    eng._hasActiveVeil = () => !!(eng.curtainSheet || eng.curtainEl);
+    eng.inlineEngine = {
+      scanInvertedControls() {
+        scanCalls++;
+        veilActiveDuringScan = eng._hasActiveVeil();
+      },
+    };
+    eng.removeEarlyCurtain();
+    assert.equal(scanCalls, 1, 'removeEarlyCurtain must run scanInvertedControls synchronously');
+    assert.equal(veilActiveDuringScan, false, 'curtainSheet must already be removed when scanInvertedControls runs');
   });
 });

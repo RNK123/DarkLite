@@ -264,8 +264,10 @@ export const inlineUiIconMethods = {
       }
     }
 
-    // (g) Empty dark circular indicator dots outside UI chrome (e.g. timeline bullets `w-3 h-3 rounded-full bg-brand-plum`)
-    this._scanDarkIndicatorDots(scope, surfaceCache, writes, deadline);
+    // (g) Empty dark circular indicator dots & chromatic swatches outside UI chrome
+    // (e.g. timeline bullets `w-3 h-3 rounded-full bg-brand-plum`, legend squares `w-4 h-4 bg-brand-yellow`).
+    // Give this pass its own bounded budget so heavy UI chrome scans never starve it!
+    this._scanDarkIndicatorDots(scope, surfaceCache, writes, performance.now() + 4.5, 0);
 
     // Flush batched DOM mutations in one write phase (zero interleaved style recalculations!)
     for (let i = 0; i < writes.length; i++) {
@@ -297,15 +299,19 @@ export const inlineUiIconMethods = {
     return false;
   },
 
-  _scanDarkIndicatorDots(scope, surfaceCache, writes, deadline) {
+  _scanDarkIndicatorDots(scope, surfaceCache, writes, deadline, _slice = 0) {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
     if (deadline > 0 && performance.now() >= deadline) return;
     const dots = scope.querySelectorAll(INDICATOR_DOT_SELECTOR);
     if (!dots.length) return;
     let dotChecks = 0;
-    const maxIter = Math.min(dots.length, 1500);
+    let hitBudget = false;
+    const maxIter = Math.min(dots.length, 2000);
     for (let i = 0; i < maxIter; i++) {
-      if (dotChecks >= 300 || (deadline > 0 && (i & 31) === 31 && performance.now() >= deadline)) break;
+      if (dotChecks >= 300 || (deadline > 0 && (i & 31) === 31 && performance.now() >= deadline)) {
+        hitBudget = true;
+        break;
+      }
       const el = dots[i];
       if (!el || !el.isConnected || el.childElementCount > 0 || el.firstChild) continue;
       if (this.checkedDots && this.checkedDots.has(el)) continue;
@@ -349,6 +355,17 @@ export const inlineUiIconMethods = {
       if (targetBg && targetBg !== cs.backgroundColor) {
         writeUiProp(this, writes, el, 'background-color', targetBg);
       }
+    }
+    if (hitBudget && _slice < 4 && scope.isConnected && typeof setTimeout === 'function') {
+      setTimeout(() => {
+        if (!scope.isConnected || !this.transformer) return;
+        const contWrites = [];
+        this._scanDarkIndicatorDots(scope, new Map(), contWrites, performance.now() + 4.5, _slice + 1);
+        for (let j = 0; j < contWrites.length; j++) {
+          const w = contWrites[j];
+          if (w[0] === 0) this._writeInlineProp(w[1], w[2], w[3], w[4]);
+        }
+      }, 16);
     }
   },
 

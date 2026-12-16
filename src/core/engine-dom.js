@@ -29,6 +29,7 @@ const SELECTION_WATCH_ATTRS = new Set([
   'aria-selected', 'aria-current', 'aria-pressed', 'aria-checked',
   'data-state', 'data-active', 'data-selected',
 ]);
+const DARK_PILL_CLASS_RE = /\bbg-(?:black|zinc-9|neutral-9|gray-9|slate-9)\b/;
 const NON_ACTIVE_DATA_STATES = new Set([
   'closed', 'inactive', 'off', 'unchecked',
 ]);
@@ -541,6 +542,14 @@ export const domMethods = {
               skipBackdrops = true;
             }
             if (scope) {
+              const elCls = typeof el.className === 'string' ? el.className : '';
+              if (
+                el.getAttribute('data-dl-inv-ctrl') === '1' ||
+                (elCls.indexOf('bg-') !== -1 && DARK_PILL_CLASS_RE.test(elCls))
+              ) {
+                if (!this.pendingUrgentInvCtrls) this.pendingUrgentInvCtrls = [];
+                if (this.pendingUrgentInvCtrls.length < 8) this.pendingUrgentInvCtrls.push(scope);
+              }
               if (skipBackdrops) {
                 if (!uiControlTargets) uiControlTargets = new Set();
                 if (uiControlTargets.size < 8) uiControlTargets.add(scope);
@@ -634,6 +643,11 @@ export const domMethods = {
               if (tag === 'IMG' && this.inlineEngine) {
                 this.inlineEngine.checkImage(n);
               }
+              const nCls = typeof n.className === 'string' ? n.className : '';
+              if (nCls.indexOf('bg-') !== -1 && DARK_PILL_CLASS_RE.test(nCls)) {
+                if (!this.pendingUrgentInvCtrls) this.pendingUrgentInvCtrls = [];
+                if (this.pendingUrgentInvCtrls.length < 8) this.pendingUrgentInvCtrls.push(n);
+              }
               this.pendingInlineNodes.push(n);
               if (!NON_SHADOW_TAGS.has(tag) && n.shadowRoot) this.pendingShadowRoots.push(n.shadowRoot);
               // Single combined QSA pass for nested <style>, <link rel="stylesheet">, and <iframe>
@@ -681,6 +695,7 @@ export const domMethods = {
         this.pendingSheetSync ||
         this.pendingInlineNodes.length > 0 ||
         (this.pendingAttrNodes && this.pendingAttrNodes.length > 0) ||
+        (this.pendingUrgentInvCtrls && this.pendingUrgentInvCtrls.length > 0) ||
         this.pendingShadowRoots.length > 0
       ) {
         // Flush in a coalesced microtask BEFORE browser paints this frame (eliminates 1-frame white flash!)
@@ -805,6 +820,7 @@ export const domMethods = {
       this.pendingSheetSync = false;
       this.pendingInlineNodes.length = 0;
       if (this.pendingAttrNodes) this.pendingAttrNodes.length = 0;
+      if (this.pendingUrgentInvCtrls) this.pendingUrgentInvCtrls.length = 0;
       this.pendingShadowRoots.length = 0;
       return;
     }
@@ -853,6 +869,12 @@ export const domMethods = {
     }
 
     this._flushVarSheet();
+    if (this.pendingUrgentInvCtrls && this.pendingUrgentInvCtrls.length > 0 && this.inlineEngine && !this._hasActiveVeil()) {
+      const urgentInv = this.pendingUrgentInvCtrls.splice(0);
+      if (typeof this.inlineEngine.scanInvertedControls === 'function') {
+        this.inlineEngine.scanInvertedControls(urgentInv);
+      }
+    }
     if (sheetsSynced && this._lastSyncMajor !== false) this._scheduleUiIconScan(this.doc.body);
     const updateElapsed = Math.round((performance.now() - t0) * 100) / 100;
     this.metrics.lastUpdateMs = updateElapsed;

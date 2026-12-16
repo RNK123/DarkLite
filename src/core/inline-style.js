@@ -170,6 +170,7 @@ export const inlineStyleMethods = {
     let hasBgClip = false;
     let hasMask = false;
     let hasBgOrShadow = false;
+    let hasBgImg = false;
     for (let i = 0; i < len; i++) {
       const p = style[i];
       props[i] = p;
@@ -179,6 +180,8 @@ export const inlineStyleMethods = {
         hasColorOrVar = true;
         if (p === 'background-color' || p === 'background' || p === 'box-shadow' || p === '-webkit-box-shadow') {
           hasBgOrShadow = true;
+        } else if (p === 'background-image') {
+          hasBgImg = true;
         }
       } else if (p === 'background-clip' || p === '-webkit-background-clip') {
         hasBgClip = true;
@@ -214,7 +217,7 @@ export const inlineStyleMethods = {
       }
     }
     const isThinBar = !isSvg && !isMaskIcon && hasBgOrShadow && this._isInlineThinBar(el, style);
-    const isSmallSwatch = !isSvg && !isMaskIcon && !isThinBar && hasBgOrShadow && this._isSmallLegendSwatch(el, style);
+    const isSmallSwatch = !isSvg && !isMaskIcon && !isThinBar && (hasBgOrShadow || hasBgImg) && this._isSmallLegendSwatch(el, style);
     const inLightZone = hasLightZones &&
       !!(el.closest && el.closest('[data-dl-on-light="1"],[data-dl-inv-ctrl="1"]'));
 

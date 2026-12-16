@@ -355,11 +355,6 @@ export const curtainMethods = {
       this._dropBootCurtain(strayBoot);
     }
     if (this.curtainRemoved && !this.curtainSheet && !this.curtainEl) return;
-    if (this.active && this.mode === 'dynamic' && this.doc.body && !this._hasActiveVeil()) {
-      if (this.inlineEngine && typeof this.inlineEngine.scanInvertedControls === 'function') {
-        this.inlineEngine.scanInvertedControls([this.doc.body]);
-      }
-    }
     if (this.curtainSheet && typeof this.curtainSheet.replaceSync === 'function') {
       const target = this.curtainSheet;
       this.curtainSheet = null;
@@ -373,6 +368,13 @@ export const curtainMethods = {
     const el = this.doc.getElementById(CURTAIN_ID);
     if (el) el.remove();
     this.curtainRemoved = true;
+    // Scan inverted monochrome pills synchronously right after dropping the curtain (same turn, BEFORE paint!)
+    // so active `bg-black text-white` pills never flash black on first post-curtain paint.
+    if (this.active && this.mode === 'dynamic' && this.doc.body && !this._hasActiveVeil()) {
+      if (this.inlineEngine && typeof this.inlineEngine.scanInvertedControls === 'function') {
+        this.inlineEngine.scanInvertedControls([this.doc.body]);
+      }
+    }
     if (this.active && this.mode === 'dynamic' && this.pendingUiIconScan && !this._hasActiveVeil()) {
       this._scheduleUiIconScan(this.doc.body);
     }

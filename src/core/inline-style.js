@@ -214,6 +214,7 @@ export const inlineStyleMethods = {
       }
     }
     const isThinBar = !isSvg && !isMaskIcon && hasBgOrShadow && this._isInlineThinBar(el, style);
+    const isSmallSwatch = !isSvg && !isMaskIcon && !isThinBar && hasBgOrShadow && this._isSmallLegendSwatch(el, style);
     const inLightZone = hasLightZones &&
       !!(el.closest && el.closest('[data-dl-on-light="1"],[data-dl-inv-ctrl="1"]'));
 
@@ -320,6 +321,16 @@ export const inlineStyleMethods = {
         }
       } else if (isThinBar && (prop === 'box-shadow' || prop === '-webkit-box-shadow') && this._isStackedDarkBarShadow(curVal)) {
         effRole = ROLE.TEXT;
+      } else if (isSmallSwatch && (prop === 'background-color' || prop === 'background-image' || prop === 'background')) {
+        if (prop === 'background-image' || prop === 'background') {
+          if (curVal.indexOf('repeating-') !== -1) effRole = ROLE.TEXT;
+        } else {
+          const sp = parseColor(curVal.trim());
+          if (sp && sp[3] > 0.25 && relativeLuminance(sp[0], sp[1], sp[2]) < 0.35) {
+            const bgImg = style.getPropertyValue('background-image') || '';
+            effRole = bgImg.indexOf('repeating-') !== -1 ? ROLE.BORDER : ROLE.TEXT;
+          }
+        }
       }
       if (svgTextHasLightStrokeHalo && prop === 'stroke') {
         effRole = ROLE.BG;
@@ -424,6 +435,21 @@ export const inlineStyleMethods = {
     if (fc === null) return false;
     if (fc.nodeType === 3 && fc.data.length > 0 && (fc.data.charCodeAt(0) > 32 || fc.data.trim().length > 0)) return true;
     return el.childElementCount > 0;
+  },
+
+  _isSmallLegendSwatch(el, style) {
+    if (!el || (el.tagName !== 'DIV' && el.tagName !== 'SPAN')) return false;
+    if (el.childElementCount > 0) return false;
+    if (el.textContent && el.textContent.trim().length > 0) return false;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (/\bw-[2-6]\b/.test(cls) && /\bh-[2-6]\b/.test(cls)) return true;
+    const bgImg = style.getPropertyValue('background-image') || '';
+    if (bgImg.indexOf('repeating-') !== -1) {
+      const w = el.offsetWidth || 0;
+      const h = el.offsetHeight || 0;
+      if (w >= 4 && w <= 28 && h >= 4 && h <= 28) return true;
+    }
+    return false;
   },
 
   _isInlineThinBar(el, style) {

@@ -355,6 +355,11 @@ export const curtainMethods = {
       this._dropBootCurtain(strayBoot);
     }
     if (this.curtainRemoved && !this.curtainSheet && !this.curtainEl) return;
+    if (this.active && this.mode === 'dynamic' && this.doc.body && !this._hasActiveVeil()) {
+      if (this.inlineEngine && typeof this.inlineEngine.scanInvertedControls === 'function') {
+        this.inlineEngine.scanInvertedControls([this.doc.body]);
+      }
+    }
     if (this.curtainSheet && typeof this.curtainSheet.replaceSync === 'function') {
       const target = this.curtainSheet;
       this.curtainSheet = null;

@@ -1021,4 +1021,51 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
     inline._processInlineStyle(cardEl);
     assert.equal(cardWrites, 0, 'Unchanged inline shadow var must not be re-written when unrelated style properties update');
   });
+
+  it('keeps small inline legend swatches (solid, striped, crosshatch) readable instead of crushing them to dark grey', () => {
+    const inline = new InlineEngine(tr, null, { smartIcons: false });
+
+    // 1. Solid mid-grey swatch ("Successes": rgb(125,125,125))
+    const solidStyle = makeMockStyle({ 'background-color': 'rgb(125, 125, 125)' });
+    const solidEl = {
+      tagName: 'DIV',
+      nodeType: 1,
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      className: 'mt-1 flex-shrink-0 w-4 h-3 rounded-sm bg-neutral-100',
+      isConnected: true,
+      childElementCount: 0,
+      firstChild: null,
+      textContent: '',
+      style: solidStyle,
+      getAttribute(k) { return k === 'style' ? solidStyle.toCssText() : null; },
+    };
+    inline._processInlineStyle(solidEl);
+    const solidOut = parseColor(solidStyle.getPropertyValue('background-color'));
+    assert.ok(solidOut && relativeLuminance(solidOut[0], solidOut[1], solidOut[2]) > 0.25,
+      `Solid legend swatch should stay clearly visible on dark bg, got ${solidStyle.getPropertyValue('background-color')}`);
+
+    // 2. Crosshatch swatch ("Trusted-access model": bg rgb(125,125,125) + repeating-linear-gradient rgb(195,195,195))
+    const hatchStyle = makeMockStyle({
+      'background-color': 'rgb(125, 125, 125)',
+      'background-image': 'repeating-linear-gradient(45deg, rgb(195, 195, 195) 0 1px, transparent 1px 4px)',
+    });
+    const hatchEl = {
+      tagName: 'DIV',
+      nodeType: 1,
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      className: 'mt-1 flex-shrink-0 w-4 h-3 rounded-sm bg-neutral-100',
+      isConnected: true,
+      childElementCount: 0,
+      firstChild: null,
+      textContent: '',
+      style: hatchStyle,
+      getAttribute(k) { return k === 'style' ? hatchStyle.toCssText() : null; },
+    };
+    inline._processInlineStyle(hatchEl);
+    const hatchImg = hatchStyle.getPropertyValue('background-image');
+    const m = hatchImg.match(/(#[0-9a-f]{3,6}|rgb\([^)]+\))/i);
+    const hatchRgb = m ? parseColor(m[1]) : null;
+    assert.ok(hatchRgb && relativeLuminance(hatchRgb[0], hatchRgb[1], hatchRgb[2]) > 0.5,
+      `Crosshatch lines should stay light & legible, got ${hatchImg}`);
+  });
 });

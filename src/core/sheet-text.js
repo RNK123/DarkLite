@@ -22,7 +22,9 @@ import {
   DF_BORDER_SIDE_MULTI,
   DF_COLOR_SCHEME,
   DF_URL,
+  DF_BLEND,
 } from './css-text-parser.js';
+import { appendMediaBlendReset } from './sheet-blend.js';
 import {
   BORDER_SIDE_ALL_PROPS,
   BORDER_SIDE_IDX,
@@ -77,8 +79,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
   }
   const seen = (opts && opts.seen) || { bg: false, bgImg: false, bgImgNone: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
   const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0 };
+  const extraRules = [];
 
-  function emitDecls(decls, fullSel, wrappers, gFlags = 0, dFlags = -1, varUseCb = onVarUse) {
+  function emitDecls(decls, fullSel, wrappers, gFlags = 0, dFlags = -1, varUseCb = onVarUse, rawSel = fullSel, isNested = false) {
     const nDecls = decls.length;
     if (nDecls === 0) return '';
 
@@ -124,6 +127,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         if (prop === 'color-scheme') {
           if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(d[1])) body += `color-scheme:dark${d[2] ? '!important' : ''};`;
+          continue;
+        }
+        if (prop === 'mix-blend-mode') {
+          body += appendMediaBlendReset(d[1], d[2], fullSel, rawSel, isNested, extraRules);
           continue;
         }
         if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(d[1])) {
@@ -242,6 +249,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(val)) body += `color-scheme:dark${imp ? '!important' : ''};`;
         continue;
       }
+      if (prop === 'mix-blend-mode') {
+        body += appendMediaBlendReset(val, imp, fullSel, rawSel, isNested, extraRules);
+        continue;
+      }
       if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
         if (varGraph && !isShadowVar(prop)) varGraph.addDef(sheetId, fullSel, wrappers, prop, val, imp);
         continue;
@@ -343,7 +354,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         continue;
       }
       if (node.t === 'd') {
-        const body = emitDecls(node.d, parentSel, wrappers, 0, node.f ?? 0);
+        const body = emitDecls(node.d, parentSel, wrappers, 0, node.f ?? 0, onVarUse, parentSel, true);
         if (body) parts.push(body);
         i++;
         continue;
@@ -351,11 +362,13 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       if (node.t === 'r') {
         stats.totalRules++;
         const fullSel = combineNestedSelector(parentSel, node.s);
-        const body = emitDecls(node.d, fullSel, wrappers, node.g || 0, node.f ?? 0);
+        const body = emitDecls(node.d, fullSel, wrappers, node.g || 0, node.f ?? 0, onVarUse, node.s, !!parentSel);
+        const extraOut = extraRules.length ? extraRules.splice(0).join('') : '';
         const childCss = node.c ? emitNodes(node.c, wrappers, fullSel) : '';
-        if (body || childCss) {
+        if (body || childCss || extraOut) {
           stats.rewrittenRules++;
-          parts.push(`${node.s}{${body}${childCss}}`);
+          if (body || childCss) parts.push(`${node.s}{${body}${childCss}}`);
+          if (extraOut) parts.push(extraOut);
         } else {
           stats.skippedRules++;
         }
@@ -504,7 +517,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         const canCacheBody = rawBody !== null &&
           !flatRes.hasVarDef &&
           flatRes.gFlags === 0 &&
-          (flatRes.dFlags & (DF_STROKE | DF_FILL | DF_COLOR_SCHEME | DF_URL)) === 0 &&
+          (flatRes.dFlags & (DF_STROKE | DF_FILL | DF_COLOR_SCHEME | DF_URL | DF_BLEND)) === 0 &&
           (!hasShadowOnly || !isNonCardShadowSelector(sel));
         let body;
         if (canCacheBody) {
@@ -533,22 +546,24 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             sharedBodyCache.set(detachSlice(rawBody), false);
           }
         } else {
-          body = emitDecls(flatRes.decls, sel, wrappers, flatRes.gFlags, flatRes.dFlags);
+          body = emitDecls(flatRes.decls, sel, wrappers, flatRes.gFlags, flatRes.dFlags, onVarUse, sel, false);
         }
-        if (body) {
+        const extraOut = extraRules.length ? extraRules.splice(0).join('') : '';
+        if (body || extraOut) {
           stats.rewrittenRules++;
-          return `${sel}{${body}}`;
+          return (body ? `${sel}{${body}}` : '') + extraOut;
         }
         stats.skippedRules++;
         return '';
       },
       emitParsedRule(selector, parsed, wrappers) {
         stats.totalRules++;
-        const body = emitDecls(parsed.decls, selector, wrappers, parsed.gFlags || 0, parsed.dFlags || 0);
+        const body = emitDecls(parsed.decls, selector, wrappers, parsed.gFlags || 0, parsed.dFlags || 0, onVarUse, selector, false);
+        const extraOut = extraRules.length ? extraRules.splice(0).join('') : '';
         const childCss = parsed.children ? emitNodes(parsed.children, wrappers, selector) : '';
-        if (body || childCss) {
+        if (body || childCss || extraOut) {
           stats.rewrittenRules++;
-          return `${selector}{${body}${childCss}}`;
+          return (body || childCss ? `${selector}{${body}${childCss}}` : '') + extraOut;
         }
         stats.skippedRules++;
         return '';

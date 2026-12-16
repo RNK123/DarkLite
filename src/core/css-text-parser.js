@@ -6,6 +6,7 @@
 import { PROP_ROLE } from './constants.js';
 import { mightBeColorVarValue } from './css-value.js';
 import { parseDimFlag, isPrefersDarkMedia, isForcedColorsOnlyMedia } from './sheet-decl.js';
+import { isDarkDestructiveBlend } from './sheet-blend.js';
 
 function skipStrOrComment(css, q, limit) {
   const ch = css.charCodeAt(q);
@@ -37,7 +38,7 @@ const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/i;
 // Declaration feature bitmask shared with sheet-engine.js
 export const DF_BG_CLIP = 1, DF_MASK = 2, DF_SHADOW = 4, DF_PAINT_ORDER = 8, DF_STROKE = 16;
 export const DF_FILL = 32, DF_BORDER_SIDE = 64, DF_BORDER_FULL = 128, DF_BORDER_COLOR = 256, DF_BG = 512, DF_BORDER_SIDE_MULTI = 1024;
-export const DF_COLOR_SCHEME = 2048, DF_URL = 4096;
+export const DF_COLOR_SCHEME = 2048, DF_URL = 4096, DF_BLEND = 8192;
 
 // Unified O(1) property lookup table for flat scanner:
 // positive = color decl (bits >> 4 = DF_* flag), -1 = width, -2 = height, -3 = meta prop
@@ -60,7 +61,7 @@ SCAN_PROP.set('text-emphasis', 1);
 CANON_PROP.set('text-emphasis', 'text-emphasis');
 SCAN_PROP.set('width', -1);
 SCAN_PROP.set('height', -2);
-for (const mp of ['background-clip', '-webkit-background-clip', 'paint-order', 'color-scheme', 'mask', 'mask-image', '-webkit-mask', '-webkit-mask-image']) {
+for (const mp of ['background-clip', '-webkit-background-clip', 'paint-order', 'color-scheme', 'mix-blend-mode', 'mask', 'mask-image', '-webkit-mask', '-webkit-mask-image']) {
   SCAN_PROP.set(mp, -3); CANON_PROP.set(mp, mp);
 }
 
@@ -96,7 +97,7 @@ function maybeScanProp(css, ps, pe) {
   if (c0 === 115) return (len === 6 || len === 10 || len === 15) && ((css.charCodeAt(ps + 1) | 32) === 116 || (css.charCodeAt(ps + 1) | 32) === 99); // stroke, stop-color, scrollbar-color
   if (c0 === 102) return (len === 4 && (css.charCodeAt(ps + 1) | 32) === 105) || (len === 11 && (css.charCodeAt(ps + 1) | 32) === 108); // fill, flood-color
   if (c0 === 111) return (len === 7 || len === 13) && (css.charCodeAt(ps + 1) | 32) === 117; // outline, outline-color
-  if (c0 === 109) return (len === 4 || len === 10) && (css.charCodeAt(ps + 1) | 32) === 97 && (css.charCodeAt(ps + 2) | 32) === 115; // mask, mask-image
+  if (c0 === 109) return ((len === 4 || len === 10) && (css.charCodeAt(ps + 1) | 32) === 97 && (css.charCodeAt(ps + 2) | 32) === 115) || (len === 14 && (css.charCodeAt(ps + 1) | 32) === 105 && (css.charCodeAt(ps + 2) | 32) === 120); // mask*, mix-blend-mode
   if (c0 === 112) return len === 11 && (css.charCodeAt(ps + 1) | 32) === 97; // paint-order
   if (c0 === 97) return len === 12 && (css.charCodeAt(ps + 1) | 32) === 99; // accent-color
   if (c0 === 108) return len === 14 && (css.charCodeAt(ps + 1) | 32) === 105; // lighting-color
@@ -122,7 +123,7 @@ function hasColorPropFast(css, start, end) {
       else if (c0 === 115) hit = c1 === 116 || c1 === 99; // stroke, stop-color, scrollbar-color
       else if (c0 === 102) hit = c1 === 105 || (c1 === 108 && (css.charCodeAt(pos + 2) | 32) === 111); // fill, flood-color
       else if (c0 === 111) hit = c1 === 117; // outline*
-      else if (c0 === 109) hit = c1 === 97 && (css.charCodeAt(pos + 2) | 32) === 115; // mask*
+      else if (c0 === 109) hit = (c1 === 97 && (css.charCodeAt(pos + 2) | 32) === 115) || (c1 === 105 && (css.charCodeAt(pos + 2) | 32) === 120); // mask*, mix-blend-mode
       else if (c0 === 112) hit = c1 === 97 && (css.charCodeAt(pos + 2) | 32) === 105; // paint-order
       else if (c0 === 97) hit = c1 === 99; // accent-color
       else if (c0 === 108) hit = c1 === 105 && (css.charCodeAt(pos + 2) | 32) === 103; // lighting-color
@@ -233,13 +234,14 @@ function pushMetaDecl(decls, prop, val, imp) {
   if ((prop === 'background-clip' || prop === '-webkit-background-clip') && lv === 'text') { decls.push([prop, 'text', imp]); return DF_BG_CLIP; }
   if (prop === 'paint-order' && lv.indexOf('stroke') !== -1) { decls.push([prop, lv, imp]); return DF_PAINT_ORDER; }
   if (prop === 'color-scheme') { if (lv.indexOf('light') !== -1) decls.push([prop, lv, imp]); return DF_COLOR_SCHEME; }
+  if (prop === 'mix-blend-mode') { if (isDarkDestructiveBlend(lv)) decls.push([prop, lv, imp]); return DF_BLEND; }
   if ((prop === 'mask' || prop === 'mask-image' || prop === '-webkit-mask' || prop === '-webkit-mask-image') &&
       MASK_ICON_VAL_RE.test(val) && lv.indexOf('gradient(') === -1) { decls.push(['_mask-icon', '1', false]); return DF_MASK; }
   return 0;
 }
 
 // Fast C++ Irregexp jump scanner for clean flat CSS segments (skips 100% of layout-only rules in native C++!).
-export const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
+export const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|mix-blend-mode\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
 
 function stripImportant(val) {
   if (val.length >= 10) {
@@ -890,10 +892,6 @@ export function scanCssText(css, streamHooks = null) {
     return { decls, children, dFlags, gFlags };
   }
 
-  if (streamHooks) {
-    const out = [];
-    parseBlock(0, n, [], out);
-    return { imports, layerStatements, css: out.join('') };
-  }
+  if (streamHooks) { const out = []; parseBlock(0, n, [], out); return { imports, layerStatements, css: out.join('') }; }
   return { imports, layerStatements, nodes: parseBlock(0, n) };
 }

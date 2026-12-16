@@ -11,6 +11,7 @@ import {
   mightBeColorVarValue,
 } from './css-value.js';
 import { getMaterialIconFilter } from './sheet-decl.js';
+import { isDarkDestructiveBlend } from './sheet-blend.js';
 import { LEGACY_COLOR_TAGS } from './inline-engine.js';
 
 const LEGACY_ATTR_PROPS = [
@@ -59,6 +60,7 @@ const PROP_TO_CAMEL = new Map([
   ['fill', 'fill'],
   ['stroke', 'stroke'],
   ['filter', 'filter'],
+  ['mix-blend-mode', 'mixBlendMode'],
 ]);
 
 export function applyCachedInlineWrites(el, writes) {
@@ -123,10 +125,11 @@ export const inlineStyleMethods = {
 
   _processInlineStyle(el, skipTrackedAdd = false, preRawStyle = undefined, preIsSvg = undefined) {
     const isSvg = preIsSvg !== undefined ? preIsSvg : (el.namespaceURI === 'http://www.w3.org/2000/svg');
+    const isMedia = !isSvg && (el.tagName === 'IMG' || el.tagName === 'PICTURE');
     const origMap = this.origStyles.get(el);
     const hasLightZones = (this._hasLightZone || this.invCtrlEls.size > 0 || this.onLightEls.size > 0) && this._hasLiveLightZones();
     let cacheKey = '';
-    if (!origMap && !isSvg && !hasLightZones) {
+    if (!origMap && !isSvg && !isMedia && !hasLightZones) {
       const rawAttr = preRawStyle !== undefined ? preRawStyle : (el.getAttribute('style') || '');
       if (!rawAttr) return;
       const hit = this._inlineStyleCache.get(rawAttr);
@@ -187,6 +190,8 @@ export const inlineStyleMethods = {
         hasBgClip = true;
       } else if (p === 'mask-image' || p === '-webkit-mask-image' || p === 'mask' || p === '-webkit-mask') {
         hasMask = true;
+      } else if (isMedia && p === 'mix-blend-mode') {
+        hasColorOrVar = true;
       }
     }
     if (!hasColorOrVar) {
@@ -261,6 +266,17 @@ export const inlineStyleMethods = {
               }
             }
           }
+        }
+        continue;
+      }
+
+      if (isMedia && prop === 'mix-blend-mode') {
+        const curVal = style.getPropertyValue(prop);
+        const prevRec = origMap ? origMap.get(prop) : undefined;
+        if ((!prevRec || prevRec.written !== curVal) && isDarkDestructiveBlend(curVal)) {
+          const curPrio = style.getPropertyPriority(prop);
+          this._writeInlineProp(el, prop, 'normal', curPrio, curVal, curPrio, true);
+          mutated = true;
         }
         continue;
       }

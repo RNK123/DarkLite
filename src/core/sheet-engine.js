@@ -41,6 +41,7 @@ import {
   doesBorderMatchBg,
 } from './sheet-decl.js';
 import { extractBgImageValue } from './sheet-url.js';
+import { appendMediaBlendReset } from './sheet-blend.js';
 import { buildBaseCss } from './sheet-base-css.js';
 
 export { buildBaseCss };
@@ -74,7 +75,7 @@ const F_DIM = 1024;
 const F_BG_CLIP = 2048;
 const F_MASK = 4096;
 const F_PAINT_ORDER = 8192;
-const F_COLOR_SCHEME = 16384;
+const F_COLOR_SCHEME = 16384, F_BLEND = 32768;
 const F_BORDER_MASK = F_BT | F_BR | F_BB | F_BL;
 const F_COMPLEX_MASK = F_BG_IMG | F_SHADOW | F_STROKE | F_FILL | F_BORDER_MASK | F_BG_CLIP | F_MASK | F_PAINT_ORDER;
 
@@ -95,6 +96,8 @@ for (const prop of PROP_ROLE.keys()) {
   CSSOM_PROP_CODE.set(prop, (fl << 1) | 1);
 }
 CSSOM_PROP_CODE.set('color-scheme', (F_COLOR_SCHEME << 1) | 1);
+CSSOM_PROP_CODE.set('mix-blend-mode', (F_BLEND << 1) | 1);
+const _cssomExtraRules = [];
 CSSOM_PROP_CODE.set('width', -F_DIM);
 CSSOM_PROP_CODE.set('height', -F_DIM);
 CSSOM_PROP_CODE.set('background-clip', -F_BG_CLIP);
@@ -225,7 +228,7 @@ function collectCssomMatchedProps(style) {
   return _cssomMatchOut;
 }
 
-function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, baseHref = '') {
+function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, baseHref = '', rawSel = selector, isNested = false) {
   // Fast path (~80% of matching rules): no shadows, gradients/bg-images, SVG, borders, masks, bg-clip, or bg+dim!
   // Kept tiny so V8/SpiderMonkey JIT-compile it immediately on cold page load.
   if ((flags & F_COMPLEX_MASK) === 0 && !((flags & F_DIM) && (flags & F_BG_COLOR))) {
@@ -249,11 +252,12 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
         }
         continue;
       }
+      if (prop === 'mix-blend-mode') { body += appendMediaBlendReset(style.getPropertyValue(prop), style.getPropertyPriority(prop) === 'important', selector, rawSel, isNested, _cssomExtraRules); continue; }
       const val = style.getPropertyValue(prop);
       if (val === '') {
         return compileCssomComplexDecl(
           style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags,
-          i, body, sawBgColorInitial, bgColorImp, baseHref
+          i, body, sawBgColorInitial, bgColorImp, baseHref, rawSel, isNested
         );
       }
       if (val === 'initial') {
@@ -285,10 +289,10 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
     }
     return body;
   }
-  return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, 0, '', false, false, baseHref);
+  return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, 0, '', false, false, baseHref, rawSel, isNested);
 }
 
-function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, startIdx = 0, initBody = '', initSawBgColorInitial = false, initBgColorImp = false, baseHref = '') {
+function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, startIdx = 0, initBody = '', initSawBgColorInitial = false, initBgColorImp = false, baseHref = '', rawSel = selector, isNested = false) {
   const hasBgColorProp = !!(flags & F_BG_COLOR);
   const hasBgImgProp = !!(flags & F_BG_IMG);
   const hasBg = hasBgColorProp || hasBgImgProp;
@@ -442,6 +446,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
       }
       continue;
     }
+    if (prop === 'mix-blend-mode') { body += appendMediaBlendReset(style.getPropertyValue(prop), style.getPropertyPriority(prop) === 'important', selector, rawSel, isNested, _cssomExtraRules); continue; }
 
     // Reuse pre-scanned property values without crossing back into C++/Xray CSSOM!
     let val;
@@ -772,12 +777,13 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
 
         let sel = null;
         let fullSel = '';
-        let body = '';
+        let body = '', extraOut = '';
         if (nMatched > 0) {
           sel = rule.selectorText || '';
           fullSel = sel ? combineNestedSelector(parentSel, sel) : '';
           if (fullSel) {
-            body = compileCssomStyleDecl(style, fullSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, curBaseHref);
+            body = compileCssomStyleDecl(style, fullSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, curBaseHref, sel, !!parentSel);
+            if (_cssomExtraRules.length) extraOut = _cssomExtraRules.splice(0).join('');
           }
         }
 
@@ -795,10 +801,11 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
           }
         }
 
-        if (body || nestedOut) {
+        if (body || nestedOut || extraOut) {
           if (sel === null) sel = rule.selectorText || '';
           stats.rewrittenRules++;
-          out.push(`${sel}{${body}${nestedOut}}`);
+          if (body || nestedOut) out.push(`${sel}{${body}${nestedOut}}`);
+          if (extraOut) out.push(extraOut);
         } else {
           stats.skippedRules++;
         }
@@ -867,7 +874,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         const st = rule.style;
         const { n: nm, f: fl } = collectCssomMatchedProps(st);
         if (nm > 0) {
-          const body = compileCssomStyleDecl(st, parentSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nm, fl, curBaseHref);
+          const body = compileCssomStyleDecl(st, parentSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nm, fl, curBaseHref, parentSel, true);
           if (body) out.push(body);
         }
       }
@@ -883,14 +890,6 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
 
   let css = out.join('');
   if (css && initWrappers.length > 0) css = `${initWrappers[0]}{${css}}`;
-  if (layerStatements.length > 0 && startRuleIdx === 0) {
-    css = layerStatements.join('') + css;
-  }
-  return {
-    css,
-    rules: out,
-    layerStatements,
-    crossOriginImports,
-    stats,
-  };
+  if (layerStatements.length > 0 && startRuleIdx === 0) css = layerStatements.join('') + css;
+  return { css, rules: out, layerStatements, crossOriginImports, stats };
 }

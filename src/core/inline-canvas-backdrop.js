@@ -2,6 +2,8 @@
 // detects interactive maps/charts to exclude, darkens bright backdrops with hue-preserving
 // inversion, and watches unpainted/hydrating canvases with bounded ResizeObserver + timers.
 
+import { parseColor } from './color-parse.js';
+
 const EXCLUDED_CANVAS_RE = /(?:^|[\s_-])(?:map|mapbox|mapboxgl|leaflet|gm-style|ol-viewport|cesium|deckgl|widget-scene-canvas|echarts|highcharts|plotly|recharts|chartjs|canvasjs|chart)(?:$|[\s_-])/i;
 export const CANVAS_DARK_FILTER = 'invert(0.88) hue-rotate(180deg) brightness(0.85)';
 export const CANVAS_RETRY_DELAYS = [120, 260, 450, 750, 1100, 1500];
@@ -87,4 +89,32 @@ export function applyBackdropFilterClause(engine, el, clause) {
   const fullFilter = existing ? `${existing} ${clause}` : clause;
   engine._writeInlineProp(el, 'filter', fullFilter, 'important');
   engine._markDimmed(el);
+}
+
+/**
+ * Returns true if `urlVal` (`url(#id)`) references an SVG `<pattern>` inside `svg`
+ * that has no opaque covering `<rect>` (e.g. subtle low-opacity dot/grid textures).
+ */
+export function isTransparentSvgPatternUrl(svg, urlVal) {
+  const m = /url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/i.exec(urlVal);
+  if (!m) return false;
+  const targetId = m[1];
+  const pats = svg.querySelectorAll('pattern');
+  for (let pi = 0; pi < pats.length; pi++) {
+    if (pats[pi].getAttribute('id') !== targetId) continue;
+    const pShapes = pats[pi].querySelectorAll('rect,path,circle,polygon,ellipse');
+    for (let si = 0; si < Math.min(pShapes.length, 16); si++) {
+      const ps = pShapes[si];
+      const opA = parseFloat(ps.getAttribute('opacity'));
+      const fOpA = parseFloat(ps.getAttribute('fill-opacity'));
+      const effOp = (Number.isFinite(opA) ? opA : 1) * (Number.isFinite(fOpA) ? fOpA : 1);
+      if (effOp < 0.25) continue;
+      const pf = (ps.getAttribute('fill') || (ps.style && ps.style.fill) || '').trim().toLowerCase();
+      if (!pf || pf === 'none' || pf === 'transparent') continue;
+      const pp = parseColor(pf);
+      if (pp && pp[3] * effOp >= 0.25 && ps.tagName.toLowerCase() === 'rect') return false;
+    }
+    return true;
+  }
+  return false;
 }

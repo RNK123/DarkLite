@@ -304,6 +304,7 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   }
 
   // Single token `var(...)` with fallback fast path
+  const varRole = role === ROLE.BG_IMG ? ROLE.BG : role;
   if (
     len >= 7 &&
     (first === 118 || first === 86) &&
@@ -313,7 +314,7 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
     (trimmed.charCodeAt(2) | 32) === 114 &&
     findMatchingParen(trimmed, 3) === len - 1
   ) {
-    const rw = rewriteVarCall(trimmed.slice(4, -1), role, transformer, onVarUse, opts);
+    const rw = rewriteVarCall(trimmed.slice(4, -1), varRole, transformer, onVarUse, opts);
     return rw ? { value: rw, changed: true, isReset: false } : { value: trimmed, changed: false, isReset: false };
   }
 
@@ -324,7 +325,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   let hasResetToken = false;
   const smartIcons = opts ? opts.smartIcons !== false : true;
   const tokenRole = role;
-  const varRole = role === ROLE.BG_IMG ? ROLE.BG : role;
 
   let i = 0;
   while (i < len) {

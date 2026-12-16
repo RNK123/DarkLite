@@ -10,7 +10,8 @@ import {
 import { ThemeTransformer } from '../../src/core/color-math.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { compileCssomSheet, compileCssText } from '../../src/core/sheet-engine.js';
-import { buildBaseCss } from '../../src/core/sheet-base-css.js';
+import { buildBaseCss, buildOverlayCss } from '../../src/core/sheet-base-css.js';
+import { inlineBackdropMethods } from '../../src/core/inline-backdrops.js';
 
 function createMockDom(nodes) {
   const styleMap = new WeakMap();
@@ -250,7 +251,7 @@ test('CSSOM pending-substitution background shorthand with overridden background
   };
   const compiled = compileCssomSheet(fakeSheet, 1, tr, vg, { smartIcons: true });
   assert.match(compiled.css, /\.vector-sticky-pinned-container::after\{background-image:linear-gradient\(/);
-  assert.match(compiled.css, /--_dl-i-background-color-base/);
+  assert.match(compiled.css, /--_dl-b-background-color-base/);
   assert.doesNotMatch(compiled.css, /\bbackground:/);
 });
 
@@ -364,5 +365,63 @@ test('runVisualAudit detects double-frame, harsh-synthetic-rim, and phantom-whit
   const md = formatAuditReport(res);
   assert.ok(md.includes('frames: 3'), `Expected markdown report to include frame count: ${md}`);
 });
+
+test('CSSOM pending-substitution var() border suppresses duplicate synthetic outer rim on bordered cards', () => {
+  const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+  const vg = new VarGraph();
+  const props = ['border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color', 'box-shadow'];
+  const fakeStyle = {
+    length: props.length,
+    cssText: 'border: 1px solid var(--color-primary-200) !important; box-shadow: rgba(15, 23, 42, 0.04) 0px 4px 16px !important;',
+    getPropertyValue(p) {
+      if (p === 'border') return '1px solid var(--color-primary-200)';
+      if (p === 'box-shadow') return 'rgba(15, 23, 42, 0.04) 0px 4px 16px';
+      return '';
+    },
+    getPropertyPriority() { return 'important'; },
+  };
+  props.forEach((p, i) => { fakeStyle[i] = p; });
+  const compiled = compileCssomSheet({ cssRules: [{ type: 1, selectorText: '.nixcloud-card', style: fakeStyle }] }, 1, tr, vg, { smartIcons: true });
+  assert.doesNotMatch(compiled.css, /0 0 0 1px/, `Expected no duplicate outer rim: ${compiled.css}`);
+});
+
+test('SVG backdrop with transparent low-opacity <pattern> dots returns lum 0 instead of null (no false data-dl-on-light)', () => {
+  const circle = {
+    tagName: 'circle',
+    getAttribute: (k) => (k === 'opacity' ? '0.06' : k === 'fill' ? '#3b82f6' : null),
+    closest: (s) => (s.includes('pattern') ? {} : null),
+  };
+  const pat = {
+    tagName: 'pattern',
+    getAttribute: (k) => (k === 'id' ? 'dots-pat' : null),
+    querySelectorAll: () => [circle],
+  };
+  const rect = {
+    tagName: 'rect',
+    getAttribute: (k) => (k === 'fill' ? 'url(#dots-pat)' : null),
+    closest: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400 }),
+  };
+  const svg = {
+    querySelectorAll: (sel) => (sel === 'pattern' ? [pat] : [circle, rect]),
+  };
+  const ctx = {
+    _computeOverlapUnion: inlineBackdropMethods._computeOverlapUnion,
+  };
+  const lum = inlineBackdropMethods._sampleSvgBackdropLuminance.call(
+    ctx,
+    svg,
+    [{ left: 100, top: 100, right: 300, bottom: 150 }],
+    { left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400 }
+  );
+  assert.equal(lum, 0);
+});
+
+test('buildOverlayCss boosts [data-dl-inv-ctrl="1"] specificity so !important .bg-white rules cannot leave black-on-black text', () => {
+  const tr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+  const css = buildOverlayCss(tr, true);
+  assert.match(css, /\[data-dl-inv-ctrl="1"\]\[data-dl-inv-ctrl="1"\]\[data-dl-inv-ctrl="1"\]\[data-dl-inv-ctrl="1"\]\{background-color:/);
+});
+
 
 

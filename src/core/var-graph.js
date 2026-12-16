@@ -203,11 +203,13 @@ export class VarGraph {
 
       const depSet = this.deps.get(cur);
       if (depSet) {
+        // Inner var() references inside ROLE.BG_IMG values resolve to ROLE.BG (--_dl-b-*)
+        const propMask = (curMask & ROLE.BG_IMG) ? ((curMask & ~ROLE.BG_IMG) | ROLE.BG) : curMask;
         for (const dep of depSet) {
           if (wrappedSet && wrappedSet.has(dep)) continue;
           const prev = this.roles.get(dep) || 0;
-          if ((prev & curMask) !== curMask) {
-            this.roles.set(dep, prev | curMask);
+          if ((prev & propMask) !== propMask) {
+            this.roles.set(dep, prev | propMask);
             if (this.deps.has(dep) && !inQueue.has(dep)) {
               queue.push(dep);
               inQueue.add(dep);

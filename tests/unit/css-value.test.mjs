@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_CONFIG, ROLE } from '../../src/core/constants.js';
 import { ThemeTransformer } from '../../src/core/color-math.js';
 import { rewriteCssValue, transformCustomPropValue, rewriteScrollbarColor } from '../../src/core/css-value.js';
+import { VarGraph } from '../../src/core/var-graph.js';
 
 describe('rewriteCssValue', () => {
   const tr = new ThemeTransformer(DEFAULT_CONFIG);
@@ -201,5 +202,39 @@ describe('rewriteCssValue', () => {
 
     const ringed = rewriteCssValue('0 0 0 1px #e5e7eb, 0 4px 12px rgba(0, 0, 0, 0.08)', ROLE.SHADOW, tr);
     assert.ok(!ringed.value.startsWith('0 0 0 1px rgba(255,255,255,'), `Already-ringed shadow should skip duplicate rim: ${ringed.value}`);
+  });
+
+  it('keeps ROLE.BG_IMG gradient var() chains aligned on --_dl-b-* (Tailwind v3/v4 --tw-gradient-stops)', () => {
+    const vg = new VarGraph();
+    const bgImg = rewriteCssValue(
+      'linear-gradient(to bottom right, var(--tw-gradient-stops))',
+      ROLE.BG_IMG,
+      tr,
+      (name, role) => vg.addUse(name, role)
+    );
+    assert.equal(bgImg.changed, true);
+    assert.match(bgImg.value, /var\(--_dl-b-tw-gradient-stops,\s*var\(--tw-gradient-stops\)\)/);
+    assert.doesNotMatch(bgImg.value, /--_dl-i-/);
+
+    vg.addDef(1, '.from-white', [], '--tw-gradient-from', '#fff var(--tw-gradient-from-position)', false);
+    vg.addDef(1, '.from-white', [], '--tw-gradient-to', 'rgb(255 255 255 / 0) var(--tw-gradient-to-position)', false);
+    vg.addDef(1, '.from-white', [], '--tw-gradient-stops', 'var(--tw-gradient-from), var(--tw-gradient-to)', false);
+    vg.addDef(1, '.via-slate-50', [], '--tw-gradient-stops', 'var(--tw-gradient-from), #f8fafc var(--tw-gradient-via-position), var(--tw-gradient-to)', false);
+    vg.addDef(1, '.to-white', [], '--tw-gradient-to', '#fff var(--tw-gradient-to-position)', false);
+
+    const css = vg.emitCss(tr);
+    assert.match(css, /--_dl-b-tw-gradient-stops:var\(--_dl-b-tw-gradient-from,/);
+    assert.match(css, /\.from-white\{[^}]*--_dl-b-tw-gradient-from:#/);
+    assert.match(css, /\.to-white\{[^}]*--_dl-b-tw-gradient-to:#/);
+    assert.doesNotMatch(css, /--_dl-i-tw-gradient-/);
+
+    // Even if a legacy cached BG_IMG role is added directly, VarGraph.propagate() still emits --_dl-b-* for dependencies
+    const vgLegacy = new VarGraph();
+    vgLegacy.addUse('--tw-gradient-stops', ROLE.BG_IMG);
+    vgLegacy.addDef(1, '.from-white', [], '--tw-gradient-from', '#fff', false);
+    vgLegacy.addDef(1, '.from-white', [], '--tw-gradient-stops', 'var(--tw-gradient-from), #f8fafc', false);
+    const legacyCss = vgLegacy.emitCss(tr);
+    assert.match(legacyCss, /--_dl-i-tw-gradient-stops:var\(--_dl-b-tw-gradient-from,/);
+    assert.match(legacyCss, /--_dl-b-tw-gradient-from:#/);
   });
 });

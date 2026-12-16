@@ -348,10 +348,20 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
         if (sv === 'transparent' || sv.trim().toLowerCase() === 'transparent') transpSides++;
         else { solidSides++; solidSideIdx = s; }
       }
-      if (solidSides >= 1 && hasShadow) {
-        const sideProp = solidSideIdx === 0 ? 'border-top-style' : solidSideIdx === 1 ? 'border-right-style' : solidSideIdx === 2 ? 'border-bottom-style' : 'border-left-style';
-        const st = style.getPropertyValue(sideProp);
-        if (st && st !== 'none' && st !== 'hidden') hasAnySolidBorder = true;
+      if (hasShadow) {
+        if (solidSides >= 1) {
+          const sideProp = solidSideIdx === 0 ? 'border-top-style' : solidSideIdx === 1 ? 'border-right-style' : solidSideIdx === 2 ? 'border-bottom-style' : 'border-left-style';
+          const st = style.getPropertyValue(sideProp);
+          if (st && st !== 'none' && st !== 'hidden') hasAnySolidBorder = true;
+        } else if (solidSides === 0 && transpSides === 0) {
+          // Pending-substitution shorthand (e.g. `border: 1px solid var(--border)`): Blink/Gecko return "" for longhands and sometimes `border`.
+          const rawBorder = style.getPropertyValue('border') || '';
+          if (rawBorder
+            ? (!/\b(?:none|hidden)\b/i.test(rawBorder) && /\b(?:solid|dashed|dotted|double|groove|ridge|inset|outset)\b/i.test(rawBorder))
+            : (!!style.cssText && /\bborder(?:-(?:top|right|bottom|left))?\s*:[^;]*(?:solid|dashed|dotted|double|groove|ridge|inset|outset)\b/i.test(style.cssText))) {
+            hasAnySolidBorder = true;
+          }
+        }
       }
       if (solidSides >= 1 && transpSides >= 1 && isZeroBox) {
         isTriangleBorder = true;

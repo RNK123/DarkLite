@@ -3,7 +3,7 @@
 
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
-import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isExcludedCanvasBackdrop, observeCanvasResize, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
+import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isExcludedCanvasBackdrop, isTransparentSvgPatternUrl, observeCanvasResize, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
 
 const BACKDROP_BUDGET_MS = 12.0;
 const MAX_BACKDROP_CHECKS = 320;
@@ -463,7 +463,7 @@ export const inlineBackdropMethods = {
     let hasGradientBackdropShape = false;
     for (let i = 0; i < lim; i++) {
       const n = nodes[i];
-      if (n.closest && n.closest('mask,clipPath')) continue;
+      if (n.closest && n.closest('mask,clipPath,pattern')) continue;
       const isStop = n.tagName.toLowerCase() === 'stop';
       let raw = isStop
         ? (n.getAttribute('stop-color') || (n.style && n.style.stopColor) || '')
@@ -487,13 +487,13 @@ export const inlineBackdropMethods = {
           const inter = ix * iy;
           if (inter <= 0) continue;
           if (lc && lc.startsWith('url(')) {
-            if (inter >= uArea * 0.25) hasGradientBackdropShape = true;
+            if (inter >= uArea * 0.25 && !isTransparentSvgPatternUrl(svg, lc)) hasGradientBackdropShape = true;
             continue;
           }
           coveredArea += inter;
         } else if (sArea > 0) {
           if (lc && lc.startsWith('url(')) {
-            if (nArea >= sArea * 0.25) hasGradientBackdropShape = true;
+            if (nArea >= sArea * 0.25 && !isTransparentSvgPatternUrl(svg, lc)) hasGradientBackdropShape = true;
             continue;
           }
           coveredArea += nArea;

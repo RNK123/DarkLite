@@ -98,14 +98,14 @@ export function flushBorderSides(b) {
   return out;
 }
 
-const SEEN_KEYS = ['bg', 'bgImg', 'shadow', 'border', 'textShadow', 'fill', 'stroke', 'bgUrl'];
+const SEEN_KEYS = ['bg', 'bgImg', 'shadow', 'border', 'textShadow', 'fill', 'stroke', 'bgUrl', 'bgImgNone'];
 export function readSeenMask(seen) {
   let m = 0;
-  for (let i = 0; i < 8; i++) if (seen[SEEN_KEYS[i]]) m |= 1 << i;
+  for (let i = 0; i < 9; i++) if (seen[SEEN_KEYS[i]]) m |= 1 << i;
   return m;
 }
 export function applySeenMask(seen, m) {
-  for (let i = 0; i < 8; i++) if (m & (1 << i)) seen[SEEN_KEYS[i]] = true;
+  for (let i = 0; i < 9; i++) if (m & (1 << i)) seen[SEEN_KEYS[i]] = true;
 }
 
 function shouldSuppressReset(prop, lv, seen) {
@@ -578,9 +578,7 @@ function markSeenProp(seen, prop) {
   else if (prop === 'fill') seen.fill = true;
   else if (prop === 'stroke') seen.stroke = true;
   else return;
-  if (seen.bg && seen.bgImg && seen.shadow && seen.border && seen.textShadow && seen.fill && seen.stroke) {
-    seen._all = true;
-  }
+  if (seen.bg && seen.bgImg && seen.bgImgNone && seen.shadow && seen.border && seen.textShadow && seen.fill && seen.stroke) seen._all = true;
 }
 
 export function rewriteDeclaration(prop, val, important, transformer, onVarUse, opts, roleOverride = 0, seen = null) {
@@ -613,13 +611,14 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           if (hc0 === 1) {
             const lv = hit.slice(1);
             if (shouldSuppressReset(prop, lv, seen)) return '';
+            if (seen && (prop === 'background-image' || prop === 'background') && (lv === 'none' || lv === 'initial' || lv === 'transparent')) seen.bgImgNone = true;
             return `${prop}:${lv}${important ? '!important' : ''};`;
           }
           if (hc0 === 5) {
             const imp = important ? '!important' : '';
             let out = '';
             if (!seen || seen.bg) out += `background-color:transparent${imp};`;
-            if (!seen || seen.bgImg) out += `background-image:none${imp};`;
+            if (!seen || seen.bgImg) { out += `background-image:none${imp};`; if (seen) seen.bgImgNone = true; }
             return out;
           }
           if (hc0 === 6) {
@@ -636,9 +635,9 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           if (hc0 === 3) {
             const hadBgImg = !!(seen && seen.bgImg);
             markSeenProp(seen, 'background-color');
-            const v = hit.slice(1);
-            const imp = important ? '!important' : '';
-            return hadBgImg ? `background-color:${v}${imp};background-image:none${imp};` : `background-color:${v}${imp};`;
+            const v = hit.slice(1), imp = important ? '!important' : '';
+            if (hadBgImg) { if (seen) seen.bgImgNone = true; return `background-color:${v}${imp};background-image:none${imp};`; }
+            return `background-color:${v}${imp};`;
           }
           if (hc0 === 4) {
             const hadBg = !!(seen && seen.bg);
@@ -659,7 +658,8 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           const hadBgImg = !!(seen && seen.bgImg);
           markSeenProp(seen, 'background');
           const imp = important ? '!important' : '';
-          return hadBgImg ? `background-color:${hit.bg3}${imp};background-image:none${imp};` : `background-color:${hit.bg3}${imp};`;
+          if (hadBgImg) { if (seen) seen.bgImgNone = true; return `background-color:${hit.bg3}${imp};background-image:none${imp};`; }
+          return `background-color:${hit.bg3}${imp};`;
         }
         if (hit.bg4 !== undefined) {
           const hadBg = !!(seen && seen.bg);
@@ -799,6 +799,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       }
     }
     const imp = important ? '!important' : '';
+    if (cacheTag === 3 && hadBgImg && seen) seen.bgImgNone = true;
     const out = cacheTag === 3
       ? (hadBgImg ? `background-color:${res.value}${imp};background-image:none${imp};` : `background-color:${res.value}${imp};`)
       : cacheTag === 4
@@ -847,11 +848,12 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
         const imp = important ? '!important' : '';
         let out = '';
         if (!seen || seen.bg) out += `background-color:transparent${imp};`;
-        if (!seen || seen.bgImg) out += `background-image:none${imp};`;
+        if (!seen || seen.bgImg) { out += `background-image:none${imp};`; if (seen) seen.bgImgNone = true; }
         return out;
       }
       cacheSmall(propMap, val, '\x01' + res.value);
       if (shouldSuppressReset(prop, lv, seen)) return '';
+      if (seen && (prop === 'background-image' || prop === 'background') && (lv === 'none' || lv === 'initial' || lv === 'transparent')) seen.bgImgNone = true;
       return `${prop}:${res.value}${important ? '!important' : ''};`;
     }
   }
@@ -866,7 +868,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
         if (propMap && propMap.size < 512) propMap.set(val, '\x05');
         let out = '';
         if (!seen || seen.bg) out += `background-color:transparent${imp};`;
-        if (!seen || seen.bgImg) out += `background-image:none${imp};`;
+        if (!seen || seen.bgImg) { out += `background-image:none${imp};`; if (seen) seen.bgImgNone = true; }
         return out;
       }
       if (propMap && propMap.size < 512) propMap.set(val, '\x06');

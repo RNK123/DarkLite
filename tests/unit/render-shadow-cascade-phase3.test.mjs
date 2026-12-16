@@ -6,7 +6,8 @@ import { ROLE } from '../../src/core/constants.js';
 import { ThemeTransformer } from '../../src/core/color-math.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 import { rewriteCssValue } from '../../src/core/css-value.js';
-import { compileCssText } from '../../src/core/sheet-engine.js';
+import { compileCssText, compileCssomSheet } from '../../src/core/sheet-engine.js';
+import { resolveCssUrls } from '../../src/core/sheet-url.js';
 import { sheetMethods } from '../../src/core/engine-sheets.js';
 import { shadowMethods } from '../../src/core/engine-shadow.js';
 
@@ -203,5 +204,94 @@ describe('Phase 3 — Shadow DOM, adoptedStyleSheets, insertRule & modern CSS ca
     await new Promise((r) => queueMicrotask(r));
     assert.ok(events.some((e) => e.detail === 'adopted'),
       `Document adoptedStyleSheets assignment must dispatch adopted, got: ${JSON.stringify(events)}`);
+  });
+
+  it('preserves later background-image url() across sheets after an earlier background-image:none (CSS-text & CSSOM)', () => {
+    const freshTr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const seen = { bg: false, bgImg: false, bgImgNone: false, bgUrl: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+
+    // Sheet 1 (windowmngr.css): earlier gradient sets seen.bgImg, then `.page .tile { background: #f1f1f1 }` emits background-image:none
+    const s1 = compileCssText(
+      `body { background: linear-gradient(#eeeeee, #ffffff); }
+       .page .tile { background: #f1f1f1; }`,
+      1, freshTr, null, { smartIcons: true, seen }, 'http://192.168.1.1/assets/mhs/css/windowmngr.css'
+    );
+    assert.ok(s1.css.includes('background-image:none'), `Expected sheet 1 to emit background-image:none: ${s1.css}`);
+    assert.equal(seen.bgImgNone, true, 'Expected seen.bgImgNone to be set after emitting background-image:none');
+
+    // Sheet 2 (sprite.css): same-specificity rule with relative sprite URL must re-emit resolved background-image
+    const s2 = compileCssText(
+      `.tile.favorites { width: 152px; height: 152px; background: url("./sprite_0.png?v=1") -304px -202px no-repeat; }
+       .tile.other { background-image: url("../img/icon.png"); }`,
+      2, freshTr, null, { smartIcons: true, seen }, 'http://192.168.1.1/assets/sprites/sprite.css'
+    );
+    assert.ok(
+      s2.css.includes('background-image:url("http://192.168.1.1/assets/sprites/sprite_0.png?v=1")'),
+      `Expected resolved sprite background-image in sheet 2: ${s2.css}`
+    );
+    assert.ok(
+      s2.css.includes('background-image:url("http://192.168.1.1/assets/img/icon.png")'),
+      `Expected resolved ../img/icon.png in sheet 2: ${s2.css}`
+    );
+    assert.ok(!s2.css.includes('background:url('), `Must emit background-image longhand (not background shorthand) to preserve background-position: ${s2.css}`);
+
+    // CSSOM path (compileSheet): mock browser-expanded shorthands
+    const makeStyle = (entries) => {
+      const map = new Map(entries);
+      const keys = [...map.keys()];
+      const st = {
+        length: keys.length,
+        getPropertyValue: (p) => map.get(p) ?? '',
+        getPropertyPriority: () => '',
+        cssText: '',
+      };
+      for (let i = 0; i < keys.length; i++) st[i] = keys[i];
+      return st;
+    };
+    const seenCssom = { bg: false, bgImg: false, bgImgNone: false, bgUrl: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+    const cssomS1 = compileCssomSheet({
+      href: 'http://192.168.1.1/assets/mhs/css/windowmngr.css',
+      cssRules: [
+        { type: 1, selectorText: 'body', style: makeStyle([['background-image', 'linear-gradient(rgb(238, 238, 238), rgb(255, 255, 255))']]) },
+        { type: 1, selectorText: '.page .tile', style: makeStyle([['background-color', 'rgb(241, 241, 241)'], ['background-image', 'initial']]) },
+      ],
+    }, 10, freshTr, null, { smartIcons: true, seen: seenCssom });
+    assert.ok(cssomS1.css.includes('background-image:none'), `CSSOM sheet 1 must emit background-image:none: ${cssomS1.css}`);
+    assert.equal(seenCssom.bgImgNone, true);
+
+    const cssomS2 = compileCssomSheet({
+      href: 'http://192.168.1.1/assets/sprites/sprite.css',
+      cssRules: [
+        { type: 1, selectorText: '.tile.favorites', style: makeStyle([['background-image', 'url("./sprite_0.png?v=1")'], ['background-color', 'initial']]) },
+      ],
+    }, 11, freshTr, null, { smartIcons: true, seen: seenCssom });
+    assert.ok(
+      cssomS2.css.includes('background-image:url("http://192.168.1.1/assets/sprites/sprite_0.png?v=1")'),
+      `CSSOM sheet 2 must re-emit resolved background-image: ${cssomS2.css}`
+    );
+  });
+
+  it('preserves same-sheet background-image url() and dark gradients after background-image:none, and skips when bgImgNone is false', () => {
+    const freshTr = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+    const sameSheet = compileCssText(
+      `.hero { background-image: linear-gradient(#fff, #eee); }
+       .card { background: #fff; }
+       .card.photo { background-image: url("photo.jpg"); }
+       .card.dark-grad { background-image: linear-gradient(rgba(0,0,0,0.4), rgba(0,0,0,0.8)); }`,
+      1, freshTr, null, { smartIcons: true }, 'https://example.com/css/app.css'
+    );
+    assert.ok(sameSheet.css.includes('background-image:url("https://example.com/css/photo.jpg")'), `Expected photo.jpg preserved: ${sameSheet.css}`);
+    assert.ok(sameSheet.css.includes('linear-gradient(rgba(0,0,0,0.4), rgba(0,0,0,0.8))'), `Expected dark gradient preserved: ${sameSheet.css}`);
+
+    // No prior background-image:none -> untouched url() is NOT needlessly emitted
+    const noPriorNone = compileCssText(
+      `.tile.favorites { background: url("./sprite_0.png") no-repeat; }`,
+      2, freshTr, null, { smartIcons: true }, 'https://example.com/css/sprite.css'
+    );
+    assert.equal(noPriorNone.css, '', `Should not emit background-image when no prior background-image:none exists, got: ${noPriorNone.css}`);
+
+    // resolveCssUrls preserves non-relative schemes
+    const untouched = 'url("data:image/png;base64,AAA"), url("#grad"), url("https://cdn.example.com/a.png"), url("//cdn.example.com/b.png")';
+    assert.equal(resolveCssUrls(untouched, 'https://example.com/css/app.css'), untouched);
   });
 });

@@ -40,6 +40,7 @@ import {
   isNonCardShadowSelector,
   doesBorderMatchBg,
 } from './sheet-decl.js';
+import { extractBgImageValue } from './sheet-url.js';
 import { buildBaseCss } from './sheet-base-css.js';
 
 export { buildBaseCss };
@@ -224,7 +225,7 @@ function collectCssomMatchedProps(style) {
   return _cssomMatchOut;
 }
 
-function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags) {
+function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, baseHref = '') {
   // Fast path (~80% of matching rules): no shadows, gradients/bg-images, SVG, borders, masks, bg-clip, or bg+dim!
   // Kept tiny so V8/SpiderMonkey JIT-compile it immediately on cold page load.
   if ((flags & F_COMPLEX_MASK) === 0 && !((flags & F_DIM) && (flags & F_BG_COLOR))) {
@@ -252,7 +253,7 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
       if (val === '') {
         return compileCssomComplexDecl(
           style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags,
-          i, body, sawBgColorInitial, bgColorImp
+          i, body, sawBgColorInitial, bgColorImp, baseHref
         );
       }
       if (val === 'initial') {
@@ -284,10 +285,10 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
     }
     return body;
   }
-  return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, 0, '', false, false);
+  return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, 0, '', false, false, baseHref);
 }
 
-function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, startIdx = 0, initBody = '', initSawBgColorInitial = false, initBgColorImp = false) {
+function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, startIdx = 0, initBody = '', initSawBgColorInitial = false, initBgColorImp = false, baseHref = '') {
   const hasBgColorProp = !!(flags & F_BG_COLOR);
   const hasBgImgProp = !!(flags & F_BG_IMG);
   const hasBg = hasBgColorProp || hasBgImgProp;
@@ -493,6 +494,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
       const imp = style.getPropertyPriority(prop) === 'important';
       bgImgImp = bgImgImp || imp;
       if (seen && seen.bgImg) {
+        seen.bgImgNone = true;
         emittedBgImageNone = true;
         body += `background-image:none${imp ? '!important' : ''};`;
       }
@@ -533,7 +535,14 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
     const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow')
       ? shadowOpts
       : (prop === 'background-image' || prop === 'background') ? bgImgOpts : opts;
-    const decl = rewriteDeclaration(prop, val, imp, transformer, onVarUse, declOpts, roleOverride, seen);
+    let decl = rewriteDeclaration(prop, val, imp, transformer, onVarUse, declOpts, roleOverride, seen);
+    if (prop === 'background-image' && seen && seen.bgImgNone && (!decl || decl.indexOf('background-image:') === -1)) {
+      const preserved = extractBgImageValue(prop, val, baseHref);
+      if (preserved) {
+        seen.bgImg = true;
+        decl = `background-image:${preserved}${imp ? '!important' : ''};` + (decl || '');
+      }
+    }
     if (!decl) continue;
     const si = BORDER_SIDE_IDX[prop];
     if (si !== undefined) b[si] = decl.slice(prop.length + 1);
@@ -546,6 +555,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
     body += `background-color:transparent${bgColorImp ? '!important' : ''};`;
   }
   if (sawBgImageInitial && !emittedBgImageNone && (!seen || seen.bgImg)) {
+    if (seen) seen.bgImgNone = true;
     body += `background-image:none${bgImgImp ? '!important' : ''};`;
   }
 
@@ -693,14 +703,15 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
     opts = opts ? { ...opts, varGraph } : { varGraph };
   }
   const seen = (opts && opts.seen) || {
-    bg: startRuleIdx > 0, bgImg: startRuleIdx > 0, shadow: startRuleIdx > 0,
+    bg: startRuleIdx > 0, bgImg: startRuleIdx > 0, bgImgNone: startRuleIdx > 0, shadow: startRuleIdx > 0,
     textShadow: startRuleIdx > 0, border: startRuleIdx > 0, fill: startRuleIdx > 0, stroke: startRuleIdx > 0,
   };
   const out = [];
+  const rootBaseHref = sheet.href || '';
 
-  function walkWrapped(ruleList, hdr, wrappers, parentSel) {
+  function walkWrapped(ruleList, hdr, wrappers, parentSel, curBaseHref) {
     const prevLen = out.length;
-    walkList(ruleList, [...wrappers, hdr], parentSel, 0);
+    walkList(ruleList, [...wrappers, hdr], parentSel, 0, curBaseHref);
     if (out.length > prevLen) {
       const inner = out.splice(prevLen).join('');
       const prefix = `${hdr}{`;
@@ -712,7 +723,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
     }
   }
 
-  function walkImportRule(rule, wrappers, parentSel) {
+  function walkImportRule(rule, wrappers, parentSel, curBaseHref) {
     const media = rule.media ? rule.media.mediaText : '';
     if (isPrintOnlyMedia(media) || isPrefersDarkMedia(media)) return;
     const nextWrappers = [...wrappers];
@@ -724,7 +735,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
     try {
       if (rule.styleSheet && rule.styleSheet.cssRules) {
         const prevLen = out.length;
-        walkList(rule.styleSheet.cssRules, nextWrappers, parentSel, 0);
+        walkList(rule.styleSheet.cssRules, nextWrappers, parentSel, 0, rule.styleSheet.href || curBaseHref);
         if (out.length > prevLen) {
           let block = out.splice(prevLen).join('');
           for (let w = nextWrappers.length - 1; w >= wrappers.length; w--) {
@@ -737,19 +748,19 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
     } catch {}
     if (rule.href) {
       let abs = rule.href;
-      try { abs = new URL(rule.href, sheet.href || undefined).href; } catch {}
+      try { abs = new URL(rule.href, curBaseHref || undefined).href; } catch {}
       crossOriginImports.push({ url: abs, wrappers: nextWrappers });
     }
   }
 
-  function walkMediaRule(rule, wrappers, parentSel) {
+  function walkMediaRule(rule, wrappers, parentSel, curBaseHref) {
     const cond = rule.conditionText || (rule.media ? rule.media.mediaText : '');
     if (!isPrintOnlyMedia(cond) && !isPrefersDarkMedia(cond) && ((opts && opts.forcedColors) || !isForcedColorsOnlyMedia(cond))) {
-      walkWrapped(rule.cssRules, `@media ${cond}`, wrappers, parentSel);
+      walkWrapped(rule.cssRules, `@media ${cond}`, wrappers, parentSel, curBaseHref);
     }
   }
 
-  function walkList(ruleList, wrappers, parentSel, fromIdx = 0) {
+  function walkList(ruleList, wrappers, parentSel, fromIdx = 0, curBaseHref = rootBaseHref) {
     for (let i = fromIdx, n = ruleList.length; i < n; i++) {
       const rule = ruleList[i];
       const t = rule.type;
@@ -766,7 +777,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
           sel = rule.selectorText || '';
           fullSel = sel ? combineNestedSelector(parentSel, sel) : '';
           if (fullSel) {
-            body = compileCssomStyleDecl(style, fullSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags);
+            body = compileCssomStyleDecl(style, fullSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, curBaseHref);
           }
         }
 
@@ -779,7 +790,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
           }
           if (fullSel) {
             const prevLen = out.length;
-            walkList(nested, wrappers, fullSel, 0);
+            walkList(nested, wrappers, fullSel, 0, curBaseHref);
             if (out.length > prevLen) nestedOut = out.splice(prevLen).join('');
           }
         }
@@ -803,9 +814,9 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
       if (t === 5 || t === 6 || t === 8 || t === 10 || t === 11) continue;
 
       const ctor = rule.constructor ? rule.constructor.name : '';
-      if (t === 4 || ctor === 'CSSMediaRule') { walkMediaRule(rule, wrappers, parentSel); continue; }
-      if (t === 12 || ctor === 'CSSSupportsRule') { walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel); continue; }
-      if (t === 3 || ctor === 'CSSImportRule') { walkImportRule(rule, wrappers, parentSel); continue; }
+      if (t === 4 || ctor === 'CSSMediaRule') { walkMediaRule(rule, wrappers, parentSel, curBaseHref); continue; }
+      if (t === 12 || ctor === 'CSSSupportsRule') { walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel, curBaseHref); continue; }
+      if (t === 3 || ctor === 'CSSImportRule') { walkImportRule(rule, wrappers, parentSel, curBaseHref); continue; }
 
       if (ctor === 'CSSPropertyRule') {
         if (varGraph && rule.name && rule.name.startsWith('--') && !isShadowVar(rule.name) && rule.initialValue) {
@@ -827,7 +838,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
       }
 
       if (ctor === 'CSSLayerBlockRule') {
-        walkWrapped(rule.cssRules, rule.name ? `@layer ${rule.name}` : '@layer', wrappers, parentSel);
+        walkWrapped(rule.cssRules, rule.name ? `@layer ${rule.name}` : '@layer', wrappers, parentSel, curBaseHref);
         continue;
       }
 
@@ -835,7 +846,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         const cond = rule.conditionText || '';
         const cname = rule.containerName || '';
         const hdr = cname && !cond.startsWith(cname) ? `@container ${cname} ${cond}` : `@container ${cond}`;
-        walkWrapped(rule.cssRules, hdr, wrappers, parentSel);
+        walkWrapped(rule.cssRules, hdr, wrappers, parentSel, curBaseHref);
         continue;
       }
 
@@ -843,12 +854,12 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         if (!rule.start && !rule.end) continue; // Prelude-less implicit @scope would leak globally in adoptedStyleSheets
         const start = rule.start ? `(${rule.start})` : '';
         const end = rule.end ? ` to (${rule.end})` : '';
-        walkWrapped(rule.cssRules, `@scope ${start}${end}`.trim(), wrappers, parentSel);
+        walkWrapped(rule.cssRules, `@scope ${start}${end}`.trim(), wrappers, parentSel, curBaseHref);
         continue;
       }
 
       if (ctor === 'CSSStartingStyleRule' && rule.cssRules) {
-        walkWrapped(rule.cssRules, '@starting-style', wrappers, parentSel);
+        walkWrapped(rule.cssRules, '@starting-style', wrappers, parentSel, curBaseHref);
         continue;
       }
 
@@ -856,7 +867,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         const st = rule.style;
         const { n: nm, f: fl } = collectCssomMatchedProps(st);
         if (nm > 0) {
-          const body = compileCssomStyleDecl(st, parentSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nm, fl);
+          const body = compileCssomStyleDecl(st, parentSel, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nm, fl, curBaseHref);
           if (body) out.push(body);
         }
       }

@@ -50,6 +50,7 @@ import {
   isNonCardShadowSelector,
   doesBorderMatchBg,
 } from './sheet-decl.js';
+import { extractBgImageValue, resolveCssUrls } from './sheet-url.js';
 
 const NOOP_RESET_RE = /transparent|none|initial|currentcolor/i;
 
@@ -59,6 +60,7 @@ function computeBodySeenMask(body, dFlags) {
   if (dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR)) m |= 8;
   if (dFlags & DF_SHADOW) m |= 4;
   if (body.indexOf('background-image:') !== -1 || body.indexOf('background:') !== -1) m |= 2;
+  if (body.indexOf('background-image:none') !== -1) m |= 256;
   if (body.indexOf('text-shadow:') !== -1) m |= 16;
   if (body.indexOf('outline') !== -1) m |= 8;
   return m;
@@ -73,7 +75,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
   if (varGraph && (!opts || opts.varGraph !== varGraph)) {
     opts = opts ? { ...opts, varGraph } : { varGraph };
   }
-  const seen = (opts && opts.seen) || { bg: false, bgImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+  const seen = (opts && opts.seen) || { bg: false, bgImg: false, bgImgNone: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
   const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0 };
 
   function emitDecls(decls, fullSel, wrappers, gFlags = 0, dFlags = -1, varUseCb = onVarUse) {
@@ -141,7 +143,19 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           }
           declOpts = bgImgOpts;
         }
-        body += rewriteDeclaration(prop, d[1], d[2], transformer, varUseCb, declOpts, 0, seen);
+        let decl = rewriteDeclaration(prop, d[1], d[2], transformer, varUseCb, declOpts, 0, seen);
+        if (prop === 'background-image' || prop === 'background') {
+          if (seen && seen.bgImgNone && (!decl || (decl.indexOf('background-image:') === -1 && decl.indexOf('background:') === -1))) {
+            const preserved = extractBgImageValue(prop, d[1], baseHref);
+            if (preserved) {
+              seen.bgImg = true;
+              decl = (decl || '') + `background-image:${preserved}${d[2] ? '!important' : ''};`;
+            }
+          } else if (decl && baseHref && (decl.indexOf('url(') !== -1 || decl.indexOf('URL(') !== -1)) {
+            decl = resolveCssUrls(decl, baseHref);
+          }
+        }
+        if (decl) body += decl;
       }
       return body;
     }
@@ -281,7 +295,18 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         : (prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, decls.some((x) => x[0] === 'background-color' || x[0] === 'color'))
           ? { ...opts, _skipIconFilter: true }
           : opts;
-      const decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
+      let decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
+      if (prop === 'background-image' || prop === 'background') {
+        if (seen && seen.bgImgNone && (!decl || (decl.indexOf('background-image:') === -1 && decl.indexOf('background:') === -1))) {
+          const preserved = extractBgImageValue(prop, val, baseHref);
+          if (preserved) {
+            seen.bgImg = true;
+            decl = (decl || '') + `background-image:${preserved}${imp ? '!important' : ''};`;
+          }
+        } else if (decl && baseHref && (decl.indexOf('url(') !== -1 || decl.indexOf('URL(') !== -1)) {
+          decl = resolveCssUrls(decl, baseHref);
+        }
+      }
       if (!decl) continue;
       if (prop === 'background' && decl.startsWith('background:')) {
         emittedBgShorthand = true;
@@ -504,7 +529,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                 });
               }
             }
-          } else if (!NOOP_RESET_RE.test(rawBody)) {
+          } else if (!NOOP_RESET_RE.test(rawBody) && !((flatRes.dFlags & DF_BG) && rawBody.indexOf('(') !== -1)) {
             sharedBodyCache.set(detachSlice(rawBody), false);
           }
         } else {

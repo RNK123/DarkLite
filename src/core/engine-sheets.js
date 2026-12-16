@@ -224,7 +224,7 @@ export const sheetMethods = {
     }
 
     const nextOrdered = [];
-    const docSeen = { bg: false, bgImg: false, bgUrl: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+    const docSeen = { bg: false, bgImg: false, bgImgNone: false, bgUrl: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
     const opts = {
       smartIcons: this.transformer.theme.smartIcons,
       seen: docSeen,
@@ -422,7 +422,7 @@ export const sheetMethods = {
       }
 
       if (!forceFull && !styleTextChanged && entry.ruleCount === newLen && entry.ruleCount >= 0 && !entry.crossOrigin) {
-        if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) applySeenMask(opts.seen, 127);
+        if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) applySeenMask(opts.seen, entry.emittedBgImgNone ? 383 : 127);
         return false;
       }
 
@@ -434,7 +434,7 @@ export const sheetMethods = {
       // Fast path for same-origin external `<link>` stylesheets (>= 80 rules): reuse cached delta + exported var defs
       // from sessionStorage across same-tab navigations and reloads (0 CSSOM crossings, ~1ms vs ~95ms!).
       const canLocalCache = !isStyleOwner && !!src.href && !forceFull && !this._isRetheming && newLen >= 80 && !this._forcedColors && !this.isSubframe && !!this.themeHash;
-      const priorSeenMask = (opts && opts.seen) ? (readSeenMask(opts.seen) & 127) : 0;
+      const priorSeenMask = (opts && opts.seen) ? (readSeenMask(opts.seen) & 383) : 0;
       if (canLocalCache) {
         const cachedLocal = this._readSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, priorSeenMask);
         if (cachedLocal) {
@@ -443,6 +443,7 @@ export const sheetMethods = {
           }
           if (cachedLocal.css) this._registerCachedShadowUses(cachedLocal.css);
           if (cachedLocal.sm && opts && opts.seen) applySeenMask(opts.seen, cachedLocal.sm);
+          entry.emittedBgImgNone = !!((cachedLocal.sm && (cachedLocal.sm & 256)) || (cachedLocal.css && cachedLocal.css.indexOf('background-image:none') !== -1));
           entry.ruleCount = newLen;
           entry.crossOrigin = false;
           entry.cached = true;
@@ -519,6 +520,7 @@ export const sheetMethods = {
         entry.appendRuleCount = 0;
       }
 
+      entry.emittedBgImgNone = !!(res.css && res.css.indexOf('background-image:none') !== -1);
       if (canLocalCache && res.crossOriginImports.length === 0 && !(res.stats && res.stats.hasLossyShorthand)) {
         const defs = this.varGraph.exportSheetDefs(entry.id);
         const sm = opts && opts.seen ? readSeenMask(opts.seen) : 0;
@@ -548,7 +550,8 @@ export const sheetMethods = {
             : null;
           if (precompiled !== null) {
             if (precompiled) this._registerCachedShadowUses(precompiled);
-            if (precompiled && opts && opts.seen) applySeenMask(opts.seen, 127);
+            if (precompiled && opts && opts.seen) applySeenMask(opts.seen, precompiled.indexOf('background-image:none') !== -1 ? 383 : 127);
+            entry.emittedBgImgNone = !!(precompiled && precompiled.indexOf('background-image:none') !== -1);
             entry.cssBytes = precompiled.length;
             entry.css = (this.useAdopted && precompiled.length > 16384) ? '' : precompiled;
             entry.firstLayer = extractFirstLayerFromCss(precompiled);

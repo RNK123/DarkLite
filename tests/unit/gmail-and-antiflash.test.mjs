@@ -298,8 +298,8 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
       `background:none 0 0 must emit transparent/none resets, got: ${res.css}`);
     assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-init{background-color:transparent;background-image:none;}'),
       `background:initial must emit transparent/none resets, got: ${res.css}`);
-    assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-url{background-color:transparent;filter:invert(0.9) hue-rotate(180deg) brightness(1.08);}'),
-      `background:url(...) without color must reset background-color:transparent alongside icon filter, got: ${res.css}`);
+    assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-url{background-color:transparent;filter:invert(0.9) hue-rotate(180deg) brightness(1.08);background-image:url(https://www.gstatic.com/images/icons/material/system_gm/1x/chevron_right_black_20dp.png);}'),
+      `background:url(...) without color must reset background-color:transparent, apply icon filter, and preserve background-image after prior background-image:none, got: ${res.css}`);
     assert.ok(res.css.includes('.after-stray-brace{background-color:#181a1b;color:#e8e6e3;}'),
       `Stray closing brace at top level must be ignored instead of aborting the rest of the stylesheet, got: ${res.css}`);
 

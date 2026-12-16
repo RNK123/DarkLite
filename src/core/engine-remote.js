@@ -493,7 +493,7 @@ export const remoteMethods = {
         smartIcons: this.transformer.theme.smartIcons,
         isSubframe: this.isSubframe,
         forcedColors: this._forcedColors,
-        seen: { bg: v, bgImg: v, shadow: v, textShadow: v, border: v, fill: v, stroke: v },
+        seen: { bg: v, bgImg: v, bgImgNone: v, shadow: v, textShadow: v, border: v, fill: v, stroke: v },
       },
     };
   },

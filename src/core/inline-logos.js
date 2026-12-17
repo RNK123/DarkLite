@@ -176,8 +176,8 @@ export const inlineLogoMethods = {
     // No explicit fill/stroke in SVG defaults to solid black!
     if (total === 0 && vivid === 0) return /<(?:path|circle|rect|polygon|polyline|line|ellipse|text)\b/i.test(clean);
     if (vivid === 0) return dark > 0 && dark === total;
-    // Allow horizontal brand wordmarks with a small colored mark + predominantly black letters
-    if (dark === total && dark >= 4 && vivid / (dark + vivid) <= 0.28) {
+    // Allow horizontal brand wordmarks with a colored mark + predominantly dark letters (e.g. SubQ, Suez)
+    if (dark >= 3 && dark / total >= 0.75 && vivid / (dark + vivid) <= 0.52) {
       const vb = /\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(clean);
       if (vb) {
         const vbW = parseFloat(vb[1]);

@@ -35,7 +35,7 @@ const NON_ACTIVE_DATA_STATES = new Set([
 ]);
 const SUBTREE_OBSERVE_ATTRS = [
   'style', 'bgcolor', 'color', 'fill', 'stroke',
-  'href', 'disabled', 'rel', 'media', 'class',
+  'href', 'src', 'disabled', 'rel', 'media', 'class',
   ...VISIBILITY_WATCH_ATTRS, ...SELECTION_WATCH_ATTRS,
 ];
 const THEME_CLASS_HINT_RE = /(?:dark|light|night|day|theme|mode|scheme|dim|oled|amoled|contrast|skin-|cds--g|invert)/i;
@@ -180,35 +180,24 @@ export const domMethods = {
 
   _scanIframes(rootEl) {
     if (!rootEl || !this.active || this.mode !== 'dynamic') return;
-    if (rootEl.tagName === 'IFRAME') {
-      this._checkIframe(rootEl);
-      return;
-    }
+    if (rootEl.tagName === 'IFRAME') { this._checkIframe(rootEl); return; }
     if (typeof rootEl.querySelectorAll !== 'function') return;
     const frames = rootEl.querySelectorAll('iframe');
-    for (let i = 0; i < frames.length; i++) {
-      this._checkIframe(frames[i]);
-    }
+    for (let i = 0; i < frames.length; i++) this._checkIframe(frames[i]);
   },
 
   _checkIframe(iframe) {
     if (!iframe || !this.active || this.mode !== 'dynamic' || this.childEngines.has(iframe)) return;
     if (!this.watchedIframes.has(iframe)) {
       this.watchedIframes.add(iframe);
-      iframe.addEventListener('load', () => {
-        if (this.active && this.mode === 'dynamic') this._tryAttachIframe(iframe);
-      });
+      iframe.addEventListener('load', () => { if (this.active && this.mode === 'dynamic') this._tryAttachIframe(iframe); });
     }
     this._tryAttachIframe(iframe);
   },
 
   _unwatchEmptyIframeDoc(iframe) {
-    if (!this.pendingIframeObservers || !iframe) return;
-    const mo = this.pendingIframeObservers.get(iframe);
-    if (mo) {
-      try { mo.disconnect(); } catch {}
-      this.pendingIframeObservers.delete(iframe);
-    }
+    const mo = this.pendingIframeObservers && iframe ? this.pendingIframeObservers.get(iframe) : null;
+    if (mo) { try { mo.disconnect(); } catch {} this.pendingIframeObservers.delete(iframe); }
   },
 
   _watchEmptyIframeDoc(iframe, idoc) {
@@ -480,6 +469,14 @@ export const domMethods = {
             if (this.inlineEngine.probedImgs) this.inlineEngine.probedImgs.delete(el);
             if (this.pendingAttrNodes) this.pendingAttrNodes.push(el);
             else this.pendingInlineNodes.push(el);
+          } else if (m.attributeName === 'src' && el.tagName === 'IMG' && this.inlineEngine) {
+            // Re-probe lazy/proxied images whose `src` swaps after placeholder (e.g. Proton Mail)
+            const ie = this.inlineEngine;
+            if (ie.probedImgs) ie.probedImgs.delete(el);
+            if (ie.probedRemoteImgs) ie.probedRemoteImgs.delete(el);
+            if (ie.probedBgSvgs) ie.probedBgSvgs.delete(el);
+            if (el.getAttribute('data-dl-inv') === '1') el.removeAttribute('data-dl-inv');
+            ie.checkImage(el);
           } else if (el.tagName === 'LINK' && (m.attributeName === 'href' || m.attributeName === 'disabled' || m.attributeName === 'rel' || m.attributeName === 'media')) {
             if (/\bstylesheet\b/i.test(el.getAttribute('rel') || '') && !el.disabled) {
               this._watchStylesheetLink(el);
@@ -691,14 +688,24 @@ export const domMethods = {
         this._queueThemeRecheck(true);
       }
 
-      if (
-        this.pendingSheetSync ||
-        this.pendingInlineNodes.length > 0 ||
-        (this.pendingAttrNodes && this.pendingAttrNodes.length > 0) ||
-        (this.pendingUrgentInvCtrls && this.pendingUrgentInvCtrls.length > 0) ||
-        this.pendingShadowRoots.length > 0
-      ) {
-        // Flush in a coalesced microtask BEFORE browser paints this frame (eliminates 1-frame white flash!)
+      // Same-origin `about:blank`/`srcdoc` subframes (Intercom/Emotion) don't run `page-hook.js`;
+      // detect CSSOM `insertRule()` growth on `<style>` sheets when new DOM arrives in a subframe.
+      if (this.isSubframe && !this.pendingSheetSync && this.pendingInlineNodes.length > 0 && this.doc?.styleSheets) {
+        const sheets = this.doc.styleSheets;
+        for (let si = 0; si < sheets.length; si++) {
+          const sh = sheets[si];
+          if (!sh || (sh.ownerNode && (sh.ownerNode.__dlOwned || sh.ownerNode.id === CURTAIN_ID))) continue;
+          const entry = this.sheetEntries && this.sheetEntries.get(sh);
+          if (!entry) { this.pendingSheetSync = true; break; }
+          try {
+            const rc = sh.cssRules ? sh.cssRules.length : -1;
+            if (rc !== -1 && rc !== entry.ruleCount) { this.dirtyCssomSheets.add(sh); this.pendingSheetSync = true; }
+          } catch {}
+        }
+      }
+
+      if (this.pendingSheetSync || this.pendingInlineNodes.length > 0 || (this.pendingAttrNodes && this.pendingAttrNodes.length > 0) ||
+          (this.pendingUrgentInvCtrls && this.pendingUrgentInvCtrls.length > 0) || this.pendingShadowRoots.length > 0) {
         this._scheduleUrgentSync();
       }
 

@@ -21,12 +21,18 @@ export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWo
   let visible = 0;
   let dark = 0;
   let neutralDark = 0;
+  let lightNeutral = 0;
   let colorful = 0;
   let opaque = 0;
   let sumL = 0;
   let sumL2 = 0;
   let minL = 255;
   let maxL = 0;
+  let darkOpaque = 0;
+  let darkSumL = 0;
+  let darkSumL2 = 0;
+  let darkMinL = 255;
+  let darkMaxL = 0;
   let minX = 16;
   let maxX = -1;
   let minY = 16;
@@ -61,7 +67,10 @@ export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWo
       colorful++;
     }
     if (luma < 82 || (isSmallIcon && luma < 105 && spread <= 32)) dark++;
-    if (luma < 82 && spread <= 32) neutralDark++;
+    // Dark neutral ink (black/charcoal) OR near-black dark-navy wordmark ink (e.g. #1d2458)
+    const isDarkInk = (luma < 82 && spread <= 32) || (luma <= 48 && spread <= 75);
+    if (isDarkInk) neutralDark++;
+    if (luma > 165 && spread <= 40) lightNeutral++;
 
     if (a >= 200) {
       opaque++;
@@ -69,29 +78,45 @@ export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWo
       sumL2 += luma * luma;
       if (luma < minL) minL = luma;
       if (luma > maxL) maxL = luma;
+      if (isDarkInk) {
+        darkOpaque++;
+        darkSumL += luma;
+        darkSumL2 += luma * luma;
+        if (luma < darkMinL) darkMinL = luma;
+        if (luma > darkMaxL) darkMaxL = luma;
+      }
     }
   }
 
   const minTransparent = isSvgImg && isSmallIcon ? 8 : 32;
   if (visible < 6 || transparent < minTransparent) return false;
   const isStrictMono = dark / visible >= 0.84 && colorful / visible <= 0.12;
-  // Horizontal brand wordmarks often pair a small colored emblem with black serif/sans text
-  // (e.g. purple mark + "Artificial Analysis"). Because DarkLite applies `invert(0.91) hue-rotate(180deg)`,
-  // inverting lifts the invisible black wordmark while preserving the accent mark's hue.
+  // Horizontal brand wordmarks often pair a colored emblem with black or dark-navy text
+  // (e.g. SubQ, Suez, Artificial Analysis). Because DarkLite applies `invert(0.91) hue-rotate(180deg)`,
+  // inverting lifts the invisible dark wordmark while preserving the accent mark's hue.
   const isTwoToneWordmark =
     isWideWordmark &&
     !isSmallIcon &&
-    neutralDark / visible >= 0.70 &&
-    colorful / visible <= 0.28 &&
-    (neutralDark + colorful) / visible >= 0.85;
+    lightNeutral / visible <= 0.08 &&
+    neutralDark / visible >= 0.45 &&
+    colorful / visible <= 0.50 &&
+    (neutralDark + colorful) / visible >= 0.80;
   if (!isStrictMono && !isTwoToneWordmark) return false;
 
   if (!isSvgImg) {
-    // Reject 3D-shaded product renders / dark grayscale photos (continuous tonal shading across opaque pixels)
-    if (opaque >= 24) {
-      const meanL = sumL / opaque;
-      const stdL = Math.sqrt(Math.max(0, sumL2 / opaque - meanL * meanL));
-      if (stdL > 11 && (maxL - minL) > 42) return false;
+    // Reject 3D-shaded product renders / dark grayscale photos (continuous tonal shading across opaque pixels).
+    // For two-tone wordmarks (bright colored emblem + flat dark text), measure shading variance within dark-ink
+    // pixels only so the bimodal luminance gap between the emblem and text doesn't false-reject flat PNG logos.
+    if (isStrictMono) {
+      if (opaque >= 24) {
+        const meanL = sumL / opaque;
+        const stdL = Math.sqrt(Math.max(0, sumL2 / opaque - meanL * meanL));
+        if (stdL > 11 && (maxL - minL) > 42) return false;
+      }
+    } else if (darkOpaque >= 16) {
+      const dMean = darkSumL / darkOpaque;
+      const dStd = Math.sqrt(Math.max(0, darkSumL2 / darkOpaque - dMean * dMean));
+      if (dStd > 11 && (darkMaxL - darkMinL) > 42) return false;
     }
 
     // Reject solid filled shapes with zero interior cutouts (e.g. product finish color swatches, dark discs/tiles)

@@ -10,6 +10,7 @@ import { isDarkDestructiveBlend } from './sheet-blend.js';
 
 function skipStrOrComment(css, q, limit) {
   const ch = css.charCodeAt(q);
+  if (ch === 92) return q + 2 <= limit ? q + 2 : limit; // CSS escape (\', \", \{, \})
   if (ch === 34 || ch === 39) {
     q++;
     while (q < limit) {
@@ -276,7 +277,8 @@ function scanToSemi(css, i, end) {
     if (quote !== 0) {
       if (sc === 92) { i++; continue; }
       if (sc === quote) quote = 0;
-    } else if (sc === 59 && depth === 0) return i;
+    } else if (sc === 92) { i++; continue; }
+    else if (sc === 59 && depth === 0) return i;
     else if (sc === 40) depth++;
     else if (sc === 41) { if (depth > 0) depth--; }
     else if (sc === 34 || sc === 39) quote = sc;
@@ -448,12 +450,12 @@ export function scanCssText(css, streamHooks = null) {
     while (depth > 0) {
       if (nextC === -1 || nextC >= limit) return limit;
       if (nextO !== -1 && nextO < nextC) {
-        if (hasSpecialBefore(pos, nextO)) return skipBalancedBlock(css, openBrace, limit);
+        if (css.charCodeAt(nextO - 1) === 92 || hasSpecialBefore(pos, nextO)) return skipBalancedBlock(css, openBrace, limit);
         depth++;
         pos = nextO + 1;
         nextO = css.indexOf('{', pos);
       } else {
-        if (hasSpecialBefore(pos, nextC)) return skipBalancedBlock(css, openBrace, limit);
+        if (css.charCodeAt(nextC - 1) === 92 || hasSpecialBefore(pos, nextC)) return skipBalancedBlock(css, openBrace, limit);
         depth--;
         pos = nextC + 1;
         if (depth === 0) return pos;
@@ -471,7 +473,7 @@ export function scanCssText(css, streamHooks = null) {
       const b = css.indexOf('{', openBrace + 1);
       nextOpenBrace = b === -1 ? n : b;
     }
-    if (nextOpenBrace > firstClose && !hasSpecialBefore(openBrace + 1, firstClose)) {
+    if (nextOpenBrace > firstClose && css.charCodeAt(firstClose - 1) !== 92 && !hasSpecialBefore(openBrace + 1, firstClose)) {
       _lastBlockFlat = true;
       return firstClose + 1;
     }
@@ -502,7 +504,7 @@ export function scanCssText(css, streamHooks = null) {
         if (cc === 59 || cc === 125) { limit = p; break; }
       }
     }
-    return !hasSpecialBefore(start, limit) ? limit : findSelectorEndSlow(css, start, end);
+    return css.charCodeAt(limit - 1) !== 92 && !hasSpecialBefore(start, limit) ? limit : findSelectorEndSlow(css, start, end);
   }
 
   function scanFlatBodyDirect(start, end) {
@@ -598,12 +600,12 @@ export function scanCssText(css, streamHooks = null) {
         while (i < segEnd && (css.charCodeAt(i) <= 32 || css.charCodeAt(i) === 59 || css.charCodeAt(i) === 125)) i++;
         if (i >= segEnd) break;
         const brace = nextO >= i ? nextO : css.indexOf('{', i);
-        if (brace === -1 || brace >= segEnd) break;
+        if (brace === -1 || brace >= segEnd || (brace > i && css.charCodeAt(brace - 1) === 92)) break;
         const close = css.indexOf('}', i);
-        if (close === -1 || close >= segEnd) break;
+        if (close === -1 || close >= segEnd || (close > i && css.charCodeAt(close - 1) === 92)) break;
         if (close < brace) { nextO = brace; i = close + 1; continue; }
         const semi = css.indexOf(';', i);
-        if (semi !== -1 && semi < brace) { nextO = brace; i = semi + 1; continue; }
+        if (semi !== -1 && semi < brace) { if (semi > i && css.charCodeAt(semi - 1) === 92) break; nextO = brace; i = semi + 1; continue; }
         const no = css.indexOf('{', brace + 1);
         nextO = no === -1 ? n : no;
         if (nextO < close) break;

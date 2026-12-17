@@ -404,7 +404,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
     hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: false,
   } : null;
   const skipShadowRim = hasAnySolidBorder || (hasShadow && isNonCardShadowSelector(selector));
-  const shadowOpts = (isThinBarRule || skipShadowRim)
+  const shadowOpts = hasShadow && (isThinBarRule || skipShadowRim)
     ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: skipShadowRim } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: skipShadowRim })
     : opts;
   let skipIconFilter = false;
@@ -426,7 +426,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   let emittedBgImageNone = false;
   let bgColorImp = initBgColorImp;
   let bgImgImp = false;
-  const b = [null, null, null, null];
+  const b = hasBorderColor ? [null, null, null, null] : null;
 
   for (let i = startIdx; i < nMatched; i++) {
     const prop = _cssomMatchedProps[i];
@@ -554,7 +554,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
     else body += decl;
   }
 
-  body += flushBorderSides(b);
+  if (b) body += flushBorderSides(b);
 
   if (sawBgColorInitial && (!seen || seen.bg)) {
     body += `background-color:transparent${bgColorImp ? '!important' : ''};`;

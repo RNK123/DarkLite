@@ -18,7 +18,7 @@ const ANOMALY_THRESHOLDS = Object.freeze({
 });
 
 // Fixed histogram upper bounds (ms) for active-visit initMs p50/p95 estimation
-export const INIT_BUCKET_EDGES = Object.freeze([5, 15, 30, 50, 100, 200, Infinity]);
+const INIT_BUCKET_EDGES = Object.freeze([5, 15, 30, 50, 100, 200, Infinity]);
 
 function bucketIndex(ms) {
   for (let i = 0; i < INIT_BUCKET_EDGES.length; i++) {

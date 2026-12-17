@@ -1,8 +1,8 @@
 // Pure, zero-dependency GitHub Releases update logic for DarkLite.
 // Kept browser-API free so it can be unit-tested directly in Node.
 
-export const GITHUB_OWNER = 'RNK123';
-export const GITHUB_REPO = 'DarkLite';
+const GITHUB_OWNER = 'RNK123';
+const GITHUB_REPO = 'DarkLite';
 export const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
 export const UPDATE_CHECK_INTERVAL_MIN = 720; // 12 hours

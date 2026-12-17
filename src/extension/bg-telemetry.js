@@ -98,7 +98,7 @@ export async function ingestTelemetryUpdate(rawUpdate) {
   return Boolean(recorded);
 }
 
-export async function recordUserTelemetrySignal(host, action) {
+async function recordUserTelemetrySignal(host, action) {
   const st = await ensureLoaded();
   const ok = recordUserSignal(st, host, action, getExtVersion());
   if (ok) scheduleFlush(true);

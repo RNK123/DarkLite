@@ -3,7 +3,6 @@
 
 import { ROLE } from './constants.js';
 import /*@lazy*/ { compileCssText } from './sheet-text.js';
-import /*@lazy*/ { hashString } from './sheet-base-css.js';
 import { extractFirstLayerFromCss } from './engine-sheets.js';
 import {
   FONT_ONLY_CSS_RE,

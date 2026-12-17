@@ -29,7 +29,6 @@ import {
   BORDER_SIDE_ALL_PROPS,
   BORDER_SIDE_IDX,
   flushBorderSides,
-  readSeenMask,
   applySeenMask,
   SVG_TEXT_HALO_SEL_RE,
   SVG_BG_FILL_SEL_RE,
@@ -61,10 +60,12 @@ function computeBodySeenMask(body, dFlags) {
   if (dFlags & DF_BG) m |= 1;
   if (dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR)) m |= 8;
   if (dFlags & DF_SHADOW) m |= 4;
-  if (body.indexOf('background-image:') !== -1 || body.indexOf('background:') !== -1) m |= 2;
-  if (body.indexOf('background-image:none') !== -1) m |= 256;
+  if (body.indexOf('background') !== -1) {
+    if (body.indexOf('background-image:') !== -1 || body.indexOf('background:') !== -1) m |= 2;
+    if (body.indexOf('background-image:none') !== -1) m |= 256;
+  }
   if (body.indexOf('text-shadow:') !== -1) m |= 16;
-  if (body.indexOf('outline') !== -1) m |= 8;
+  if (!(m & 8) && body.indexOf('outline') !== -1) m |= 8;
   return m;
 }
 
@@ -470,6 +471,12 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
   // Uses fast-segment flat scanner + cross-sheet rawBody deduplication cache!
   if (!preScanned && cssText) {
     const sharedBodyCache = transformer._rawBodyCache || null;
+    let activeCapUses = null;
+    const captureVarUse = (vn, vr) => {
+      if (!activeCapUses) activeCapUses = [];
+      activeCapUses.push(vn, vr);
+      if (onVarUse) onVarUse(vn, vr);
+    };
     const streamRes = scanCssText(cssText, {
       skipForcedColors: !(opts && opts.forcedColors),
       onProperty(name, initVal, wrappers) {
@@ -522,13 +529,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         let body;
         if (canCacheBody) {
           if (sharedBodyCache.size >= 4096) sharedBodyCache.delete(sharedBodyCache.keys().next().value);
-          let capUses = null;
-          const cb = (vn, vr) => {
-            if (!capUses) capUses = [];
-            capUses.push(vn, vr);
-            if (onVarUse) onVarUse(vn, vr);
-          };
-          body = emitDecls(flatRes.decls, sel, wrappers, 0, flatRes.dFlags, cb);
+          activeCapUses = null;
+          body = emitDecls(flatRes.decls, sel, wrappers, 0, flatRes.dFlags, captureVarUse);
+          const capUses = activeCapUses;
+          activeCapUses = null;
           if (body) {
             if (body.indexOf('filter:') === -1) {
               const hasResetWord = body.indexOf('transparent') !== -1 || body.indexOf(':none') !== -1 || body.indexOf(':initial') !== -1 || body.indexOf('currentcolor') !== -1;

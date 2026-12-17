@@ -241,7 +241,7 @@ function pushMetaDecl(decls, prop, val, imp) {
 }
 
 // Fast C++ Irregexp jump scanner for clean flat CSS segments (skips 100% of layout-only rules in native C++!).
-export const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|mix-blend-mode\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
+const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|mix-blend-mode\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
 
 function stripImportant(val) {
   if (val.length >= 10) {
@@ -269,44 +269,40 @@ function trimImpEnd(css, vs, ve) {
 // Reusable scratch object for parseDimFlag (zero per-block alloc!)
 const _dimZeroScratch = { w: false, h: false };
 
-/**
- * Single-pass zero-slice flat declaration scanner operating directly on `css[start..end]`.
- * Exported so `sheet-engine.js` can stream-compile clean flat sheets in one pass without building an AST!
- */
+function scanToSemi(css, i, end) {
+  let depth = 0, quote = 0;
+  for (; i < end; i++) {
+    const sc = css.charCodeAt(i);
+    if (quote !== 0) {
+      if (sc === 92) { i++; continue; }
+      if (sc === quote) quote = 0;
+    } else if (sc === 59 && depth === 0) return i;
+    else if (sc === 40) depth++;
+    else if (sc === 41) { if (depth > 0) depth--; }
+    else if (sc === 34 || sc === 39) quote = sc;
+  }
+  return end;
+}
+
+// Single-pass zero-slice flat declaration scanner operating directly on `css[start..end]`.
 export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
-  let decls = null;
-  let dFlags = 0;
-  let hasVarDef = false;
-  let borderSideCount = 0;
-  let wStart = -1, wEnd = -1, hStart = -1, hEnd = -1;
-  let extraDims = null;
-  let pos = start;
+  let decls = null, dFlags = 0, hasVarDef = false, borderSideCount = 0;
+  let wStart = -1, wEnd = -1, hStart = -1, hEnd = -1, extraDims = null, pos = start;
 
   while (pos < end) {
-    let colon = -1;
-    let semi = end;
-    let depth = 0;
-    let quote = 0;
-    for (let scan = pos; scan < end; scan++) {
+    let ps = pos;
+    while (ps < end && css.charCodeAt(ps) <= 32) ps++;
+    if (ps >= end) break;
+    let colon = -1, semi = end, scan = ps;
+    for (; scan < end; scan++) {
       const sc = css.charCodeAt(scan);
-      if (quote !== 0) {
-        if (sc === 92) { scan++; continue; }
-        if (sc === quote) quote = 0;
-      } else if (sc === 34 || sc === 39) {
-        quote = sc;
-      } else if (sc === 40) {
-        depth++;
-      } else if (sc === 41) {
-        if (depth > 0) depth--;
-      } else if (depth === 0) {
-        if (sc === 58 && colon === -1) colon = scan;
-        else if (sc === 59) { semi = scan; break; }
-      }
+      if (sc === 58) { colon = scan; break; }
+      if (sc === 59) { semi = scan; break; }
+      if (sc === 34 || sc === 39 || sc === 40) break;
     }
-    if (colon !== -1 && colon < semi) {
-      let ps = pos;
+    if (colon !== -1) {
+      semi = scanToSemi(css, colon + 1, end);
       let pe = colon;
-      while (ps < pe && css.charCodeAt(ps) <= 32) ps++;
       while (pe > ps && css.charCodeAt(pe - 1) <= 32) pe--;
       if (pe > ps) {
         const c0 = css.charCodeAt(ps);
@@ -369,6 +365,8 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
           }
         }
       }
+    } else if (semi === end && scan < end) {
+      semi = scanToSemi(css, scan, end);
     }
     pos = semi + 1;
   }

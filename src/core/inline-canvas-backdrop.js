@@ -6,7 +6,7 @@ import { parseColor } from './color-parse.js';
 
 const EXCLUDED_CANVAS_RE = /(?:^|[\s_-])(?:map|mapbox|mapboxgl|leaflet|gm-style|ol-viewport|cesium|deckgl|widget-scene-canvas|echarts|highcharts|plotly|recharts|chartjs|canvasjs|chart)(?:$|[\s_-])/i;
 export const CANVAS_DARK_FILTER = 'invert(0.88) hue-rotate(180deg) brightness(0.85)';
-export const CANVAS_RETRY_DELAYS = [120, 260, 450, 750, 1100, 1500];
+const CANVAS_RETRY_DELAYS = [120, 260, 450, 750, 1100, 1500];
 
 export function isExcludedCanvasBackdrop(el) {
   if (!el) return true;

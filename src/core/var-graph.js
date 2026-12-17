@@ -258,7 +258,8 @@ export class VarGraph {
       if (def.wrappedDeps) return transformCustomPropValue(def.raw, bit, transformer, null, emitOpts);
       if (def._cGen !== cacheGen) {
         def._cGen = cacheGen;
-        def._cMap = new Map();
+        if (def._cMap) def._cMap.clear();
+        else def._cMap = new Map();
       }
       let outVal = def._cMap.get(bit);
       if (outVal === undefined) {
@@ -286,11 +287,14 @@ export class VarGraph {
         let declStr = '';
         let declCount = 0;
         let lr = null;
+        const singleBit = (mask & (mask - 1)) === 0;
         let rem = mask;
         while (rem) {
           const bit = rem & -rem;
           rem ^= bit;
-          const outVal = evalDefBit(def, bit);
+          const outVal = singleBit
+            ? transformCustomPropValue(def.raw, bit, transformer, null, emitOpts)
+            : evalDefBit(def, bit);
           if (outVal !== null) {
             declStr += `${shadowVarName(name, bit)}:${outVal}${def.important ? '!important' : ''};`;
             declCount++;

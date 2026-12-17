@@ -11,12 +11,12 @@ import {
 import { api, callWebExt, storageGetKeys, storageSetObj } from './storage.js';
 
 export const UPDATE_ALARM_NAME = 'darklite_update_check';
-export const UPDATE_STORAGE_KEY = 'darklite_update_state';
+const UPDATE_STORAGE_KEY = 'darklite_update_state';
 const FETCH_TIMEOUT_MS = 10000;
 
 let inFlightCheck = null;
 
-export function detectPlatform() {
+function detectPlatform() {
   try {
     if (api && api.runtime && typeof api.runtime.getURL === 'function') {
       if (api.runtime.getURL('').startsWith('moz-extension://')) return 'firefox';
@@ -25,7 +25,7 @@ export function detectPlatform() {
   return 'chromium';
 }
 
-export function getCurrentVersion() {
+function getCurrentVersion() {
   try {
     const mf = api && api.runtime && typeof api.runtime.getManifest === 'function' ? api.runtime.getManifest() : null;
     if (mf && mf.version) return String(mf.version);

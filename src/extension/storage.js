@@ -1,5 +1,5 @@
 // Shared Chromium/Firefox MV3 storage helper with optional `storage.sync` mirroring.
-import { DEFAULT_CONFIG, mergeConfig } from '../core/config.js';
+import { mergeConfig } from '../core/config.js';
 
 export const api = typeof browser !== 'undefined' ? browser : chrome;
 export const STORAGE_KEY = 'darklite_config';

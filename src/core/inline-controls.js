@@ -751,140 +751,141 @@ export const inlineControlMethods = {
     // Flush all deferred DOM writes in a single write phase
     flushPendingWrites();
 
-    // Rare mini-batch: previously-marked controls whose sig changed (strip all -> read all -> flush writes)
-    if (recheckMarked.length > 0) {
-      for (let i = 0; i < recheckMarked.length; i++) {
-        this._unmarkInvertedCtrl(recheckMarked[i].el);
+    // Rare mini-batch: previously-marked controls whose sig or sheetGen changed.
+    // Suppress CSS transitions via `[data-dl-recheck="1"]` (in overlaySheet) BEFORE stripping
+    // `data-dl-inv-ctrl="1"` so controls with `transition-colors`/`transition-all` don't start
+    // interpolating from `#d6d7d7` -> dark and fool `evalCandidate` with a stale light `bgLum`!
+    try {
+      if (recheckMarked.length > 0) {
+        for (let i = 0; i < recheckMarked.length; i++) {
+          recheckMarked[i].el.setAttribute('data-dl-recheck', '1');
+          this._unmarkInvertedCtrl(recheckMarked[i].el);
+        }
+        for (let i = 0; i < recheckMarked.length; i++) {
+          const r = recheckMarked[i];
+          evalCandidate(r.el, r.sig, r.cached, true);
+        }
+        flushPendingWrites();
       }
-      for (let i = 0; i < recheckMarked.length; i++) {
-        const r = recheckMarked[i];
-        evalCandidate(r.el, r.sig, r.cached, true);
-      }
-      flushPendingWrites();
-    }
 
-    if (verifyList.length === 0) return;
+      if (verifyList.length === 0) return;
 
-    // Single batched pre-DarkLite confirmation pass (with transition:none active inside withoutOwnSheets!)
-    const confirmed = new Array(verifyList.length).fill(false);
-    const savedInline = [];
-    const savedAttrs = [];
+      // Single batched pre-DarkLite confirmation pass (with transition:none active inside withoutOwnSheets!)
+      const confirmed = new Array(verifyList.length).fill(false);
+      const savedInline = [];
+      const savedAttrs = [];
 
-    this.withoutOwnSheets(() => {
-      try {
-        const CTRL_STYLE_PROPS = new Set(['background-color', 'background', 'color']);
-        const CTRL_BG_ATTRS = new Set(['bgcolor']);
-        const CTRL_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
-        for (let i = 0; i < verifyList.length; i++) {
-          const item = verifyList[i];
-          const el = item.el;
-          if (item.alreadyMarked) {
-            el.removeAttribute('data-dl-inv-ctrl');
-            el.removeAttribute('data-dl-inv-bd');
-          }
-          this._snapshotTempRestore(el, CTRL_STYLE_PROPS, CTRL_BG_ATTRS, savedInline, savedAttrs);
-          if (item.hasSvgIcon && typeof el.querySelectorAll === 'function') {
-            const shapes = el.querySelectorAll('svg,svg path,svg rect,svg circle,svg ellipse,svg polygon,svg polyline,svg line');
-            for (let j = 0; j < Math.min(shapes.length, 16); j++) {
-              this._snapshotTempRestore(shapes[j], null, CTRL_ATTR_PROPS, savedInline, savedAttrs);
+      this.withoutOwnSheets(() => {
+        try {
+          const CTRL_STYLE_PROPS = new Set(['background-color', 'background', 'color']);
+          const CTRL_BG_ATTRS = new Set(['bgcolor']);
+          const CTRL_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
+          for (let i = 0; i < verifyList.length; i++) {
+            const item = verifyList[i];
+            const el = item.el;
+            if (item.alreadyMarked) {
+              el.removeAttribute('data-dl-inv-ctrl');
+              el.removeAttribute('data-dl-inv-bd');
+            }
+            this._snapshotTempRestore(el, CTRL_STYLE_PROPS, CTRL_BG_ATTRS, savedInline, savedAttrs);
+            if (item.hasSvgIcon && typeof el.querySelectorAll === 'function') {
+              const shapes = el.querySelectorAll('svg,svg path,svg rect,svg circle,svg ellipse,svg polygon,svg polyline,svg line');
+              for (let j = 0; j < Math.min(shapes.length, 16); j++) {
+                this._snapshotTempRestore(shapes[j], null, CTRL_ATTR_PROPS, savedInline, savedAttrs);
+              }
             }
           }
-        }
 
-        const confirmedBorder = new Array(verifyList.length).fill(false);
-        for (let i = 0; i < verifyList.length; i++) {
-          const item = verifyList[i];
-          const el = item.el;
-          let ocs;
-          try { ocs = window.getComputedStyle(el); } catch { continue; }
-          if (!ocs || (ocs.backgroundImage && ocs.backgroundImage !== 'none')) continue;
-          const obg = ocs.backgroundColor ? parseColor(ocs.backgroundColor) : null;
-          if (!obg || obg[3] < 0.85) continue;
-          const obgLum = relativeLuminance(obg[0], obg[1], obg[2]);
-          const obgSpread = Math.max(obg[0], obg[1], obg[2]) - Math.min(obg[0], obg[1], obg[2]);
-          if (obgLum >= 0.095 || obgSpread >= 26) continue;
+          const confirmedBorder = new Array(verifyList.length).fill(false);
+          for (let i = 0; i < verifyList.length; i++) {
+            const item = verifyList[i];
+            const el = item.el;
+            let ocs;
+            try { ocs = window.getComputedStyle(el); } catch { continue; }
+            if (!ocs || (ocs.backgroundImage && ocs.backgroundImage !== 'none')) continue;
+            const obg = ocs.backgroundColor ? parseColor(ocs.backgroundColor) : null;
+            if (!obg || obg[3] < 0.85) continue;
+            const obgLum = relativeLuminance(obg[0], obg[1], obg[2]);
+            const obgSpread = Math.max(obg[0], obg[1], obg[2]) - Math.min(obg[0], obg[1], obg[2]);
+            if (obgLum >= 0.095 || obgSpread >= 26) continue;
 
-          if (item.isSolidBadge || this._readControlFgIsLightNeutral(el, item.hasText, item.hasSvgIcon, 0.62, 28)) {
-            // Only invert monochrome dark controls that originally sat on a LIGHT surrounding surface.
-            // Dark buttons inside dark popovers/cards/iframes (e.g. Google Account Switcher in Gmail)
-            // are already dark-mode surfaces and must NEVER be flipped to bright `#d6d8da` pills!
-            if (this._getOriginalAncestorSurfaceLum(el) >= 0.30) {
-              confirmed[i] = true;
-              const bStyle = ocs.borderTopStyle;
-              if (bStyle && bStyle !== 'none' && bStyle !== 'hidden') {
-                const obd = ocs.borderTopColor ? parseColor(ocs.borderTopColor) : null;
-                if (obd && obd[3] >= 0.5 && relativeLuminance(obd[0], obd[1], obd[2]) < 0.18) {
-                  confirmedBorder[i] = true;
+            if (item.isSolidBadge || this._readControlFgIsLightNeutral(el, item.hasText, item.hasSvgIcon, 0.62, 28)) {
+              // Only invert monochrome dark controls that originally sat on a LIGHT surrounding surface.
+              // Dark buttons inside dark popovers/cards/iframes (e.g. Google Account Switcher in Gmail)
+              // are already dark-mode surfaces and must NEVER be flipped to bright `#d6d8da` pills!
+              if (this._getOriginalAncestorSurfaceLum(el) >= 0.30) {
+                confirmed[i] = true;
+                const bStyle = ocs.borderTopStyle;
+                if (bStyle && bStyle !== 'none' && bStyle !== 'hidden') {
+                  const obd = ocs.borderTopColor ? parseColor(ocs.borderTopColor) : null;
+                  if (obd && obd[3] >= 0.5 && relativeLuminance(obd[0], obd[1], obd[2]) < 0.18) {
+                    confirmedBorder[i] = true;
+                  }
                 }
               }
             }
           }
-        }
 
-        // Apply final data-dl-inv-ctrl state BEFORE withoutOwnSheets restores sheets!
-        const confirmedSet = new Set();
-        for (let i = 0; i < verifyList.length; i++) {
-          const item = verifyList[i];
-          if (item.classKey && this.invClassCache.size < MAX_INV_CLASS_CACHE) {
-            this.invClassCache.set(item.classKey, { inverted: confirmed[i], hasBorder: confirmedBorder[i] });
+          // Apply final data-dl-inv-ctrl state BEFORE withoutOwnSheets restores sheets!
+          const confirmedSet = new Set();
+          for (let i = 0; i < verifyList.length; i++) {
+            const item = verifyList[i];
+            if (item.classKey && this.invClassCache.size < MAX_INV_CLASS_CACHE) {
+              this.invClassCache.set(item.classKey, { inverted: confirmed[i], hasBorder: confirmedBorder[i] });
+            }
+            if (item.stableKey && this.invStableClassCache && this.invStableClassCache.size < MAX_INV_CLASS_CACHE) {
+              this.invStableClassCache.set(item.stableKey, { inverted: confirmed[i], hasBorder: confirmedBorder[i] });
+            }
+            if (confirmed[i]) {
+              confirmedSet.add(item.el);
+              if (item.peers) {
+                for (let k = 0; k < item.peers.length; k++) confirmedSet.add(item.peers[k].el);
+              }
+            }
           }
-          if (item.stableKey && this.invStableClassCache && this.invStableClassCache.size < MAX_INV_CLASS_CACHE) {
-            this.invStableClassCache.set(item.stableKey, { inverted: confirmed[i], hasBorder: confirmedBorder[i] });
-          }
-          if (confirmed[i]) {
-            confirmedSet.add(item.el);
+          const verifiedMarks = [];
+          const applyVerified = (target, isConf, hasBd) => {
+            const { el, sig } = target;
+            if (!isConf) {
+              this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss: target.bgCss, bgImg: target.bgImg, fgCss: target.fgCss, posSelSig: target.posSelSig });
+              this._recordInvCtrlHistory(el, sig, curGen, false, false);
+              return;
+            }
+            if (!this._hasInvertedAncestor(el, confirmedSet)) {
+              verifiedMarks.push([el, hasBd]);
+              this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: hasBd });
+              this._recordInvCtrlHistory(el, sig, curGen, true, hasBd);
+            } else {
+              this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+              this._recordInvCtrlHistory(el, sig, curGen, false, false);
+            }
+          };
+          for (let i = 0; i < verifyList.length; i++) {
+            const item = verifyList[i];
+            applyVerified(item, confirmed[i], confirmedBorder[i]);
             if (item.peers) {
-              for (let k = 0; k < item.peers.length; k++) confirmedSet.add(item.peers[k].el);
+              for (let k = 0; k < item.peers.length; k++) applyVerified(item.peers[k], confirmed[i], confirmedBorder[i]);
             }
           }
+          if (verifiedMarks.length > 0) {
+            const vBlendTargets = [];
+            for (let i = 0; i < verifiedMarks.length; i++) this._collectInvertBlendTargets(verifiedMarks[i][0], vBlendTargets);
+            for (let i = 0; i < verifiedMarks.length; i++) this._markInvertedCtrl(verifiedMarks[i][0], verifiedMarks[i][1], true);
+            if (vBlendTargets.length > 0) this._applyInvertBlendNorm(vBlendTargets);
+          }
+        } finally {
+          this._restoreTempProps(savedInline, savedAttrs);
         }
-        const verifiedMarks = [];
-        const applyVerified = (target, isConf, hasBd) => {
-          const { el, sig } = target;
-          if (!isConf) {
-            this.invCtrlState.set(el, {
-              sig,
-              sheetGen: curGen,
-              inverted: false,
-              bgCss: target.bgCss,
-              bgImg: target.bgImg,
-              fgCss: target.fgCss,
-              posSelSig: target.posSelSig,
-            });
-            this._recordInvCtrlHistory(el, sig, curGen, false, false);
-            return;
-          }
-          if (!this._hasInvertedAncestor(el, confirmedSet)) {
-            verifiedMarks.push([el, hasBd]);
-            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: true, hasBorder: hasBd });
-            this._recordInvCtrlHistory(el, sig, curGen, true, hasBd);
-          } else {
-            this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
-            this._recordInvCtrlHistory(el, sig, curGen, false, false);
-          }
-        };
-        for (let i = 0; i < verifyList.length; i++) {
-          const item = verifyList[i];
-          applyVerified(item, confirmed[i], confirmedBorder[i]);
-          if (item.peers) {
-            for (let k = 0; k < item.peers.length; k++) {
-              applyVerified(item.peers[k], confirmed[i], confirmedBorder[i]);
-            }
-          }
+      });
+    } finally {
+      if (recheckMarked.length > 0) {
+        // Commit restored styles while `transition:none` is active to prevent dark->light flash.
+        for (let i = 0; i < recheckMarked.length; i++) {
+          const el = recheckMarked[i].el;
+          if (el.getAttribute('data-dl-inv-ctrl') === '1') try { void window.getComputedStyle(el).backgroundColor; } catch {}
         }
-        if (verifiedMarks.length > 0) {
-          const vBlendTargets = [];
-          for (let i = 0; i < verifiedMarks.length; i++) {
-            this._collectInvertBlendTargets(verifiedMarks[i][0], vBlendTargets);
-          }
-          for (let i = 0; i < verifiedMarks.length; i++) {
-            this._markInvertedCtrl(verifiedMarks[i][0], verifiedMarks[i][1], true);
-          }
-          if (vBlendTargets.length > 0) this._applyInvertBlendNorm(vBlendTargets);
-        }
-      } finally {
-        this._restoreTempProps(savedInline, savedAttrs);
+        for (let i = 0; i < recheckMarked.length; i++) recheckMarked[i].el.removeAttribute('data-dl-recheck');
       }
-    });
+    }
   },
 };

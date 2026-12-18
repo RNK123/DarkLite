@@ -771,8 +771,8 @@ const TRANS_MIX_RE = /^transparent(?:\s+([0-9]*\.?[0-9]+)%)?$/i;
 const TRAIL_PCT_RE = /\s+([0-9]*\.?[0-9]+)%$/;
 const LEAD_PCT_RE = /^([0-9]*\.?[0-9]+)%\s+/;
 
-// Parse low-alpha `color-mix(..., transparent)` tints/borders for dark-mode polarity lifting
-export function parseLowAlphaTransparentMix(parts, isBg) {
+// Parse low-alpha `color-mix(..., transparent)` tints/borders/text for dark-mode polarity lifting
+export function parseLowAlphaTransparentMix(parts, mode) {
   const p1 = parts[1].trim(), p2 = parts[2].trim();
   const m1t = TRANS_MIX_RE.exec(p1), m2t = TRANS_MIX_RE.exec(p2);
   if (!!m1t === !!m2t) return null;
@@ -783,10 +783,18 @@ export function parseLowAlphaTransparentMix(parts, isBg) {
   const tm = TRAIL_PCT_RE.exec(colorArg);
   const lm = tm ? null : LEAD_PCT_RE.exec(colorArg);
   const pct = tm ? parseFloat(tm[1]) : lm ? parseFloat(lm[1]) : (transMatch[1] !== undefined ? 100 - parseFloat(transMatch[1]) : 0);
-  if (!(pct > 0) || pct > (isBg ? 24 : 45)) return null;
-  const liftedPct = (isBg && pct <= 12) || (!isBg && pct <= 20)
-    ? Math.min(isBg ? 18 : 28, Math.round(pct * (isBg ? 1.6 : 1.4) * 10) / 10)
-    : pct;
+  const isText = mode === 'text';
+  const isBg = mode === true || mode === 'bg';
+  if (isText) {
+    if (!(pct >= 25 && pct <= 75)) return null;
+  } else if (!(pct > 0) || pct > (isBg ? 24 : 45)) {
+    return null;
+  }
+  const liftedPct = isText
+    ? Math.min(85, Math.round(Math.pow(pct / 100, 0.55) * 1000) / 10)
+    : ((isBg && pct <= 12) || (!isBg && pct <= 20)
+      ? Math.min(isBg ? 18 : 28, Math.round(pct * (isBg ? 1.6 : 1.4) * 10) / 10)
+      : pct);
   return {
     colorIdx,
     colorArg,

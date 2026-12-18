@@ -6,6 +6,9 @@ import { compileCssText } from '../../src/core/sheet-text.js';
 import { isDarkMonochromeRasterData } from '../../src/core/raster-logo.js';
 import { inlineLogoMethods } from '../../src/core/inline-logos.js';
 import { domMethods } from '../../src/core/engine-dom.js';
+import { inlineControlMethods } from '../../src/core/inline-controls.js';
+import { buildOverlayCss } from '../../src/core/sheet-base-css.js';
+import { sheetMethods } from '../../src/core/engine-sheets.js';
 
 function makeCanvas16(painter) {
   const data = new Uint8ClampedArray(16 * 16 * 4);
@@ -180,4 +183,148 @@ test('engine-dom MutationObserver re-probes <img> on src swap and syncs subframe
   } finally {
     globalThis.MutationObserver = origMO;
   }
+});
+
+test('scanInvertedControls recheckMarked suppresses CSS transitions via data-dl-recheck so transitioning primary buttons stay inverted', () => {
+  const overlayCss = buildOverlayCss(new ThemeTransformer({}), { smartIcons: true });
+  assert.match(overlayCss, /\[data-dl-recheck="1"\][^{]*\{transition:none!important/, 'overlayCss must disable transitions during recheck');
+
+  const attrs = new Map([['data-dl-inv-ctrl', '1']]);
+  let inWithoutOwn = false;
+  const btn = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    isConnected: true,
+    className: 'bg-primary text-primary-foreground transition-colors',
+    id: '',
+    textContent: 'Generate new API key',
+    childElementCount: 0,
+    parentElement: null,
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    removeAttribute(k) { attrs.delete(k); },
+    hasAttribute(k) { return attrs.has(k); },
+    matches(sel) { return sel.includes('button'); },
+    getBoundingClientRect() { return { width: 160, height: 36 }; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+  const body = {
+    nodeType: 1,
+    tagName: 'BODY',
+    isConnected: true,
+    getAttribute() { return null; },
+    matches() { return false; },
+    querySelectorAll() { return [btn]; },
+  };
+  btn.parentElement = body;
+
+  const origWin = globalThis.window;
+  globalThis.window = {
+    innerWidth: 1280,
+    getComputedStyle(el) {
+      if (el === body) return { backgroundColor: 'rgb(240, 237, 232)', colorScheme: 'light' };
+      if (inWithoutOwn) {
+        return {
+          backgroundColor: 'rgb(15, 14, 13)',
+          backgroundImage: 'none',
+          color: 'rgb(240, 237, 232)',
+          borderTopStyle: 'none',
+          transitionDuration: '0s',
+          visibility: 'visible',
+        };
+      }
+      // Simulate CSS `transition-colors`: if `data-dl-inv-ctrl` was stripped WITHOUT
+      // `data-dl-recheck="1"`, computed style is still mid-transition at light `#d6d7d7`!
+      const isStillLight = el.getAttribute('data-dl-inv-ctrl') === '1' || el.getAttribute('data-dl-recheck') !== '1';
+      return {
+        backgroundColor: isStillLight ? 'rgb(214, 215, 215)' : 'rgb(26, 25, 24)',
+        backgroundImage: 'none',
+        color: isStillLight ? 'rgb(18, 19, 19)' : 'rgb(218, 215, 211)',
+        borderTopStyle: 'none',
+        transitionDuration: el.getAttribute('data-dl-recheck') === '1' ? '0s' : '0.15s',
+        visibility: 'visible',
+      };
+    },
+  };
+
+  try {
+    const ie = Object.assign(Object.create(inlineControlMethods), {
+      transformer: new ThemeTransformer({}),
+      sheetGen: 2,
+      invCtrlState: new WeakMap([[btn, { sig: 'old', sheetGen: 1, inverted: true, hasBorder: false }]]),
+      invCtrlEls: new Set(),
+      onLightEls: new Set(),
+      origStyles: new WeakMap(),
+      origAttrs: new WeakMap(),
+      _revertInlineProp() {},
+      _collectInvertBlendTargets() {},
+      _applyInvertBlendNorm() {},
+      _snapshotTempRestore() {},
+      _restoreTempProps() {},
+      _findNearestAncestorSurface() { return { el: null, bg: '' }; },
+      _getInvCtrlClassKey() { return 'btn-primary'; },
+      _getInvCtrlStableKey() { return 'btn-primary'; },
+      withoutOwnSheets(fn) {
+        inWithoutOwn = true;
+        try { return fn(); } finally { inWithoutOwn = false; }
+      },
+    });
+
+    ie.scanInvertedControls([body]);
+    assert.equal(btn.getAttribute('data-dl-inv-ctrl'), '1', 'transitioning primary button must remain inverted after recheck');
+    assert.equal(btn.getAttribute('data-dl-recheck'), null, 'temporary data-dl-recheck attribute must be cleaned up');
+  } finally {
+    globalThis.window = origWin;
+  }
+});
+
+test('_syncAllDocumentSheets does not bump sheetGen when a small runtime <style> (e.g. react-remove-scroll) is removed', () => {
+  let bumps = 0;
+  const runtimeSheet = { ownerNode: { tagName: 'STYLE' }, cssRules: [] };
+  const ctx = Object.assign(Object.create(sheetMethods), {
+    doc: { styleSheets: [] },
+    sheetEntries: new Map([[runtimeSheet, {
+      id: 99,
+      src: runtimeSheet,
+      isRuntimeStyle: true,
+      crossOrigin: false,
+      stats: { totalRules: 2, rewrittenRules: 0, skippedRules: 2 },
+    }]]),
+    orderedEntries: [],
+    dirtyCssomSheets: new Set(),
+    dirtyStyleNodes: new Set(),
+    varGraph: { clearSheet() {} },
+    transformer: { theme: { smartIcons: true } },
+    isSubframe: false,
+    _forcedColors: false,
+    _hasMajorSheetSynced: true,
+    nativeDarkChecked: true,
+    inlineEngine: { bumpSheetGen() { bumps++; } },
+    _collectSourceSheets() { return []; },
+    _syncBaseLayerName() {},
+  });
+
+  const changed = ctx._syncAllDocumentSheets();
+  assert.equal(changed, true);
+  assert.equal(ctx._lastSyncMajor, false, 'removing a small runtime <style> must not mark majorChanged');
+  assert.equal(bumps, 0, 'removing a small runtime <style> must not bump sheetGen');
+});
+
+test('compileCssText lifts translucent color-mix(..., var(--...) 60%, transparent) text opacity for dark-mode WCAG AA contrast', () => {
+  const css = [
+    '.text-60{color:color-mix(in oklab,var(--sidebar-foreground) 60%,transparent)}',
+    '.text-20{color:color-mix(in oklab,var(--sidebar-foreground) 20%,transparent)}',
+    '.text-80{color:color-mix(in oklab,var(--sidebar-foreground) 80%,transparent)}',
+    ':root{--sidebar-foreground:#0f0e0d;}',
+  ].join('');
+
+  const vg = new VarGraph();
+  const transformer = new ThemeTransformer({});
+  const res = compileCssText(css, 1, transformer, vg, {});
+  const out = typeof res === 'string' ? res : res.css;
+
+  assert.match(out, /\.text-60\{color:color-mix\(in oklab,\s*var\(--_dl-t-sidebar-foreground,\s*var\(--sidebar-foreground\)\) 75\.5%,\s*transparent\);?\}/, '60% translucent var() text must be lifted to 75.5%');
+  assert.match(out, /\.text-20\{color:color-mix\(in oklab,\s*var\(--_dl-t-sidebar-foreground,\s*var\(--sidebar-foreground\)\) 20%,\s*transparent\);?\}/, 'low (<25%) decorative opacity stays untouched');
+  assert.match(out, /\.text-80\{color:color-mix\(in oklab,\s*var\(--_dl-t-sidebar-foreground,\s*var\(--sidebar-foreground\)\) 80%,\s*transparent\);?\}/, 'high (>75%) opacity stays untouched');
 });

@@ -34,10 +34,11 @@ const FROM_REL_RE = /^\s*from\s+/i;
 const NON_COLOR_UNIT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:px|rem|em|vh|vw|dvh|svh|lvh|ch|ex|vmin|vmax|ms|s|fr|%|deg|rad|turn|pt|cm|mm|in)?$/i;
 const NON_TRIPLET_UNIT_RE = /(?:px|rem|em|vh|vw|ch|ex|vmin|vmax|ms|fr)\b/i;
 
-// Lift low-alpha `color-mix(..., transparent)` tints and hairline borders via ROLE.TEXT
+// Lift low-alpha `color-mix(..., transparent)` tints, hairline borders, and translucent var() text
 function rewriteLowAlphaTransparentMix(parts, tokenRole, transformer, onVarUse, opts) {
-  if (tokenRole !== ROLE.BG && tokenRole !== ROLE.BORDER) return null;
-  const info = parseLowAlphaTransparentMix(parts, tokenRole === ROLE.BG);
+  if (tokenRole !== ROLE.BG && tokenRole !== ROLE.BORDER && tokenRole !== ROLE.TEXT) return null;
+  const mode = tokenRole === ROLE.TEXT ? 'text' : (tokenRole === ROLE.BG);
+  const info = parseLowAlphaTransparentMix(parts, mode);
   if (!info) return null;
   const rw = rewriteCssValue(info.colorArg, ROLE.TEXT, transformer, onVarUse, opts);
   if (!rw.changed && !info.lifted) return null;

@@ -219,7 +219,8 @@ export const sheetMethods = {
         this.varGraph.clearSheet(entry.id);
         this.sheetEntries.delete(src);
         anyChanged = true;
-        majorChanged = true;
+        const isSmallRuntimeStyle = !!(entry.isRuntimeStyle && !entry.crossOrigin && (entry.stats?.rewrittenRules || 0) < 30);
+        if (!isSmallRuntimeStyle) majorChanged = true;
       }
     }
 
@@ -271,6 +272,7 @@ export const sheetMethods = {
       let styleTextChanged = false;
       const isCssomDirty = this.dirtyCssomSheets.has(src);
       if (owner && owner.tagName === 'STYLE') {
+        entry.isRuntimeStyle = true;
         this._watchStyleNode(owner);
         const isStyleTextDirty = this.dirtyStyleNodes.has(owner);
         if (isStyleTextDirty) this.dirtyStyleNodes.delete(owner);

@@ -484,6 +484,7 @@ function build() {
   const popupBundle = bundleIife(path.join(SRC, 'extension', 'popup.js'));
   const optionsBundle = bundleIife(path.join(SRC, 'extension', 'options.js'), { stripUiLabels: true });
   const auditOverlayBundle = bundleIife(path.join(SRC, 'extension', 'audit-overlay.js'), { stripUiLabels: true });
+  const bugCaptureBundle = bundleIife(path.join(SRC, 'extension', 'bug-capture.js'), { stripUiLabels: true });
   const pageHookBundle = mangleModuleBody(compactJs(fs.readFileSync(path.join(SRC, 'extension', 'page-hook.js'), 'utf8'))) + '\n';
 
   const popupCss = compactCss(fs.readFileSync(path.join(SRC, 'extension', 'popup.css'), 'utf8'));
@@ -503,6 +504,7 @@ function build() {
     fs.writeFileSync(path.join(targetDir, 'popup.js'), popupBundle);
     fs.writeFileSync(path.join(targetDir, 'options.js'), optionsBundle);
     fs.writeFileSync(path.join(targetDir, 'audit-overlay.js'), auditOverlayBundle);
+    fs.writeFileSync(path.join(targetDir, 'bug-capture.js'), bugCaptureBundle);
     fs.writeFileSync(path.join(targetDir, 'popup.css'), popupCss);
     fs.writeFileSync(path.join(targetDir, 'options.css'), optionsCss);
     fs.writeFileSync(path.join(targetDir, 'popup.html'), popupHtml);
@@ -520,6 +522,7 @@ function build() {
     path.join(chrDir, 'popup.js'),
     path.join(chrDir, 'options.js'),
     path.join(chrDir, 'audit-overlay.js'),
+    path.join(chrDir, 'bug-capture.js'),
   ]) {
     checkSyntax(f);
   }
@@ -547,6 +550,7 @@ function build() {
   console.log(`  popup.js            : ${fmtSize(popupBundle)}`);
   console.log(`  options.js          : ${fmtSize(optionsBundle)}`);
   console.log(`  audit-overlay.js    : ${fmtSize(auditOverlayBundle)}`);
+  console.log(`  bug-capture.js      : ${fmtSize(bugCaptureBundle)}`);
   console.log(`  darklite-chromium.zip : ${(fs.statSync(chrZip).size / 1024).toFixed(1)} KB`);
   console.log(`  darklite-firefox.xpi  : ${(fs.statSync(ffXpi).size / 1024).toFixed(1)} KB\n`);
 }

@@ -13,6 +13,7 @@ import /*@lazy*/ { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
 import /*@lazy*/ { ingestTelemetryEvent, ingestTelemetryUpdate, trackConfigUserSignals, recordBackgroundError, getTelemetryReport, clearTelemetry, flushTelemetryNow } from './bg-telemetry.js';
 import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
+import /*@lazy*/ { saveBugCapture, getBugInbox, deleteBugCapture, clearBugInbox } from './bg-bugs.js';
 
 try {
   if (typeof globalThis.addEventListener === 'function') {
@@ -36,6 +37,7 @@ const SCRIPT_ID_HOOK = 'dl-page-hook';
 const SCRIPT_ID_CONTENT = 'dl-content';
 const MENU_TOGGLE_SITE = 'darklite-toggle-site';
 const MENU_TOGGLE_ELEMENT = 'darklite-toggle-element';
+const MENU_CAPTURE_BUG = 'darklite-capture-bug';
 
 // Tightly capped L1 RAM LRU caches (< 12 MB worst case)
 const MAX_RAW_ENTRIES = 80;
@@ -586,6 +588,13 @@ async function syncScheduleAlarm(cfg) {
 
 // ---- Context Menus ----
 
+function execTabScript(tabId, file) {
+  if (!tabId || tabId < 0 || !api.scripting || typeof api.scripting.executeScript !== 'function') {
+    return Promise.resolve(false);
+  }
+  return api.scripting.executeScript({ target: { tabId }, files: [file] }).then(() => true, () => false);
+}
+
 function syncContextMenus(cfg) {
   if (!api.contextMenus || typeof api.contextMenus.create !== 'function') return;
   const lang = pickLang(cfg && cfg.language);
@@ -606,6 +615,12 @@ function syncContextMenus(cfg) {
           id: MENU_TOGGLE_ELEMENT,
           title: isEn ? 'DarkLite: Invert / restore this element' : 'DarkLite : Inverser / restaurer cet élément',
           contexts: ['image', 'page'],
+          documentUrlPatterns: ['http://*/*', 'https://*/*'],
+        });
+        api.contextMenus.create({
+          id: MENU_CAPTURE_BUG,
+          title: isEn ? 'DarkLite: Capture visual bug' : 'DarkLite : Signaler un bug visuel',
+          contexts: ['page', 'image', 'selection', 'link'],
           documentUrlPatterns: ['http://*/*', 'https://*/*'],
         });
       } catch {}
@@ -646,6 +661,10 @@ if (api.contextMenus && api.contextMenus.onClicked) {
     if (!tab || !tab.id) return;
     if (info.menuItemId === MENU_TOGGLE_SITE) {
       await toggleSiteForTab(tab);
+      return;
+    }
+    if (info.menuItemId === MENU_CAPTURE_BUG) {
+      execTabScript(tab.id, 'bug-capture.js');
       return;
     }
     if (info.menuItemId === MENU_TOGGLE_ELEMENT) {
@@ -778,11 +797,13 @@ if (api.commands) {
       await storageSet(cfg);
       return;
     }
-    if (command === 'toggle-site') {
+    if (command === 'toggle-site' || command === 'capture-bug') {
       try {
         const tabs = await api.tabs.query({ active: true, currentWindow: true });
         const tab = tabs && tabs[0];
-        if (tab) await toggleSiteForTab(tab);
+        if (!tab) return;
+        if (command === 'toggle-site') await toggleSiteForTab(tab);
+        else execTabScript(tab.id, 'bug-capture.js');
       } catch {}
     }
   });
@@ -815,16 +836,17 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.type === 'RUN_VISUAL_AUDIT') {
+  if (msg.type === 'RUN_VISUAL_AUDIT' || msg.type === 'START_BUG_CAPTURE') {
     const tabId = msg.tabId || (sender && sender.tab && sender.tab.id);
-    if (!tabId || tabId < 0 || !api.scripting || typeof api.scripting.executeScript !== 'function') {
-      sendResponse({ ok: false });
-      return false;
-    }
-    api.scripting.executeScript({ target: { tabId }, files: ['audit-overlay.js'] })
-      .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    const file = msg.type === 'START_BUG_CAPTURE' ? 'bug-capture.js' : 'audit-overlay.js';
+    execTabScript(tabId, file).then((ok) => sendResponse({ ok }));
     return true;
   }
+
+  if (msg.type === 'SAVE_BUG_CAPTURE') { saveBugCapture(msg.capture).then((r) => sendResponse(r)); return true; }
+  if (msg.type === 'GET_BUG_INBOX') { getBugInbox().then((r) => sendResponse(r)); return true; }
+  if (msg.type === 'DELETE_BUG_CAPTURE') { deleteBugCapture(msg.id).then((r) => sendResponse(r)); return true; }
+  if (msg.type === 'CLEAR_BUG_INBOX') { clearBugInbox().then((r) => sendResponse(r)); return true; }
 
   if (msg.type === 'TAB_STATE') {
     if (sender && sender.tab && sender.tab.id) {
@@ -856,40 +878,13 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.type === 'TELEMETRY_EVENT') {
-    ingestTelemetryEvent(msg.sample).then((ok) => sendResponse({ ok }));
-    return true;
-  }
-
-  if (msg.type === 'TELEMETRY_UPDATE') {
-    ingestTelemetryUpdate(msg.sample).then((ok) => sendResponse({ ok }));
-    return true;
-  }
-
-  if (msg.type === 'GET_TELEMETRY') {
-    getTelemetryReport().then((report) => sendResponse(report));
-    return true;
-  }
-
-  if (msg.type === 'CLEAR_TELEMETRY') {
-    clearTelemetry().then((report) => sendResponse(report));
-    return true;
-  }
-
-  if (msg.type === 'GET_UPDATE_STATE') {
-    getUpdateState().then((st) => sendResponse(st));
-    return true;
-  }
-
-  if (msg.type === 'CHECK_UPDATES') {
-    checkForUpdates({ force: !!msg.force }).then((st) => sendResponse(st));
-    return true;
-  }
-
-  if (msg.type === 'DISMISS_UPDATE') {
-    dismissUpdate(msg.version).then((st) => sendResponse(st));
-    return true;
-  }
+  if (msg.type === 'TELEMETRY_EVENT') { ingestTelemetryEvent(msg.sample).then((ok) => sendResponse({ ok })); return true; }
+  if (msg.type === 'TELEMETRY_UPDATE') { ingestTelemetryUpdate(msg.sample).then((ok) => sendResponse({ ok })); return true; }
+  if (msg.type === 'GET_TELEMETRY') { getTelemetryReport().then((r) => sendResponse(r)); return true; }
+  if (msg.type === 'CLEAR_TELEMETRY') { clearTelemetry().then((r) => sendResponse(r)); return true; }
+  if (msg.type === 'GET_UPDATE_STATE') { getUpdateState().then((st) => sendResponse(st)); return true; }
+  if (msg.type === 'CHECK_UPDATES') { checkForUpdates({ force: !!msg.force }).then((st) => sendResponse(st)); return true; }
+  if (msg.type === 'DISMISS_UPDATE') { dismissUpdate(msg.version).then((st) => sendResponse(st)); return true; }
 
   return false;
 });

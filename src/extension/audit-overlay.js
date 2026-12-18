@@ -202,6 +202,17 @@ function mountAuditOverlay() {
     rescanBtn.textContent = '↻ Re-scanner';
     rescanBtn.addEventListener('click', rescan);
 
+    const pickBtn = document.createElement('button');
+    pickBtn.className = 'btn';
+    pickBtn.textContent = '⊕ Capturer';
+    pickBtn.addEventListener('click', () => {
+      cleanup();
+      try {
+        const extApi = typeof browser !== 'undefined' ? browser : chrome;
+        extApi?.runtime?.sendMessage?.({ type: 'START_BUG_CAPTURE' });
+      } catch {}
+    });
+
     const copyBtn = document.createElement('button');
     copyBtn.className = 'btn primary';
     copyBtn.textContent = 'Copier le rapport';
@@ -223,7 +234,7 @@ function mountAuditOverlay() {
       setTimeout(() => { copyBtn.textContent = 'Copier le rapport'; }, 1500);
     });
 
-    actions.append(rescanBtn, copyBtn);
+    actions.append(rescanBtn, pickBtn, copyBtn);
     hud.appendChild(actions);
   }
 

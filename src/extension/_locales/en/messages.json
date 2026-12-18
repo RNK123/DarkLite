@@ -10,5 +10,8 @@
   },
   "cmdToggleSite": {
     "message": "Toggle DarkLite for current site"
+  },
+  "cmdCaptureBug": {
+    "message": "Capture a DarkLite visual bug in 1 click"
   }
 }

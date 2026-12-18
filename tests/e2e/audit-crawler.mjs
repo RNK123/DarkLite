@@ -8,6 +8,8 @@
  *
  * Usage:
  *   node tests/e2e/audit-crawler.mjs                         # Audit all curated sites
+ *   node tests/e2e/audit-crawler.mjs --modern                # Audit modern SPA/UI sites + interactive flicker probe
+ *   node tests/e2e/audit-crawler.mjs --interactive           # Enable mid-page scroll + dropdown/tab flicker probe
  *   node tests/e2e/audit-crawler.mjs --sites=wikipedia,mdn   # Audit subset
  *   node tests/e2e/audit-crawler.mjs --save-baseline         # Save current run as regression baseline
  *   node tests/e2e/audit-crawler.mjs --compare-baseline      # Compare against saved baseline
@@ -160,7 +162,139 @@ async function launchBrave(extraArgs = []) {
 
 const ANTI_BOT_RE = /\b(just a moment|verify you are human|attention required|access denied|checking your browser|enable javascript and cookies|captcha|cloudflare)\b/i;
 
-async function captureSite(cdp, site, { withExt, auditScript, shotPath }) {
+const INTERACTIVE_FLICKER_PROBE = `(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const UNSAFE_RE = /\\b(sign|log\\s*in|log\\s*out|buy|pay|checkout|delete|remove|submit|accept|reject|cookie|subscribe)\\b/i;
+  const parseRgbLum = (str) => {
+    const m = /rgba?\\(\\s*(\\d+)[,\\s]+(\\d+)[,\\s]+(\\d+)(?:\\s*[,/]\\s*([\\d.]+))?/.exec(str || '');
+    if (!m) return null;
+    if (m[4] !== undefined && parseFloat(m[4]) < 0.15) return null;
+    return (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+  };
+  const selOf = (el) => {
+    if (!el) return '';
+    let s = el.tagName.toLowerCase();
+    if (el.id) return s + '#' + el.id.slice(0, 28);
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2) : [];
+    return cls.length ? s + '.' + cls.join('.') : s;
+  };
+
+  const candidates = [...document.querySelectorAll('[role="tab"],[aria-haspopup="menu"],[aria-expanded],[data-state="closed"]')].filter((el) => {
+    if (el.tagName === 'A' || el.type === 'submit' || el.disabled) return false;
+    if (UNSAFE_RE.test((el.innerText || el.getAttribute('aria-label') || '').slice(0, 80))) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 16 && r.height >= 16 && r.top >= 0 && r.bottom <= window.innerHeight;
+  }).slice(0, 3);
+
+  const watched = [...document.querySelectorAll('button,[role="button"],[data-dl-inv-ctrl]')].filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width >= 20 && r.height >= 16 && r.top >= 0 && r.bottom <= window.innerHeight;
+  }).slice(0, 16);
+
+  const findings = [];
+  for (const trigger of candidates) {
+    const before = new Map();
+    for (const w of watched) {
+      if (w === trigger || trigger.contains(w)) continue;
+      const cs = getComputedStyle(w);
+      before.set(w, {
+        bg: cs.backgroundColor,
+        lum: parseRgbLum(cs.backgroundColor),
+        inv: w.getAttribute('data-dl-inv-ctrl') || '',
+        maxSwing: 0,
+        invChanged: false,
+      });
+    }
+    try { trigger.click(); } catch { continue; }
+    for (let step = 0; step < 5; step++) {
+      await sleep(45);
+      for (const [w, st] of before.entries()) {
+        if (!w.isConnected) continue;
+        const cs = getComputedStyle(w);
+        const lum = parseRgbLum(cs.backgroundColor);
+        if (st.lum !== null && lum !== null) st.maxSwing = Math.max(st.maxSwing, Math.abs(lum - st.lum));
+        if ((w.getAttribute('data-dl-inv-ctrl') || '') !== st.inv) st.invChanged = true;
+      }
+    }
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    for (let step = 0; step < 6; step++) {
+      await sleep(45);
+      for (const [w, st] of before.entries()) {
+        if (!w.isConnected) continue;
+        const cs = getComputedStyle(w);
+        const lum = parseRgbLum(cs.backgroundColor);
+        if (st.lum !== null && lum !== null) st.maxSwing = Math.max(st.maxSwing, Math.abs(lum - st.lum));
+        if ((w.getAttribute('data-dl-inv-ctrl') || '') !== st.inv) st.invChanged = true;
+      }
+    }
+    for (const [w, st] of before.entries()) {
+      if (!w.isConnected) continue;
+      const cs = getComputedStyle(w);
+      const endLum = parseRgbLum(cs.backgroundColor);
+      const endInv = w.getAttribute('data-dl-inv-ctrl') || '';
+      const stuckInv = endInv !== st.inv && st.maxSwing >= 0.20;
+      const transientFlicker = st.maxSwing >= 0.28 && st.lum !== null && endLum !== null && Math.abs(endLum - st.lum) < 0.12;
+      if (stuckInv || transientFlicker) {
+        const r = w.getBoundingClientRect();
+        findings.push({
+          type: 'flicker',
+          severity: 'high',
+          pattern: stuckInv ? 'interaction-stuck-inv-ctrl' : 'interaction-color-flicker',
+          selector: selOf(w),
+          rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+          details: {
+            trigger: selOf(trigger),
+            startBg: st.bg,
+            endBg: cs.backgroundColor,
+            maxLumSwing: +st.maxSwing.toFixed(3),
+            invBefore: st.inv,
+            invAfter: endInv,
+          },
+        });
+      }
+    }
+  }
+  return findings;
+})()`;
+
+function mergeAuditIssues(baseAudit, extraIssues) {
+  if (!baseAudit || !Array.isArray(extraIssues) || extraIssues.length === 0) return baseAudit;
+  const seen = new Set((baseAudit.issues || []).map((it) => `${it.pattern}|${it.selector}`));
+  const merged = (baseAudit.issues || []).slice();
+  for (const it of extraIssues) {
+    const key = `${it.pattern}|${it.selector}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(it);
+  }
+  const byPattern = {};
+  const countsByType = {
+    'low-contrast-text': 0,
+    'bright-surface': 0,
+    'invisible-icon': 0,
+    'inverted-media': 0,
+    'extra-frame': 0,
+    flicker: 0,
+  };
+  let high = 0;
+  let medium = 0;
+  for (const it of merged) {
+    if (it.severity === 'high') high++;
+    else medium++;
+    byPattern[it.pattern] = (byPattern[it.pattern] || 0) + 1;
+    countsByType[it.type] = (countsByType[it.type] || 0) + 1;
+  }
+  const penalty = Math.min(100, high * 7 + medium * 2.5);
+  return {
+    ...baseAudit,
+    score: Math.max(0, Math.round(100 - penalty)),
+    counts: { total: merged.length, high, medium, ...countsByType },
+    byPattern,
+    issues: merged,
+  };
+}
+
+async function captureSite(cdp, site, { withExt, auditScript, shotPath, interactive = false }) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   try {
@@ -236,6 +370,39 @@ async function captureSite(cdp, site, { withExt, auditScript, shotPath }) {
         return { status: 'error', reason: res.exceptionDetails.text || 'audit eval error' };
       }
       audit = res.result && res.result.value;
+
+      if (interactive && audit) {
+        // Mid-page scroll audit (catches below-the-fold cards, charts, footers, lazy images)
+        try {
+          await cdp.send('Runtime.evaluate', {
+            expression: 'window.scrollTo(0, Math.round((document.documentElement.scrollHeight || 0) * 0.45))',
+          }, sessionId, 10000);
+          await sleep(280);
+          const scrollRes = await cdp.send('Runtime.evaluate', {
+            expression: auditScript,
+            returnByValue: true,
+          }, sessionId, 15000);
+          const scrollAudit = scrollRes.result && scrollRes.result.value;
+          if (scrollAudit && Array.isArray(scrollAudit.issues)) {
+            audit = mergeAuditIssues(audit, scrollAudit.issues);
+          }
+          await cdp.send('Runtime.evaluate', { expression: 'window.scrollTo(0, 0)' }, sessionId, 5000);
+          await sleep(160);
+        } catch {}
+
+        // Safe interactive dropdown/tab flicker probe
+        try {
+          const flkRes = await cdp.send('Runtime.evaluate', {
+            expression: INTERACTIVE_FLICKER_PROBE,
+            awaitPromise: true,
+            returnByValue: true,
+          }, sessionId, 15000);
+          const flkIssues = flkRes.result && flkRes.result.value;
+          if (Array.isArray(flkIssues) && flkIssues.length > 0) {
+            audit = mergeAuditIssues(audit, flkIssues);
+          }
+        } catch {}
+      }
     }
 
     return {
@@ -277,10 +444,15 @@ async function main() {
 
   const argv = process.argv.slice(2);
   const sitesArg = argv.find((a) => a.startsWith('--sites='));
+  const modernOnly = argv.includes('--modern');
+  const interactive = !argv.includes('--no-interactive') && (argv.includes('--interactive') || modernOnly);
   const saveBaseline = argv.includes('--save-baseline');
   const compareBaseline = argv.includes('--compare-baseline');
 
   let sites = AUDIT_SITES;
+  if (modernOnly) {
+    sites = AUDIT_SITES.filter((s) => s.tier === 'modern');
+  }
   if (sitesArg) {
     const wanted = new Set(sitesArg.slice('--sites='.length).split(',').map((s) => s.trim()).filter(Boolean));
     sites = AUDIT_SITES.filter((s) => wanted.has(s.id));
@@ -290,7 +462,7 @@ async function main() {
   const auditScript = buildVisualAuditBundle();
   const t0 = performance.now();
 
-  console.log(`\nDarkLite Automated Multi-Site Visual Audit (${sites.length} sites)\n`);
+  console.log(`\nDarkLite Automated Multi-Site Visual Audit (${sites.length} sites${interactive ? ', interactive+scroll' : ''})\n`);
 
   // Phase 1: Baseline (no extension) — captures Before screenshots
   console.log('Phase 1/2: Capturing Light/Baseline screenshots (no extension)...');
@@ -329,6 +501,7 @@ async function main() {
         withExt: true,
         auditScript,
         shotPath: path.join(SHOT_DIR, `after-${site.id}.png`),
+        interactive,
       });
       const sc = r.audit ? `score=${r.audit.score}/100 issues=${r.audit.counts.total} (H:${r.audit.counts.high})` : r.reason;
       console.log(`  [after ] ${site.id.padEnd(16)} ${r.status} | ${sc}`);

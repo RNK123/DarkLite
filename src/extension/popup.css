@@ -63,6 +63,14 @@ body {
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--accent);
 }
+.icon-btn.has-bugs::after {
+  content: attr(data-bug-count);
+  position: absolute; top: -4px; right: -4px;
+  min-width: 13px; height: 13px; padding: 0 3px;
+  border-radius: 99px;
+  background: #f59e0b; color: #0f172a;
+  font-size: 9px; font-weight: 700; line-height: 13px; text-align: center;
+}
 .icon-btn.spinning svg { animation: dl-spin .75s linear infinite; }
 @keyframes dl-spin { to { transform: rotate(360deg); } }
 

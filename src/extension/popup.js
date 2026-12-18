@@ -363,6 +363,20 @@ async function init() {
   checkUpdateBanner();
 
   // Wire listeners
+  if ($('btnCaptureBug')) {
+    sendRuntimeMessage({ type: 'GET_BUG_INBOX' }).then((inbox) => {
+      const n = inbox && Array.isArray(inbox.items) ? inbox.items.length : 0;
+      if (n > 0) {
+        $('btnCaptureBug').classList.add('has-bugs');
+        $('btnCaptureBug').setAttribute('data-bug-count', n > 9 ? '9+' : String(n));
+      }
+    }).catch(() => {});
+    $('btnCaptureBug').addEventListener('click', async () => {
+      if (!activeTab || !activeTab.id || !currentHost) return;
+      await sendRuntimeMessage({ type: 'START_BUG_CAPTURE', tabId: activeTab.id });
+      window.close();
+    });
+  }
   $('btnAudit').addEventListener('click', async () => {
     if (!activeTab || !activeTab.id || !currentHost) return;
     await sendRuntimeMessage({ type: 'RUN_VISUAL_AUDIT', tabId: activeTab.id });

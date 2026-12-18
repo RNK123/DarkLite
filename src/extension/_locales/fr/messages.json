@@ -10,5 +10,8 @@
   },
   "cmdToggleSite": {
     "message": "Activer / désactiver DarkLite sur le site actuel"
+  },
+  "cmdCaptureBug": {
+    "message": "Capturer un bug visuel DarkLite en 1 clic"
   }
 }

@@ -143,6 +143,64 @@ export const AUDIT_SITES = [
     expected: 'light',
   },
 
+  // --- Modern SPA / Tailwind v4 / Radix / Charts / SaaS UI (modern bug traps) ---
+  {
+    id: 'shadcn-ui',
+    name: 'shadcn/ui DropdownMenu',
+    url: 'https://ui.shadcn.com/docs/components/dropdown-menu',
+    category: 'modern-ui',
+    tier: 'modern',
+    expected: 'light',
+  },
+  {
+    id: 'radix-tabs',
+    name: 'Radix Primitives Tabs',
+    url: 'https://www.radix-ui.com/primitives/docs/components/tabs',
+    category: 'modern-ui',
+    tier: 'modern',
+    expected: 'light',
+  },
+  {
+    id: 'tailwind-colors',
+    name: 'Tailwind CSS Colors',
+    url: 'https://tailwindcss.com/docs/colors',
+    category: 'modern-ui',
+    tier: 'modern',
+    expected: 'light',
+  },
+  {
+    id: 'artificialanalysis',
+    name: 'Artificial Analysis',
+    url: 'https://artificialanalysis.ai/',
+    category: 'modern-spa',
+    tier: 'modern',
+    expected: 'light',
+  },
+  {
+    id: 'recharts',
+    name: 'Recharts SVG Charts',
+    url: 'https://recharts.org/en-US/',
+    category: 'modern-charts',
+    tier: 'modern',
+    expected: 'light',
+  },
+  {
+    id: 'stripe-pricing',
+    name: 'Stripe Pricing',
+    url: 'https://stripe.com/pricing',
+    category: 'modern-saas',
+    tier: 'modern',
+    expected: 'light',
+  },
+  {
+    id: 'vercel-docs',
+    name: 'Vercel Docs',
+    url: 'https://vercel.com/docs',
+    category: 'modern-docs',
+    tier: 'modern',
+    expected: 'light',
+  },
+
   // --- Native Already-Dark Control Sites (must stay untouched!) ---
   {
     id: 'linear',

@@ -1,6 +1,7 @@
 // Shared DOM visual & contrast auditor for DarkLite.
 // Reusable by both the automated multi-site CDP crawler and the live extension audit overlay.
 import { parseColor, clamp, rgb255ToHsl, relativeLuminance, contrastRatio, formatCssColor, compositeOver } from './color-parse.js';
+import { runExtraVisualChecks, auditSameOriginIframes } from './visual-audit-extra.js';
 
 const SKIP_TEXT_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH', 'DEFS',
@@ -433,6 +434,17 @@ export function runVisualAudit(doc = document, options = {}) {
   let checkedIcons = 0;
   let checkedMedia = 0;
 
+  const extraEnv = {
+    getCS,
+    getVisualContext,
+    parseFilterOps: parseCssFilterOps,
+    applyFilterOps: applyFilterOpsToRgb,
+    buildSelector: buildReadableSelector,
+    getDlAttrs: collectDlAttrs,
+    hasText: hasDirectText,
+    pushIssue,
+  };
+
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
     const tag = el.tagName;
@@ -448,6 +460,8 @@ export function runVisualAudit(doc = document, options = {}) {
       w: Math.round(rect.width),
       h: Math.round(rect.height),
     };
+
+    runExtraVisualChecks(el, tag, cs, rect, rBox, extraEnv);
 
     // ------------------------------------------------------------------
     // 1. CORRUPTED / INVERTED MEDIA CHECK
@@ -784,6 +798,8 @@ export function runVisualAudit(doc = document, options = {}) {
       }
     }
   }
+
+  auditSameOriginIframes(doc, runVisualAudit, options, pushIssue);
 
   // Group issues by root-cause pattern
   const byPattern = {};

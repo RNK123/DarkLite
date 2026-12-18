@@ -36,6 +36,7 @@ const AUTO_ARIA_ID_RE =
 // Pure layout/typography/pseudo-element Tailwind utilities that never change an element's own background/text color
 const INV_NON_COLOR_UTIL_RE =
   /^(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][trblxy]?-(?:\d+(?:\.\d+)?|px|auto)|relative|(?:[^:\s]*:)*(?:before|after):\S+)$/;
+const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
 
 export const inlineControlMethods = {
   _markInvertedCtrl(el, hasOpaqueBorder = false, skipBlendNorm = false) {
@@ -101,14 +102,14 @@ export const inlineControlMethods = {
     for (let i = 0; i < Math.min(svgs.length, 3); i++) {
       const svg = svgs[i];
       let scs;
-      try { scs = window.getComputedStyle(svg); } catch { continue; }
+      try { scs = getElWin(svg).getComputedStyle(svg); } catch { continue; }
       if (scs && this._isLightNeutralColor(scs.color, minLum, maxSpread)) {
         if (svg.querySelector('path,rect,circle,ellipse,polygon,polyline,line')) return true;
       }
       const shapes = svg.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,line');
       for (let j = 0; j < Math.min(shapes.length, 12); j++) {
         let pcs;
-        try { pcs = window.getComputedStyle(shapes[j]); } catch { continue; }
+        try { pcs = getElWin(shapes[j]).getComputedStyle(shapes[j]); } catch { continue; }
         if (!pcs) continue;
         if (this._isLightNeutralColor(pcs.fill, minLum, maxSpread) ||
             (parseFloat(pcs.strokeWidth) > 0 && this._isLightNeutralColor(pcs.stroke, minLum, maxSpread))) {
@@ -120,8 +121,9 @@ export const inlineControlMethods = {
   },
 
   _readControlFgIsLightNeutral(el, hasText, hasSvgIcon, minLum, maxSpread) {
+    const view = getElWin(el);
     let cs;
-    try { cs = window.getComputedStyle(el); } catch { return false; }
+    try { cs = view.getComputedStyle(el); } catch { return false; }
     if (hasText) {
       if (cs && this._isLightNeutralColor(cs.color, minLum, maxSpread)) return true;
       if (typeof el.querySelectorAll === 'function') {
@@ -129,7 +131,7 @@ export const inlineControlMethods = {
         for (let i = 0; i < Math.min(kids.length, 6); i++) {
           if (!this._hasDirectNonEmptyText(kids[i])) continue;
           try {
-            const kcs = window.getComputedStyle(kids[i]);
+            const kcs = view.getComputedStyle(kids[i]);
             if (kcs && this._isLightNeutralColor(kcs.color, minLum, maxSpread)) return true;
           } catch {}
         }
@@ -166,7 +168,7 @@ export const inlineControlMethods = {
       }
       if (!bg) {
         try {
-          const pcs = window.getComputedStyle(p);
+          const pcs = getElWin(p).getComputedStyle(p);
           if (pcs && pcs.backgroundColor) bg = parseColor(pcs.backgroundColor);
         } catch {}
       }
@@ -447,18 +449,16 @@ export const inlineControlMethods = {
       }
     };
     const addAnchorWrapper = (aEl) => {
-      const p = aEl.parentElement;
-      if (!p || p.nodeType !== 1) return;
-      const pt = p.tagName;
-      if (pt === 'TD' && ((p.getAttribute && p.getAttribute('bgcolor') !== null) || HAS_BG_STYLE_RE.test((p.getAttribute && p.getAttribute('style')) || ''))) {
-        addCandidate(p);
-      } else if (pt === 'DIV' && HAS_BG_STYLE_RE.test((p.getAttribute && p.getAttribute('style')) || '')) {
-        addCandidate(p);
-      } else {
-        const gp = p.parentElement;
-        if (gp && gp.tagName === 'TD' && ((gp.getAttribute && gp.getAttribute('bgcolor') !== null) || HAS_BG_STYLE_RE.test((gp.getAttribute && gp.getAttribute('style')) || ''))) {
-          addCandidate(gp);
-        }
+      let cur = aEl.parentElement;
+      for (let depth = 0; cur && cur.nodeType === 1 && depth < 3; depth++, cur = cur.parentElement) {
+        const ct = cur.tagName;
+        if (ct === 'BODY' || ct === 'HTML' || ct === 'TABLE' || ct === 'TR' || ct === 'MAIN' || ct === 'SECTION' || ct === 'ARTICLE') break;
+        const hasBgAttr = ct === 'TD' && cur.getAttribute && cur.getAttribute('bgcolor') !== null;
+        const hasBgStyle = HAS_BG_STYLE_RE.test((cur.getAttribute && cur.getAttribute('style')) || '');
+        const hasClass = typeof cur.className === 'string' && cur.className.trim().length > 0;
+        const isCompact = typeof cur.childElementCount !== 'number' || cur.childElementCount <= 2;
+        if (ct === 'TD' && (hasBgAttr || hasBgStyle || (hasClass && isCompact))) { addCandidate(cur); break; }
+        if ((ct === 'DIV' || ct === 'SPAN' || ct === 'P') && (hasBgStyle || (depth === 0 && hasClass && isCompact))) addCandidate(cur);
       }
     };
     for (let s = 0; s < scopes.length; s++) {
@@ -469,8 +469,8 @@ export const inlineControlMethods = {
         addCandidate(scope);
         if (scope.tagName === 'A') addAnchorWrapper(scope);
       } else if (
-        (scope.tagName === 'TD' && ((scope.getAttribute && scope.getAttribute('bgcolor') !== null) || HAS_BG_STYLE_RE.test((scope.getAttribute && scope.getAttribute('style')) || '')) && scope.querySelector && scope.querySelector('a')) ||
-        (scope.tagName === 'DIV' && HAS_BG_STYLE_RE.test((scope.getAttribute && scope.getAttribute('style')) || '') && scope.querySelector && scope.querySelector(':scope > a'))
+        (scope.tagName === 'TD' && ((scope.getAttribute && scope.getAttribute('bgcolor') !== null) || HAS_BG_STYLE_RE.test((scope.getAttribute && scope.getAttribute('style')) || '') || (typeof scope.className === 'string' && scope.className.trim().length > 0)) && scope.querySelector && scope.querySelector('a')) ||
+        (scope.tagName === 'DIV' && (HAS_BG_STYLE_RE.test((scope.getAttribute && scope.getAttribute('style')) || '') || (typeof scope.className === 'string' && scope.className.trim().length > 0)) && scope.querySelector && scope.querySelector(':scope > a'))
       ) {
         addCandidate(scope);
       }
@@ -485,7 +485,8 @@ export const inlineControlMethods = {
     }
     if (candidates.length === 0) return;
 
-    const vw = window.innerWidth || 1280;
+    const scopeView = getElWin(candidates[0]);
+    const vw = (scopeView && scopeView.innerWidth) || (typeof window !== 'undefined' && window.innerWidth) || 1280;
     const tStart = performance.now();
     const baseDeadline = tStart + INV_CTRL_BUDGET_MS;
     const amortizeDeadline = tStart + INV_CTRL_AMORTIZE_BUDGET_MS;
@@ -542,7 +543,7 @@ export const inlineControlMethods = {
       // Check non-layout computed backgroundColor BEFORE `getBoundingClientRect()` inside `_isEligibleInvControl`
       // (eliminates 280+ layout queries on transparent <a> links & unstyled buttons!)
       let cs;
-      try { cs = window.getComputedStyle(el); } catch { return; }
+      try { cs = getElWin(el).getComputedStyle(el); } catch { return; }
       if (!cs || cs.visibility === 'hidden') return;
 
       // Visual fingerprint fast-skip: if this element was already verified non-inverted at this sheetGen
@@ -801,7 +802,7 @@ export const inlineControlMethods = {
             const item = verifyList[i];
             const el = item.el;
             let ocs;
-            try { ocs = window.getComputedStyle(el); } catch { continue; }
+            try { ocs = getElWin(el).getComputedStyle(el); } catch { continue; }
             if (!ocs || (ocs.backgroundImage && ocs.backgroundImage !== 'none')) continue;
             const obg = ocs.backgroundColor ? parseColor(ocs.backgroundColor) : null;
             if (!obg || obg[3] < 0.85) continue;

@@ -43,9 +43,41 @@ function getDlAttrs(el) {
   return out;
 }
 
+function getElView(el) {
+  const doc = (el && el.ownerDocument) || document;
+  return { doc, win: doc.defaultView || window };
+}
+
+function deepElementFromPoint(clientX, clientY) {
+  let doc = document;
+  let x = clientX;
+  let y = clientY;
+  let offsetX = 0;
+  let offsetY = 0;
+  let el = null;
+  for (let depth = 0; depth < 3; depth++) {
+    el = typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(x, y) : null;
+    if (!el || el.tagName !== 'IFRAME') break;
+    try {
+      const idoc = el.contentDocument;
+      if (!idoc || !idoc.documentElement) break;
+      const ir = el.getBoundingClientRect();
+      offsetX += ir.left;
+      offsetY += ir.top;
+      x -= ir.left;
+      y -= ir.top;
+      doc = idoc;
+    } catch {
+      break;
+    }
+  }
+  return { el, offsetX, offsetY };
+}
+
 function snapshotComputed(el) {
   try {
-    const cs = getComputedStyle(el);
+    const { win } = getElView(el);
+    const cs = win.getComputedStyle(el);
     return {
       color: cs.color,
       backgroundColor: cs.backgroundColor,
@@ -99,8 +131,9 @@ function collectMatchedRulesAndVars(el) {
     }
   };
 
+  const { doc, win } = getElView(el);
   try {
-    for (const sheet of document.styleSheets || []) {
+    for (const sheet of doc.styleSheets || []) {
       try {
         scanRuleList(sheet.cssRules, '');
       } catch {}
@@ -108,7 +141,7 @@ function collectMatchedRulesAndVars(el) {
     }
   } catch {}
   try {
-    for (const sheet of document.adoptedStyleSheets || []) {
+    for (const sheet of doc.adoptedStyleSheets || []) {
       try {
         scanRuleList(sheet.cssRules, '[adopted] ');
       } catch {}
@@ -118,8 +151,8 @@ function collectMatchedRulesAndVars(el) {
 
   const cssVars = {};
   try {
-    const cs = getComputedStyle(el);
-    const rootCs = getComputedStyle(document.documentElement);
+    const cs = win.getComputedStyle(el);
+    const rootCs = doc.documentElement ? win.getComputedStyle(doc.documentElement) : cs;
     for (const name of varNames) {
       const val = (cs.getPropertyValue(name) || rootCs.getPropertyValue(name) || '').trim();
       if (val) cssVars[name] = val.slice(0, 100);
@@ -131,10 +164,11 @@ function collectMatchedRulesAndVars(el) {
 
 function collectAncestors(el) {
   const out = [];
+  const { win } = getElView(el);
   let cur = el.parentElement;
   for (let i = 0; cur && i < 6; i++, cur = cur.parentElement) {
     try {
-      const cs = getComputedStyle(cur);
+      const cs = win.getComputedStyle(cur);
       out.push({
         sel: getReadableSelector(cur),
         bg: cs.backgroundColor,
@@ -168,12 +202,14 @@ function summarizeAuditIssue(it) {
 }
 
 function buildElementCapture(el, tag = 'auto', mode = 'element', note = '') {
+  const { doc, win } = getElView(el);
+  const inSubframe = doc !== document;
   const r = el.getBoundingClientRect();
   const rect = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
   const { matchedRules, cssVars } = collectMatchedRulesAndVars(el);
   let auditHits = [];
   try {
-    const audit = runVisualAudit(document, { maxViewports: 2 });
+    const audit = runVisualAudit(doc, { maxViewports: 2 });
     auditHits = (audit.issues || [])
       .filter((it) => it.rect && rectOverlap(rect, it.rect))
       .slice(0, 6)
@@ -193,7 +229,7 @@ function buildElementCapture(el, tag = 'auto', mode = 'element', note = '') {
     tag,
     note,
     mode,
-    selector: getReadableSelector(el),
+    selector: (inSubframe ? 'iframe >>> ' : '') + getReadableSelector(el),
     tagName: el.tagName || '',
     outerHTML: (el.outerHTML || '').slice(0, 1400),
     rect,
@@ -205,9 +241,10 @@ function buildElementCapture(el, tag = 'auto', mode = 'element', note = '') {
     auditHits,
     flickerTimeline: [],
     engineState: {
-      active: document.documentElement?.getAttribute('data-dl-active') || '',
-      scheme: getComputedStyle(document.documentElement).colorScheme || '',
-      adoptedCount: String((document.adoptedStyleSheets || []).length),
+      active: doc.documentElement?.getAttribute('data-dl-active') || '',
+      scheme: doc.documentElement ? (win.getComputedStyle(doc.documentElement).colorScheme || '') : '',
+      adoptedCount: String((doc.adoptedStyleSheets || []).length),
+      subframe: inSubframe ? '1' : '0',
     },
   };
 }
@@ -341,6 +378,7 @@ function mountBugCapture() {
   const style = document.createElement('style');
   style.textContent = `
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    .shield { position: fixed; inset: 0; pointer-events: auto; cursor: crosshair; background: transparent; }
     .box { position: fixed; border: 2px solid #38bdf8; background: rgba(56,189,248,0.14); border-radius: 4px; pointer-events: none; transition: all 40ms linear; display: none; }
     .tip { position: fixed; max-width: 340px; padding: 4px 8px; border-radius: 6px; background: #0f172a; color: #e2e8f0; border: 1px solid rgba(56,189,248,0.45); font: 11px/1.35 ui-monospace, monospace; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: none; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
     .bar { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); pointer-events: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 92vw; padding: 8px 12px; border-radius: 12px; background: rgba(15,23,42,0.95); color: #f1f5f9; border: 1px solid rgba(148,163,184,0.3); box-shadow: 0 12px 32px rgba(0,0,0,0.55); font-size: 12px; backdrop-filter: blur(8px); }
@@ -355,13 +393,15 @@ function mountBugCapture() {
     .note:focus { border-color: #38bdf8; }
     .kbd { padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,0.12); font-size: 10.5px; font-family: ui-monospace, monospace; }
   `;
+  const shield = document.createElement('div');
+  shield.className = 'shield';
   const box = document.createElement('div');
   box.className = 'box';
   const tip = document.createElement('div');
   tip.className = 'tip';
   const bar = document.createElement('div');
   bar.className = 'bar';
-  shadow.append(style, box, tip, bar);
+  shadow.append(style, shield, box, tip, bar);
 
   let picking = true;
   let hovered = null;
@@ -402,6 +442,7 @@ function mountBugCapture() {
 
   async function triggerFlickerMode(targetEl) {
     picking = false;
+    shield.style.display = 'none';
     box.style.display = 'none';
     tip.style.display = 'none';
     clearTimeout(dismissTimer);
@@ -483,6 +524,7 @@ function mountBugCapture() {
 
   async function captureElement(el) {
     picking = false;
+    shield.style.display = 'none';
     lastTargetEl = el;
     box.style.display = 'none';
     tip.style.display = 'none';
@@ -493,6 +535,7 @@ function mountBugCapture() {
 
   async function capturePage() {
     picking = false;
+    shield.style.display = 'none';
     box.style.display = 'none';
     tip.style.display = 'none';
     const capture = buildPageCapture('auto');
@@ -500,37 +543,50 @@ function mountBugCapture() {
     renderSavedBar(res?.count || 1, `Page capturée (#${res?.count || 1})`);
   }
 
+  function pickAtPoint(clientX, clientY) {
+    shield.style.pointerEvents = 'none';
+    const hit = deepElementFromPoint(clientX, clientY);
+    if (picking) shield.style.pointerEvents = 'auto';
+    return hit;
+  }
+
   function onMouseMove(e) {
     if (!picking) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    if (path.includes(bar)) return;
+    const { el, offsetX, offsetY } = pickAtPoint(e.clientX, e.clientY);
     if (!el || el === host || host.contains(el)) return;
     hovered = el;
     const r = el.getBoundingClientRect();
+    const left = r.left + offsetX;
+    const top = r.top + offsetY;
+    const bottom = r.bottom + offsetY;
     box.style.display = 'block';
-    box.style.left = `${r.left}px`;
-    box.style.top = `${r.top}px`;
+    box.style.left = `${left}px`;
+    box.style.top = `${top}px`;
     box.style.width = `${Math.max(2, r.width)}px`;
     box.style.height = `${Math.max(2, r.height)}px`;
 
-    let info = getReadableSelector(el);
+    let info = (el.ownerDocument !== document ? 'iframe › ' : '') + getReadableSelector(el);
     try {
-      const cs = getComputedStyle(el);
+      const { win } = getElView(el);
+      const cs = win.getComputedStyle(el);
       info += ` | fg:${cs.color} bg:${cs.backgroundColor}`;
     } catch {}
     tip.textContent = info;
     tip.style.display = 'block';
-    tip.style.left = `${Math.min(window.innerWidth - 350, Math.max(8, r.left))}px`;
-    tip.style.top = `${r.top > 36 ? r.top - 28 : Math.min(window.innerHeight - 32, r.bottom + 6)}px`;
+    tip.style.left = `${Math.min(window.innerWidth - 350, Math.max(8, left))}px`;
+    tip.style.top = `${top > 36 ? top - 28 : Math.min(window.innerHeight - 32, bottom + 6)}px`;
   }
 
   function onClick(e) {
     if (!picking) return;
     const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    if (path.includes(host)) return;
+    if (path.includes(bar)) return;
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
-    const target = hovered || document.elementFromPoint(e.clientX, e.clientY);
+    const target = hovered || pickAtPoint(e.clientX, e.clientY).el;
     if (target && target !== host) captureElement(target);
   }
 

@@ -43,7 +43,7 @@ describe('Phase 1 — Eliminate phantom borders, extra frames & clobbered resets
     assert.ok(!res.css.match(/button\.cta\{[^}]*0 0 0 1px/), `Button should skip synthetic rim: ${res.css}`);
     assert.ok(!res.css.match(/img\.hero\{[^}]*0 0 0 1px/), `Image should skip synthetic rim: ${res.css}`);
     assert.ok(!res.css.match(/\.bordered-card\{[^}]*0 0 0 1px/), `Bordered card should skip duplicate rim: ${res.css}`);
-    assert.match(res.css, /\.pure-card\{background-color:#22262a;box-shadow:0 0 0 1px rgba\(255,255,255,0\.07\),/);
+    assert.match(res.css, new RegExp(`\\.pure-card\\{background-color:${tr.elevatedCss};box-shadow:0 0 0 1px rgba\\(255,255,255,0\\.07\\),`));
 
     // Reusable --shadow-* custom property tokens must NOT bake a 1px synthetic rim into the token
     const vg = new VarGraph();

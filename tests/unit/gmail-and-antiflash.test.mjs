@@ -97,6 +97,63 @@ describe('Gmail Account Switcher & dark-surface inverted controls guard', () => 
       else globalThis.window = prevWin;
     }
   });
+
+  it('detects class-styled HTML email <td><p><a> dark pill CTA buttons consistently with inline-styled <a> buttons', () => {
+    const prevWin = globalThis.window;
+    try {
+      const emailBg = makeMockEl('div', {
+        cs: { backgroundColor: 'rgb(255, 250, 246)', color: 'rgb(60, 50, 40)' },
+      });
+      const tdBtn = makeMockEl('td', {
+        parentElement: emailBg,
+        className: 'cta-cell',
+        textContent: 'En savoir plus',
+        rect: { width: 170, height: 42 },
+        cs: { backgroundColor: 'rgb(60, 50, 40)', color: 'rgb(255, 255, 255)', backgroundImage: 'none', visibility: 'visible', opacity: '1' },
+      });
+      tdBtn.childElementCount = 1;
+      const pWrap = makeMockEl('p', {
+        parentElement: tdBtn,
+        textContent: 'En savoir plus',
+        rect: { width: 150, height: 22 },
+        cs: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(255, 255, 255)', backgroundImage: 'none', visibility: 'visible', opacity: '1' },
+      });
+      pWrap.childElementCount = 1;
+      const innerLink = makeMockEl('a', {
+        parentElement: pWrap,
+        textContent: 'En savoir plus',
+        rect: { width: 130, height: 20 },
+        cs: { backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(255, 255, 255)', backgroundImage: 'none', visibility: 'visible', opacity: '1' },
+      });
+      const body = makeMockEl('body', {
+        matches: false,
+        children: [innerLink],
+        cs: { backgroundColor: 'rgb(255, 250, 246)', colorScheme: 'light' },
+      });
+
+      globalThis.window = {
+        innerWidth: 658,
+        getComputedStyle: (el) => el._cs || {},
+        matchMedia: () => ({ matches: false }),
+      };
+
+      const transformer = new ThemeTransformer({ bgColor: '#181a1b', textColor: '#e8e6e3' });
+      const engine = new InlineEngine(transformer, new VarGraph(), {
+        withoutOwnSheets: (fn) => fn(),
+        onNeedOverlay: () => {},
+      });
+
+      engine.scanInvertedControls(body);
+
+      assert.equal(tdBtn.getAttribute('data-dl-inv-ctrl'), '1',
+        'Class-styled <td><p><a> dark email CTA button on light surface must be flipped consistently');
+      assert.equal(innerLink.getAttribute('data-dl-inv-ctrl'), null,
+        'Transparent inner <a> should not be marked separately');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  });
 });
 
 describe('Anti-flash curtain timeout & separate early-curtain registration', () => {

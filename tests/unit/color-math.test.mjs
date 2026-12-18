@@ -206,5 +206,15 @@ describe('ThemeTransformer — perceptual curves & WCAG AA contrast', () => {
     const border = parseColor(tr.transformCss('#272d3a', ROLE.BORDER));
     const [lBorder] = rgb255ToOklab(border[0], border[1], border[2]);
     assert.ok(lBorder <= 0.415, `Dark border #272d3a should stay restrained (L<=0.415), got L=${lBorder.toFixed(3)}`);
+
+    // Subtle off-white / warm-beige cards (#f6f1eb on #fffaf6 / #ffffff) keep visible surface elevation
+    const cCanvas = parseColor(tr.transformCss('#ffffff', ROLE.BG));
+    const cCream = parseColor(tr.transformCss('#fffaf6', ROLE.BG));
+    const cBeige = parseColor(tr.transformCss('#f6f1eb', ROLE.BG));
+    const [lCanvas] = rgb255ToOklab(cCanvas[0], cCanvas[1], cCanvas[2]);
+    const [lCream] = rgb255ToOklab(cCream[0], cCream[1], cCream[2]);
+    const [lBeige] = rgb255ToOklab(cBeige[0], cBeige[1], cBeige[2]);
+    assert.ok(lBeige - lCanvas >= 0.035 && lBeige - lCream >= 0.017,
+      `Warm beige card #f6f1eb should remain clearly elevated over #ffffff/#fffaf6 (canvas=${lCanvas.toFixed(3)}, cream=${lCream.toFixed(3)}, beige=${lBeige.toFixed(3)})`);
   });
 });

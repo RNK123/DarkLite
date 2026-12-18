@@ -274,10 +274,10 @@ export class ThemeTransformer {
         const knee = 0.50;
         const midTarget = this.isOled
           ? Math.min(0.31, this.bgL + 0.25)
-          : Math.min(0.385, this.bgL + 0.165);
+          : Math.min(0.40, this.bgL + 0.185);
         if (L >= knee) {
           const t = (1 - L) / (1 - knee);
-          const eased = Math.pow(t, 0.68);
+          const eased = Math.pow(t, 0.62);
           if (this.isOled) {
             const oledStart = t > 0.012 ? 0.135 : 0.135 * (t / 0.012);
             const oledMid = Math.min(0.34, oledStart + 0.195);

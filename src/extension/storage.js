@@ -29,7 +29,19 @@ export function storageGetKeys(keys, area = 'local') {
 
 export function storageSetObj(obj, area = 'local') {
   const store = api && api.storage && api.storage[area];
-  return callWebExt(store && store.set, store, false, obj);
+  if (!store || typeof store.set !== 'function') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => { if (!settled) { settled = true; resolve(Boolean(ok)); } };
+    try {
+      const res = store.set(obj, () => {
+        done(!(api.runtime && api.runtime.lastError));
+      });
+      if (res && typeof res.then === 'function') res.then(() => done(true), () => done(false));
+    } catch {
+      done(false);
+    }
+  });
 }
 
 export async function storageGet(area = 'local') {

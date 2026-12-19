@@ -8,8 +8,34 @@ const $ = (id) => document.getElementById(id);
 let config = mergeConfig(DEFAULT_CONFIG);
 let dict = {};
 let toastTimer = 0;
+let saveTimer = 0;
+let dirtyConfig = false;
 let lastTelemetryReport = null;
 let lastUpdateState = null;
+
+function normalizeCssKey(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed === '*') return '*';
+  return normalizeHost(trimmed);
+}
+
+function flushPendingSave() {
+  if (!dirtyConfig) return;
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  dirtyConfig = false;
+  storageSet(config);
+}
+
+function scheduleSave() {
+  dirtyConfig = true;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = 0;
+    dirtyConfig = false;
+    save();
+  }, 140);
+}
 
 function showToast(msg) {
   const t = $('toast');
@@ -23,6 +49,9 @@ function showToast(msg) {
 }
 
 async function save() {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  dirtyConfig = false;
   await storageSet(config);
   showToast(dict.optSaved);
 }
@@ -135,7 +164,7 @@ function render() {
   }
 
   // Custom CSS list
-  const cssHost = $('inpCssHost').value.trim() || '*';
+  const cssHost = normalizeCssKey($('inpCssHost').value) || '*';
   $('txtCss').value = config.customCss[cssHost] || '';
   const cssList = $('cssRulesList');
   cssList.replaceChildren();
@@ -167,7 +196,6 @@ function render() {
     cssList.appendChild(row);
   }
 
-  refreshShortcuts();
   if (lastUpdateState) renderUpdateState(lastUpdateState);
 }
 
@@ -351,13 +379,19 @@ async function refreshTelemetry() {
 async function init() {
   config = await storageGet();
   render();
+  refreshShortcuts();
   refreshCacheStats();
   refreshTelemetry();
   refreshUpdateState();
 
+  window.addEventListener('pagehide', flushPendingSave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPendingSave();
+  });
+
   $('selLang').addEventListener('change', (e) => { config.language = e.target.value; save(); render(); });
-  $('colBg').addEventListener('input', (e) => { config.bgColor = e.target.value; config.preset = 'custom'; $('hexBg').textContent = e.target.value; save(); });
-  $('colText').addEventListener('input', (e) => { config.textColor = e.target.value; config.preset = 'custom'; $('hexText').textContent = e.target.value; save(); });
+  $('colBg').addEventListener('input', (e) => { config.bgColor = e.target.value; config.preset = 'custom'; $('hexBg').textContent = e.target.value; scheduleSave(); });
+  $('colText').addEventListener('input', (e) => { config.textColor = e.target.value; config.preset = 'custom'; $('hexText').textContent = e.target.value; scheduleSave(); });
   $('chkSkipCanvas').addEventListener('change', (e) => { config.skipCanvasApps = e.target.checked; save(); });
   $('chkSyncSettings').addEventListener('change', async (e) => {
     config.syncSettings = e.target.checked;
@@ -398,7 +432,7 @@ async function init() {
   });
 
   $('inpCssHost').addEventListener('change', () => {
-    const k = $('inpCssHost').value.trim() || '*';
+    const k = normalizeCssKey($('inpCssHost').value) || '*';
     $('txtCss').value = config.customCss[k] || '';
   });
 
@@ -406,6 +440,7 @@ async function init() {
     const rawKey = $('inpCssHost').value.trim();
     const key = rawKey === '*' ? '*' : normalizeHost(rawKey);
     if (!key) return;
+    $('inpCssHost').value = key;
     const val = $('txtCss').value.trim();
     if (val) config.customCss[key] = val;
     else delete config.customCss[key];

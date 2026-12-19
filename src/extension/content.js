@@ -2,7 +2,7 @@
 import { DEFAULT_CONFIG, mergeConfig, normalizeHost } from '../core/config.js';
 import { resolveSiteState } from '../core/site-rules.js';
 import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
-import { api, STORAGE_KEY, ND_STORE_KEY, storageGet, storageGetKeys, storageSet, sendRuntimeMessage } from './storage.js';
+import { api, STORAGE_KEY, ND_STORE_KEY, storageGet, storageGetKeys, storageSet, storageSetObj, sendRuntimeMessage } from './storage.js';
 
 const ND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ND_MAX_ENTRIES = 250;
@@ -35,7 +35,21 @@ function setHostDarkHint(key, val) {
   if (keys.length > ND_MAX_ENTRIES) {
     for (let i = 0; i < keys.length - ND_MAX_ENTRIES; i++) delete ndCache[keys[i]];
   }
-  try { api.storage.local.set({ [ND_STORE_KEY]: ndCache }); } catch {}
+  storageGetKeys(ND_STORE_KEY)
+    .then((data) => {
+      const fresh = (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object')
+        ? { ...data[ND_STORE_KEY] }
+        : { ...ndCache };
+      delete fresh[key];
+      fresh[key] = [val, now];
+      const freshKeys = Object.keys(fresh);
+      if (freshKeys.length > ND_MAX_ENTRIES) {
+        for (let i = 0; i < freshKeys.length - ND_MAX_ENTRIES; i++) delete fresh[freshKeys[i]];
+      }
+      ndCache = fresh;
+      return storageSetObj({ [ND_STORE_KEY]: fresh });
+    })
+    .catch(() => {});
 }
 
 // Lightweight same-tab sessionStorage hint ONLY (zero writes to page localStorage!)
@@ -552,7 +566,10 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       return false;
     }
     if (msg.type === 'TOGGLE_CONTEXT_ELEMENT') {
-      toggleContextElementRule(msg.srcUrl || '').then((ok) => sendResponse({ ok }));
+      Promise.resolve(toggleContextElementRule(msg.srcUrl || '')).then(
+        (ok) => sendResponse({ ok }),
+        () => sendResponse({ ok: false }),
+      );
       return true;
     }
     return false;

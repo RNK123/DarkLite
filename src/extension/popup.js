@@ -12,6 +12,7 @@ let tabState = null;
 let scope = 'global'; // 'global' | 'site'
 let activeTabView = 'main'; // 'main' | 'advanced'
 let saveTimer = 0;
+let dirtyConfig = false;
 let updateState = null;
 
 const $ = (id) => document.getElementById(id);
@@ -34,13 +35,28 @@ function sendPreview(cfg) {
   });
 }
 
+function flushPendingSave() {
+  if (!dirtyConfig) return;
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  dirtyConfig = false;
+  storageSet(config);
+}
+
 function scheduleSave(immediate = false) {
   clearTimeout(saveTimer);
+  saveTimer = 0;
   if (immediate) {
+    dirtyConfig = false;
     storageSet(config).then(() => setTimeout(refreshTabState, 80));
   } else {
+    dirtyConfig = true;
     sendPreview(config);
-    saveTimer = setTimeout(() => storageSet(config), 140);
+    saveTimer = setTimeout(() => {
+      saveTimer = 0;
+      dirtyConfig = false;
+      storageSet(config);
+    }, 140);
   }
 }
 
@@ -358,11 +374,16 @@ async function init() {
 
   buildPresets();
   renderControls();
-  await refreshTabState();
+  const tabStatePromise = refreshTabState();
   checkHostPermission();
   checkUpdateBanner();
 
-  // Wire listeners
+  window.addEventListener('pagehide', flushPendingSave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPendingSave();
+  });
+
+  // Wire listeners before awaiting tab state so controls respond immediately
   if ($('btnCaptureBug')) {
     sendRuntimeMessage({ type: 'GET_BUG_INBOX' }).then((inbox) => {
       const n = inbox && Array.isArray(inbox.items) ? inbox.items.length : 0;
@@ -545,6 +566,7 @@ async function init() {
       scheduleSave(true);
     });
   }
+  await tabStatePromise;
 }
 
 init();

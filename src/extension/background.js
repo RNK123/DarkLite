@@ -144,10 +144,13 @@ async function persistCount() {
 }
 
 async function persistClear() {
+  persistCachePromise = null;
   if (typeof caches === 'undefined' || !caches || typeof caches.delete !== 'function') return;
   try {
     await caches.delete(PERSIST_CACHE_NAME);
-  } catch {}
+  } catch {} finally {
+    persistCachePromise = null;
+  }
 }
 
 // ---- L1 RAM LRU helpers ----
@@ -256,12 +259,14 @@ async function resolveCssRequest(url, themeHash) {
   }
   const rawL1Entry = lruGet(rawCache, url);
   const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
-  const compiledL2 = await persistGet('compiled', key);
+  const [compiledL2, rawL2] = await Promise.all([
+    persistGet('compiled', key),
+    rawL1 !== undefined ? Promise.resolve(rawL1) : persistGet('raw', url),
+  ]);
   if (compiledL2 !== null) {
     putCompiledCache(key, compiledL2, false);
     return { compiledCss: compiledL2, hasVars: compiledL2.charCodeAt(0) === 2 };
   }
-  const rawL2 = rawL1 !== undefined ? rawL1 : await persistGet('raw', url);
   if (rawL2 !== null) {
     if (rawL1 === undefined) putRawCache(url, rawL2, false);
     return { css: rawL2 };
@@ -809,12 +814,16 @@ if (api.commands) {
   });
 }
 
+function replyAsync(promise, sendResponse, fallback) {
+  Promise.resolve(promise).then((res) => sendResponse(res), () => sendResponse(fallback));
+  return true;
+}
+
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
 
   if (msg.type === 'FETCH_CSS') {
-    resolveCssRequest(msg.url, msg.themeHash).then((res) => sendResponse(res));
-    return true; // async response
+    return replyAsync(resolveCssRequest(msg.url, msg.themeHash), sendResponse, null);
   }
 
   if (msg.type === 'CACHE_CSS') {
@@ -826,27 +835,24 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'PROBE_IMAGE') {
-    probeRemoteImage(msg).then((res) => sendResponse(res));
-    return true; // async response
+    return replyAsync(probeRemoteImage(msg), sendResponse, null);
   }
 
   if (msg.type === 'INJECT_TAB') {
     const tabId = msg.tabId || (sender && sender.tab && sender.tab.id);
-    injectTab(tabId).then((ok) => sendResponse({ ok }));
-    return true;
+    return replyAsync(injectTab(tabId).then((ok) => ({ ok })), sendResponse, { ok: false });
   }
 
   if (msg.type === 'RUN_VISUAL_AUDIT' || msg.type === 'START_BUG_CAPTURE') {
     const tabId = msg.tabId || (sender && sender.tab && sender.tab.id);
     const file = msg.type === 'START_BUG_CAPTURE' ? 'bug-capture.js' : 'audit-overlay.js';
-    execTabScript(tabId, file).then((ok) => sendResponse({ ok }));
-    return true;
+    return replyAsync(execTabScript(tabId, file).then((ok) => ({ ok })), sendResponse, { ok: false });
   }
 
-  if (msg.type === 'SAVE_BUG_CAPTURE') { saveBugCapture(msg.capture).then((r) => sendResponse(r)); return true; }
-  if (msg.type === 'GET_BUG_INBOX') { getBugInbox().then((r) => sendResponse(r)); return true; }
-  if (msg.type === 'DELETE_BUG_CAPTURE') { deleteBugCapture(msg.id).then((r) => sendResponse(r)); return true; }
-  if (msg.type === 'CLEAR_BUG_INBOX') { clearBugInbox().then((r) => sendResponse(r)); return true; }
+  if (msg.type === 'SAVE_BUG_CAPTURE') return replyAsync(saveBugCapture(msg.capture), sendResponse, null);
+  if (msg.type === 'GET_BUG_INBOX') return replyAsync(getBugInbox(), sendResponse, null);
+  if (msg.type === 'DELETE_BUG_CAPTURE') return replyAsync(deleteBugCapture(msg.id), sendResponse, null);
+  if (msg.type === 'CLEAR_BUG_INBOX') return replyAsync(clearBugInbox(), sendResponse, null);
 
   if (msg.type === 'TAB_STATE') {
     if (sender && sender.tab && sender.tab.id) {
@@ -857,16 +863,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'GET_CACHE_STATS') {
-    persistCount().then((persistEntries) => {
-      sendResponse({
-        rawEntries: rawCache.size,
-        rawBytes: rawCacheBytes,
-        compiledEntries: compiledCache.size,
-        imgEntries: imgProbeCache.size,
-        persistEntries,
-      });
-    });
-    return true;
+    const base = { rawEntries: rawCache.size, rawBytes: rawCacheBytes, compiledEntries: compiledCache.size, imgEntries: imgProbeCache.size };
+    return replyAsync(persistCount().then((persistEntries) => ({ ...base, persistEntries })), sendResponse, { ...base, persistEntries: 0 });
   }
 
   if (msg.type === 'CLEAR_CACHE') {
@@ -874,17 +872,16 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     rawCacheBytes = 0;
     compiledCache.clear();
     imgProbeCache.clear();
-    persistClear().then(() => sendResponse({ ok: true }));
-    return true;
+    return replyAsync(persistClear().then(() => ({ ok: true })), sendResponse, { ok: false });
   }
 
-  if (msg.type === 'TELEMETRY_EVENT') { ingestTelemetryEvent(msg.sample).then((ok) => sendResponse({ ok })); return true; }
-  if (msg.type === 'TELEMETRY_UPDATE') { ingestTelemetryUpdate(msg.sample).then((ok) => sendResponse({ ok })); return true; }
-  if (msg.type === 'GET_TELEMETRY') { getTelemetryReport().then((r) => sendResponse(r)); return true; }
-  if (msg.type === 'CLEAR_TELEMETRY') { clearTelemetry().then((r) => sendResponse(r)); return true; }
-  if (msg.type === 'GET_UPDATE_STATE') { getUpdateState().then((st) => sendResponse(st)); return true; }
-  if (msg.type === 'CHECK_UPDATES') { checkForUpdates({ force: !!msg.force }).then((st) => sendResponse(st)); return true; }
-  if (msg.type === 'DISMISS_UPDATE') { dismissUpdate(msg.version).then((st) => sendResponse(st)); return true; }
+  if (msg.type === 'TELEMETRY_EVENT') return replyAsync(ingestTelemetryEvent(msg.sample).then((ok) => ({ ok })), sendResponse, { ok: false });
+  if (msg.type === 'TELEMETRY_UPDATE') return replyAsync(ingestTelemetryUpdate(msg.sample).then((ok) => ({ ok })), sendResponse, { ok: false });
+  if (msg.type === 'GET_TELEMETRY') return replyAsync(getTelemetryReport(), sendResponse, null);
+  if (msg.type === 'CLEAR_TELEMETRY') return replyAsync(clearTelemetry(), sendResponse, null);
+  if (msg.type === 'GET_UPDATE_STATE') return replyAsync(getUpdateState(), sendResponse, null);
+  if (msg.type === 'CHECK_UPDATES') return replyAsync(checkForUpdates({ force: !!msg.force }), sendResponse, null);
+  if (msg.type === 'DISMISS_UPDATE') return replyAsync(dismissUpdate(msg.version), sendResponse, null);
 
   return false;
 });

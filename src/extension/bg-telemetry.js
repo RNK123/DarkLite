@@ -18,6 +18,7 @@ let loadPromise = null;
 let flushTimer = 0;
 let dirty = false;
 let pendingNormalWrites = 0;
+let inFlightFlush = null;
 
 function getExtVersion() {
   try {
@@ -54,10 +55,33 @@ async function ensureLoaded() {
 async function flushNow() {
   clearTimeout(flushTimer);
   flushTimer = 0;
+  if (inFlightFlush) {
+    await inFlightFlush;
+  }
   if (!state || !dirty) return;
+  const batchNormalWrites = pendingNormalWrites;
   dirty = false;
   pendingNormalWrites = 0;
-  await storageSetObj({ [TELEMETRY_STORE_KEY]: state });
+  const p = storageSetObj({ [TELEMETRY_STORE_KEY]: state })
+    .then(
+      (ok) => {
+        if (!ok) {
+          dirty = true;
+          pendingNormalWrites += batchNormalWrites;
+        }
+        return Boolean(ok);
+      },
+      () => {
+        dirty = true;
+        pendingNormalWrites += batchNormalWrites;
+        return false;
+      },
+    )
+    .finally(() => {
+      if (inFlightFlush === p) inFlightFlush = null;
+    });
+  inFlightFlush = p;
+  await p;
 }
 
 function scheduleFlush(urgent = false) {
@@ -142,11 +166,13 @@ export async function recordBackgroundError(phase, err) {
 
 export async function getTelemetryReport() {
   const st = await ensureLoaded();
+  if (inFlightFlush) await inFlightFlush;
   if (dirty) await flushNow();
   return buildTelemetryReport(st);
 }
 
 export async function flushTelemetryNow() {
+  if (inFlightFlush) await inFlightFlush;
   if (!state || !dirty) return;
   await flushNow();
 }

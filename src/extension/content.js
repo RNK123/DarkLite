@@ -364,10 +364,20 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       }
     }
   } else if (!window.__dlBootCurtain) {
-    // Apply default curtain on fresh HTTP(S) top-level and embedded frame navigations before load completes
+    // Apply lightweight anti-flash curtain on fresh HTTP(S) visits without instantiating
+    // full DarkLiteEngine / contextmenu listener until loadConfig() confirms the site is active.
     const isWebProto = location.protocol === 'http:' || location.protocol === 'https:';
-    if ((IS_TOP || isWebProto) && document.readyState !== 'complete') {
-      getEngine().applyEarlyCurtain(DEFAULT_CONFIG);
+    if ((IS_TOP || isWebProto) && document.readyState !== 'complete' && !resolveSkipState(DEFAULT_CONFIG)) {
+      const root = document.documentElement;
+      if (root) {
+        try {
+          const st = document.createElement('style');
+          st.id = '__dl-boot-curtain';
+          st.textContent = ':root{color-scheme:dark!important;background-color:#15181c!important;background-image:none!important}body{background-color:#15181c!important;color:#e6eaf0!important}';
+          root.appendChild(st);
+          window.__dlBootCurtain = st;
+        } catch {}
+      }
     }
   }
 
@@ -394,6 +404,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
         eng.applyConfig(cfg);
       }
     } catch (err) {
+      clearBootCurtain();
       if (typeof eng._recordError === 'function') eng._recordError('start', err);
     }
   });

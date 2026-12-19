@@ -28,9 +28,12 @@ try {
 
 const ALARM_NAME = 'darklite_schedule_tick';
 const UPDATE_ALARM_NAME = 'darklite_update_check';
-const PERSIST_CACHE_NAME = 'darklite-cache-v1';
+const PERSIST_CSS_CACHE_NAME = 'darklite-css-v1';
+const PERSIST_IMG_CACHE_NAME = 'darklite-img-v1';
+const PERSIST_LEGACY_CACHE_NAME = 'darklite-cache-v1';
 const PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const PERSIST_MAX_ENTRIES = 260;
+const PERSIST_CSS_MAX_ENTRIES = 260;
+const PERSIST_IMG_MAX_ENTRIES = 200;
 
 const SCRIPT_ID_EARLY = 'dl-early-curtain';
 const SCRIPT_ID_HOOK = 'dl-page-hook';
@@ -70,17 +73,23 @@ for (let i = 0; i < 256; i++) {
 
 // ---- L2 Persistent Web Cache API (survives MV3 Service Worker idle shutdowns) ----
 
-let persistCachePromise = null;
+const persistCachePromises = { css: null, img: null };
+const persistWriteCounters = { css: 0, img: 0 };
 
-function openPersistCache() {
+function persistBucketForKind(kind) {
+  return kind === 'img' ? 'img' : 'css';
+}
+
+function openPersistCache(bucket) {
   if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') return Promise.resolve(null);
-  if (!persistCachePromise) {
-    persistCachePromise = caches.open(PERSIST_CACHE_NAME).catch(() => {
-      persistCachePromise = null;
+  const name = bucket === 'img' ? PERSIST_IMG_CACHE_NAME : PERSIST_CSS_CACHE_NAME;
+  if (!persistCachePromises[bucket]) {
+    persistCachePromises[bucket] = caches.open(name).catch(() => {
+      persistCachePromises[bucket] = null;
       return null;
     });
   }
-  return persistCachePromise;
+  return persistCachePromises[bucket];
 }
 
 function makePersistKey(kind, key) {
@@ -88,7 +97,7 @@ function makePersistKey(kind, key) {
 }
 
 async function persistGet(kind, key) {
-  const cache = await openPersistCache();
+  const cache = await openPersistCache(persistBucketForKind(kind));
   if (!cache) return null;
   try {
     const reqUrl = makePersistKey(kind, key);
@@ -105,10 +114,10 @@ async function persistGet(kind, key) {
   }
 }
 
-let persistWriteCounter = 0;
 async function persistPut(kind, key, text) {
   if (typeof text !== 'string' || text.length * 2 > MAX_SINGLE_SHEET_BYTES) return;
-  const cache = await openPersistCache();
+  const bucket = persistBucketForKind(kind);
+  const cache = await openPersistCache(bucket);
   if (!cache) return;
   try {
     const reqUrl = makePersistKey(kind, key);
@@ -119,12 +128,13 @@ async function persistPut(kind, key, text) {
       },
     });
     await cache.put(reqUrl, resp);
-    persistWriteCounter++;
-    // Lazy bounded eviction every 16 writes
-    if (persistWriteCounter % 16 === 0) {
+    persistWriteCounters[bucket]++;
+    // Lazy bounded eviction every 16 writes per bucket so img probes never evict CSS entries
+    if (persistWriteCounters[bucket] % 16 === 0) {
+      const cap = bucket === 'img' ? PERSIST_IMG_MAX_ENTRIES : PERSIST_CSS_MAX_ENTRIES;
       const keys = await cache.keys();
-      if (keys.length > PERSIST_MAX_ENTRIES) {
-        const dropCount = keys.length - PERSIST_MAX_ENTRIES;
+      if (keys.length > cap) {
+        const dropCount = keys.length - cap;
         for (let i = 0; i < dropCount; i++) {
           cache.delete(keys[i]).catch(() => {});
         }
@@ -134,23 +144,19 @@ async function persistPut(kind, key, text) {
 }
 
 async function persistCount() {
-  const cache = await openPersistCache();
-  if (!cache) return 0;
-  try {
-    return (await cache.keys()).length;
-  } catch {
-    return 0;
-  }
+  const [cssCache, imgCache] = await Promise.all([openPersistCache('css'), openPersistCache('img')]);
+  let total = 0;
+  try { if (cssCache) total += (await cssCache.keys()).length; } catch {}
+  try { if (imgCache) total += (await imgCache.keys()).length; } catch {}
+  return total;
 }
 
 async function persistClear() {
-  persistCachePromise = null;
+  persistCachePromises.css = persistCachePromises.img = null;
   if (typeof caches === 'undefined' || !caches || typeof caches.delete !== 'function') return;
   try {
-    await caches.delete(PERSIST_CACHE_NAME);
-  } catch {} finally {
-    persistCachePromise = null;
-  }
+    await Promise.all([PERSIST_CSS_CACHE_NAME, PERSIST_IMG_CACHE_NAME, PERSIST_LEGACY_CACHE_NAME].map((n) => caches.delete(n).catch(() => {})));
+  } catch {} finally { persistCachePromises.css = persistCachePromises.img = null; }
 }
 
 // ---- L1 RAM LRU helpers ----
@@ -257,16 +263,14 @@ async function resolveCssRequest(url, themeHash) {
   if (compiledL1 !== undefined) {
     return { compiledCss: compiledL1, hasVars: compiledL1.charCodeAt(0) === 2 };
   }
-  const rawL1Entry = lruGet(rawCache, url);
-  const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
-  const [compiledL2, rawL2] = await Promise.all([
-    persistGet('compiled', key),
-    rawL1 !== undefined ? Promise.resolve(rawL1) : persistGet('raw', url),
-  ]);
+  const compiledL2 = await persistGet('compiled', key);
   if (compiledL2 !== null) {
     putCompiledCache(key, compiledL2, false);
     return { compiledCss: compiledL2, hasVars: compiledL2.charCodeAt(0) === 2 };
   }
+  const rawL1Entry = lruGet(rawCache, url);
+  const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
+  const rawL2 = rawL1 !== undefined ? rawL1 : await persistGet('raw', url);
   if (rawL2 !== null) {
     if (rawL1 === undefined) putRawCache(url, rawL2, false);
     return { css: rawL2 };
@@ -597,7 +601,11 @@ function execTabScript(tabId, file) {
   if (!tabId || tabId < 0 || !api.scripting || typeof api.scripting.executeScript !== 'function') {
     return Promise.resolve(false);
   }
-  return api.scripting.executeScript({ target: { tabId }, files: [file] }).then(() => true, () => false);
+  try {
+    return Promise.resolve(api.scripting.executeScript({ target: { tabId }, files: [file] })).then(() => true, () => false);
+  } catch {
+    return Promise.resolve(false);
+  }
 }
 
 function syncContextMenus(cfg) {

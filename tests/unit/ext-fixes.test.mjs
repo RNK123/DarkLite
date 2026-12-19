@@ -158,21 +158,24 @@ describe('bg-telemetry.js — inFlightFlush & retry on failure', () => {
 describe('background.js — cache clear, parallel L2 reads, replyAsync', () => {
   const src = readSrc('src/extension/background.js');
 
-  it('persistClear() resets persistCachePromise = null before caches.delete and in finally', () => {
+  it('persistClear() resets split bucket promises before caches.delete and in finally, including legacy cache', () => {
     const m = src.match(/async function persistClear\(\)\s*\{[\s\S]*?\n\}/);
     assert.ok(m, 'persistClear must exist');
     const body = m[0];
-    assert.match(body, /persistCachePromise\s*=\s*null;[\s\S]*caches\.delete\(PERSIST_CACHE_NAME\)/);
-    assert.match(body, /finally\s*\{\s*persistCachePromise\s*=\s*null;\s*\}/);
+    assert.match(body, /persistCachePromises\.css\s*=\s*persistCachePromises\.img\s*=\s*null;/);
+    assert.match(body, /PERSIST_CSS_CACHE_NAME,\s*PERSIST_IMG_CACHE_NAME,\s*PERSIST_LEGACY_CACHE_NAME/);
+    assert.match(body, /caches\.delete\(n\)/);
+    assert.match(body, /finally\s*\{\s*persistCachePromises\.css\s*=\s*persistCachePromises\.img\s*=\s*null;\s*\}/);
   });
 
-  it('resolveCssRequest() runs L2 compiled and raw reads concurrently via Promise.all', () => {
+  it('resolveCssRequest() checks compiledL2 before reading rawL2', () => {
     const m = src.match(/async function resolveCssRequest\([^)]*\)\s*\{[\s\S]*?\n\}/);
     assert.ok(m, 'resolveCssRequest must exist');
-    assert.match(
-      m[0],
-      /Promise\.all\(\[\s*persistGet\('compiled',\s*key\),\s*rawL1 !== undefined \? Promise\.resolve\(rawL1\) : persistGet\('raw',\s*url\),?\s*\]\)/,
-    );
+    const body = m[0];
+    const compiledIdx = body.indexOf("await persistGet('compiled', key)");
+    const rawIdx = body.indexOf("persistGet('raw', url)");
+    assert.ok(compiledIdx !== -1, 'must check compiledL2');
+    assert.ok(rawIdx === -1 || compiledIdx < rawIdx, 'must check compiledL2 before rawL2');
   });
 
   it('wraps async runtime.onMessage handlers with replyAsync', () => {

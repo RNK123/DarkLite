@@ -275,3 +275,16 @@ test('impact ranking puts chronic anomaly sites above mostly-clean sites with on
   const report = buildTelemetryReport(st);
   assert.equal(report.slowestSites[0].host, 'chronic.ai');
 });
+
+test('cacheHitPct uses sheetsCacheable when > 0 and falls back to sheetsTotal for legacy records', () => {
+  const st = createEmptyTelemetry(1000);
+  recordSample(st, { host: 'cacheable.dev', status: 'active', metrics: { initMs: 10, sheetsTotal: 20, sheetsCacheable: 4, sheetsCached: 3 } }, 1001);
+  const r1 = buildTelemetryReport(st);
+  assert.equal(r1.summary.cacheHitPct, 75);
+  assert.equal(r1.slowestSites[0].cacheHitPct, 75);
+
+  const legacy = createEmptyTelemetry(2000);
+  recordSample(legacy, { host: 'legacy.dev', status: 'active', metrics: { initMs: 10, sheetsTotal: 10, sheetsCached: 2 } }, 2001);
+  const r2 = buildTelemetryReport(legacy);
+  assert.equal(r2.summary.cacheHitPct, 20);
+});

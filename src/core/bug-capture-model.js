@@ -3,7 +3,7 @@
 
 export const BUG_INBOX_KEY = 'dlBugInbox';
 export const MAX_BUG_ENTRIES = 60;
-export const BUG_TAGS = ['auto', 'contrast', 'flicker', 'icon', 'bg', 'layout', 'other'];
+const BUG_TAGS = ['auto', 'contrast', 'flicker', 'icon', 'bg', 'layout', 'other'];
 
 const TAG_SET = new Set(BUG_TAGS);
 const DESTRUCTIVE_BLENDS = new Set(['multiply', 'darken', 'color-burn', 'difference', 'exclusion']);

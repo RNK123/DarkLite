@@ -163,13 +163,17 @@ describe('Extension Shell & Background Performance Optimizations (perf-ext)', ()
     assert.doesNotMatch(contentSrc, /status:\s*'native-dark'/);
   });
 
-  it('background.js runs L2 compiled/raw reads concurrently via Promise.all, syncContentScripts, and lazy-imports submodules', () => {
+  it('background.js checks compiledL2 before rawL2, syncContentScripts, and lazy-imports submodules', () => {
     const bgSrc = fs.readFileSync(path.join(ROOT, 'src/extension/background.js'), 'utf8');
     assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{\s*isDarkMonochromeRasterData\s*\}\s+from\s+'\.\.\/core\/raster-logo\.js'/);
     assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*ingestTelemetryEvent[^}]*\}\s+from\s+'\.\/bg-telemetry\.js'/);
     assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*syncUpdateAlarm[^}]*\}\s+from\s+'\.\/bg-updater\.js'/);
     assert.match(bgSrc, /if\s*\(!force\s*&&\s*lastScriptSpecJson\s*&&\s*specJson\s*===\s*lastScriptSpecJson\)\s*return;/);
-    assert.match(bgSrc, /Promise\.all\(\[\s*persistGet\('compiled',\s*key\),\s*rawL1 !== undefined \? Promise\.resolve\(rawL1\) : persistGet\('raw',\s*url\),?\s*\]\)/);
+    const m = bgSrc.match(/async function resolveCssRequest\([^)]*\)\s*\{[\s\S]*?\n\}/);
+    assert.ok(m, 'resolveCssRequest must exist');
+    const compiledIdx = m[0].indexOf("await persistGet('compiled', key)");
+    const rawIdx = m[0].indexOf("persistGet('raw', url)");
+    assert.ok(compiledIdx !== -1 && (rawIdx === -1 || compiledIdx < rawIdx));
   });
 
   it('early-curtain.js records skip-signal on window.__dlBootState for disabled and native-dark sites', () => {

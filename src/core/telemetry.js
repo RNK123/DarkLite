@@ -92,6 +92,7 @@ export function createEmptyTelemetry(now = Date.now()) {
       userDisabled: 0,
       userFilter: 0,
       sheetsTotal: 0,
+      sheetsCacheable: 0,
       sheetsCached: 0,
       sheetsCrossOrigin: 0,
       sumRemoteMs: 0,
@@ -155,6 +156,7 @@ export function hydrateTelemetry(raw, now = Date.now()) {
           totalUpdateMs: posNum(st.totalUpdateMs),
           mutationPasses: posInt(st.mutationPasses),
           sheetsTotal: posInt(st.sheetsTotal),
+          sheetsCacheable: posInt(st.sheetsCacheable),
           sheetsCached: posInt(st.sheetsCached),
           sheetsCrossOrigin: posInt(st.sheetsCrossOrigin),
           sheetsFailed: posInt(st.sheetsFailed),
@@ -235,6 +237,7 @@ export function normalizeSample(raw, now = Date.now()) {
     inlineMs: posNum(m.inlineMs),
     remoteMs: posNum(m.remoteMs),
     sheetsTotal: posInt(m.sheetsTotal),
+    sheetsCacheable: posInt(m.sheetsCacheable),
     sheetsCached: posInt(m.sheetsCached),
     sheetsCrossOrigin: posInt(m.sheetsCrossOrigin),
     sheetsFailed: posInt(m.sheetsFailed),
@@ -278,6 +281,7 @@ function getOrCreateSite(state, host) {
       totalUpdateMs: 0,
       mutationPasses: 0,
       sheetsTotal: 0,
+      sheetsCacheable: 0,
       sheetsCached: 0,
       sheetsCrossOrigin: 0,
       sheetsFailed: 0,
@@ -346,6 +350,7 @@ export function recordSample(state, rawSample, now = Date.now()) {
   if (sample.initMs > t.maxInitMs) t.maxInitMs = sample.initMs;
   if (sample.maxUpdateMs > (t.maxUpdateMs || 0)) t.maxUpdateMs = sample.maxUpdateMs;
   t.sheetsTotal += sample.sheetsTotal;
+  t.sheetsCacheable = (t.sheetsCacheable || 0) + sample.sheetsCacheable;
   t.sheetsCached += sample.sheetsCached;
   t.sheetsCrossOrigin = (t.sheetsCrossOrigin || 0) + sample.sheetsCrossOrigin;
   t.sumRemoteMs = round2((t.sumRemoteMs || 0) + sample.remoteMs);
@@ -381,6 +386,7 @@ export function recordSample(state, rawSample, now = Date.now()) {
   site.totalUpdateMs = round2((site.totalUpdateMs || 0) + sample.totalUpdateMs);
   site.mutationPasses = (site.mutationPasses || 0) + sample.mutationPasses;
   site.sheetsTotal += sample.sheetsTotal;
+  site.sheetsCacheable = (site.sheetsCacheable || 0) + sample.sheetsCacheable;
   site.sheetsCached += sample.sheetsCached;
   site.sheetsCrossOrigin = (site.sheetsCrossOrigin || 0) + sample.sheetsCrossOrigin;
   site.sheetsFailed += sample.sheetsFailed;
@@ -409,6 +415,7 @@ export function recordSample(state, rawSample, now = Date.now()) {
     totalUpdateMs: sample.totalUpdateMs,
     mutationPasses: sample.mutationPasses,
     sheetsTotal: sample.sheetsTotal,
+    sheetsCacheable: sample.sheetsCacheable,
     sheetsCached: sample.sheetsCached,
     sheetsFailed: sample.sheetsFailed,
     inlineTouched: sample.inlineTouched,
@@ -543,7 +550,8 @@ export function buildTelemetryReport(state, opts = 12) {
   const activeAvgInitMs = t.active > 0 && t.activeSumInitMs > 0 ? round2(t.activeSumInitMs / t.active) : 0;
   const p50InitMs = estimatePercentile(t.initBuckets, 0.5);
   const p95InitMs = estimatePercentile(t.initBuckets, 0.95);
-  const cacheHitPct = t.sheetsTotal > 0 ? round2((t.sheetsCached / t.sheetsTotal) * 100) : 0;
+  const cacheDenom = t.sheetsCacheable > 0 ? t.sheetsCacheable : t.sheetsTotal;
+  const cacheHitPct = cacheDenom > 0 ? round2((t.sheetsCached / cacheDenom) * 100) : 0;
 
   let siteList = Object.entries(state.sites).map(([host, s]) => {
     const vAvg = s.visits > 0 ? round2(s.sumInitMs / s.visits) : 0;
@@ -568,8 +576,9 @@ export function buildTelemetryReport(state, opts = 12) {
       maxUpdateMs: s.maxUpdateMs || 0,
       totalUpdateMs: s.totalUpdateMs || 0,
       mutationPasses: s.mutationPasses || 0,
-      cacheHitPct: s.sheetsTotal > 0 ? round2((s.sheetsCached / s.sheetsTotal) * 100) : 0,
+      cacheHitPct: (s.sheetsCacheable > 0 ? s.sheetsCacheable : s.sheetsTotal) > 0 ? round2((s.sheetsCached / (s.sheetsCacheable > 0 ? s.sheetsCacheable : s.sheetsTotal)) * 100) : 0,
       sheetsTotal: s.sheetsTotal || 0,
+      sheetsCacheable: s.sheetsCacheable || 0,
       sheetsCached: s.sheetsCached || 0,
       sheetsCrossOrigin: s.sheetsCrossOrigin || 0,
       sheetsFailed: s.sheetsFailed,
@@ -614,7 +623,7 @@ export function buildTelemetryReport(state, opts = 12) {
     let fVisits = 0, fActive = 0, fNativeDark = 0, fDisabled = 0, fFilter = 0;
     let fSumInit = 0, fMaxInit = 0, fActiveSumInit = 0, fActiveMaxInit = 0;
     let fMaxUpdate = 0, fUserDisabled = 0, fUserFilter = 0;
-    let fSheetsTotal = 0, fSheetsCached = 0, fSheetsXOrigin = 0;
+    let fSheetsTotal = 0, fSheetsCacheable = 0, fSheetsCached = 0, fSheetsXOrigin = 0;
     let fAnomalies = 0, fErrors = 0, fRemoteFailed = 0, fCurtainTimeouts = 0;
     let fShadowRoots = 0, fIconsInverted = 0, fSumRemote = 0;
     const fBuckets = [0, 0, 0, 0, 0, 0, 0];
@@ -631,6 +640,7 @@ export function buildTelemetryReport(state, opts = 12) {
       fUserDisabled += s.userDisabled;
       fUserFilter += s.userFilter;
       fSheetsTotal += s.sheetsTotal;
+      fSheetsCacheable += s.sheetsCacheable || 0;
       fSheetsCached += s.sheetsCached;
       fSheetsXOrigin += s.sheetsCrossOrigin;
       fAnomalies += s.anomalies;
@@ -666,7 +676,7 @@ export function buildTelemetryReport(state, opts = 12) {
       maxUpdateMs: fMaxUpdate,
       userDisabled: fUserDisabled,
       userFilter: fUserFilter,
-      cacheHitPct: fSheetsTotal > 0 ? round2((fSheetsCached / fSheetsTotal) * 100) : 0,
+      cacheHitPct: (fSheetsCacheable > 0 ? fSheetsCacheable : fSheetsTotal) > 0 ? round2((fSheetsCached / (fSheetsCacheable > 0 ? fSheetsCacheable : fSheetsTotal)) * 100) : 0,
       anomalies: fAnomalies,
       errors: fErrors,
       remoteFailed: fRemoteFailed,

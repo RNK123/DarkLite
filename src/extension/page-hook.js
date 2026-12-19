@@ -2,6 +2,7 @@
 // Uses primitive string CustomEvent.detail for 100% Xray safety in both Chromium and Firefox.
 (() => {
   if (window.__darkliteHooked) return;
+  if (window.__dlBootState && window.__dlBootState.skip) return;
   window.__darkliteHooked = true;
 
   const EVT = '__dl_hook__';
@@ -11,6 +12,7 @@
   let lastAppendLen = -1;
 
   function notifyCssom(force) {
+    if (window.__dlBootState && window.__dlBootState.skip) return;
     if (force) forceDirty = true;
     if (queued) return;
     queued = true;

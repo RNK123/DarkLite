@@ -76,7 +76,7 @@ function main() {
     const remoteStr = s.avgRemoteMs > 0 ? ` | AvgRemote: ${s.avgRemoteMs}ms` : '';
     console.log(`  ${activeInitStr} | MaxUpdate: ${s.maxUpdateMs ?? 0}ms${postUpdStr}${remoteStr}`);
     console.log(
-      `  Cache hit: ${s.cacheHitPct ?? 0}% | Anomalies: ${s.anomalies ?? 0} | Errors: ${s.errors ?? 0} | RemoteFailed: ${s.remoteFailed ?? 0} | CurtainTimeouts: ${s.curtainTimeouts ?? 0} | UserDisabled: ${s.userDisabled ?? 0} | UserFilter: ${s.userFilter ?? 0}`
+      `  Cache hit: ${s.cacheHitPct ?? 0}%${s.sheetsCacheable > 0 ? ` (${s.sheetsCached ?? 0}/${s.sheetsCacheable})` : ''} | Anomalies: ${s.anomalies ?? 0} | Errors: ${s.errors ?? 0} | RemoteFailed: ${s.remoteFailed ?? 0} | CurtainTimeouts: ${s.curtainTimeouts ?? 0} | UserDisabled: ${s.userDisabled ?? 0} | UserFilter: ${s.userFilter ?? 0}`
     );
     if ((s.rulesScanned || 0) > 0 || (s.shadowRoots || 0) > 0 || (s.iconsInverted || 0) > 0 || (s.sheetsCrossOrigin || 0) > 0) {
       console.log(

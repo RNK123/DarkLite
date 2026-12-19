@@ -319,14 +319,22 @@ async function main() {
     assert.equal(flickerRes.p2After, '1', 'Newly selected pill2 must flip to soft light cleanly');
     pass('3b. Zero-flicker under CSS transitions + ticking carousel + CSS-in-JS + live pill switch', `transStarts=0, pillBg=${flickerRes.pillBgs[0]}`);
 
-    // Verify persistent SW Cache API has entries & clears cleanly
+    // Verify persistent SW Cache API split buckets have entries & clear cleanly
     const cacheStats = await evalVal(swSid, `(async () => {
-      const c = await caches.open('darklite-cache-v1');
-      const keys = await c.keys();
-      return { persistCount: keys.length, sample: keys.slice(0, 3).map((r) => r.url) };
+      const [cssCache, imgCache] = await Promise.all([
+        caches.open('darklite-css-v1'),
+        caches.open('darklite-img-v1'),
+      ]);
+      const [cssKeys, imgKeys] = await Promise.all([cssCache.keys(), imgCache.keys()]);
+      return {
+        cssCount: cssKeys.length,
+        imgCount: imgKeys.length,
+        persistCount: cssKeys.length + imgKeys.length,
+        sample: [...cssKeys.slice(0, 2), ...imgKeys.slice(0, 2)].map((r) => r.url),
+      };
     })()`);
-    assert.ok(cacheStats.persistCount >= 2, `Expected >= 2 persistent Cache API entries (CSS + image probes), got ${JSON.stringify(cacheStats)}`);
-    pass('4. Persistent SW Cache API (darklite-cache-v1) populated', `entries=${cacheStats.persistCount}`);
+    assert.ok(cacheStats.cssCount >= 1 && cacheStats.imgCount >= 1, `Expected >= 1 entry in each split Cache API bucket (darklite-css-v1 + darklite-img-v1), got ${JSON.stringify(cacheStats)}`);
+    pass('4. Persistent SW Cache API split buckets (darklite-css-v1 + darklite-img-v1) populated', `css=${cacheStats.cssCount}, img=${cacheStats.imgCount}`);
 
     // Verify right-click TOGGLE_CONTEXT_ELEMENT adds & removes rule live
     await evalVal(swSid, `(async () => {

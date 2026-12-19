@@ -49,6 +49,8 @@ export function compactJs(src, transformOpts = null) {
   let lastKind = 'p';
   let lastTok = ';';
   let pendingNl = false;
+  const ctrlParenStack = [];
+  let lastClosedCtrlParen = false;
 
   const emit = (tok, kind) => {
     if (out.length > 0) {
@@ -98,6 +100,15 @@ export function compactJs(src, transformOpts = null) {
         const isObjKey = pk < tokens.length && tokens[pk].t === ':' && lastTok !== '?';
         if (!isObjKey) { emit(lazyMap.get(tk.t), 'p'); continue; }
       }
+      if (tk.t === 'const' && lastTok !== '.' && lastTok !== '?.') {
+        let pk = i + 1;
+        while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
+        const nt = pk < tokens.length ? tokens[pk].t : '';
+        if (nt !== ':' && nt !== '(' && nt !== '.' && nt !== '?.') {
+          emit('let', 'id');
+          continue;
+        }
+      }
       if ((tk.t === 'true' || tk.t === 'false') && lastTok !== '.' && lastTok !== '?.') {
         let pk = i + 1;
         while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
@@ -110,6 +121,38 @@ export function compactJs(src, transformOpts = null) {
           continue;
         }
       }
+      if (
+        tk.t === 'undefined' &&
+        (lastTok === '===' || lastTok === '!==' || lastTok === '==' || lastTok === '!=' ||
+          lastTok === '=' || lastTok === ':' || lastTok === '?' || lastTok === 'return' ||
+          lastTok === '||' || lastTok === '&&' || lastTok === '??')
+      ) {
+        let pk = i + 1;
+        while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
+        const nt = pk < tokens.length ? tokens[pk].t : '';
+        if (nt === ';' || nt === '}' || nt === ')' || nt === ',' || nt === '&&' || nt === '||' || nt === '??' || nt === '?' || nt === ':') {
+          emit('void', 'id');
+          emit('0', 'num');
+          continue;
+        }
+      }
+    }
+    if (tk.t === '(') {
+      ctrlParenStack.push(lastTok === 'if' || lastTok === 'while' || lastTok === 'for' || lastTok === 'with');
+      lastClosedCtrlParen = false;
+    } else if (tk.t === ')') {
+      lastClosedCtrlParen = ctrlParenStack.length > 0 ? ctrlParenStack.pop() : true;
+    } else if (
+      tk.t === ';' &&
+      !lastClosedCtrlParen &&
+      lastTok !== 'else' && lastTok !== 'do' && lastTok !== ':' && lastTok !== ';'
+    ) {
+      let pk = i + 1;
+      while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
+      if (pk < tokens.length && tokens[pk].t === '}') continue;
+      lastClosedCtrlParen = false;
+    } else {
+      lastClosedCtrlParen = false;
     }
     emit(tk.t, tk.k);
   }

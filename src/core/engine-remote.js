@@ -125,19 +125,8 @@ export const remoteMethods = {
   },
 
   _takeRemoteCompiled(url, themeHash, hasPriorDelta) {
-    const cache = this._remoteCompiledCache;
-    if (!cache || this._forcedColors || this.isSubframe) return null;
-    const rec = cache.get(url);
-    if (!rec || rec.themeHash !== themeHash || rec.hasVars) return null;
-    const css = rec.compiledCss;
-    if (typeof css !== 'string') return null;
-    if (!rec.isAllSeen && hasPriorDelta) return null;
-    // Refresh LRU position
-    if (cache.size > 1) {
-      cache.delete(url);
-      cache.set(url, rec);
-    }
-    return css;
+    const rec = this._takeRemoteCompiledRec(url, themeHash, hasPriorDelta);
+    return rec && !rec.hasVars ? rec.compiledCss : null;
   },
 
   _takeRemoteCompiledRec(url, themeHash, hasPriorDelta) {

@@ -320,6 +320,7 @@ export class DarkLiteEngine {
             textHash: entry.textHash,
             ruleCount: entry.ruleCount,
             baseRuleCount: entry._baseRuleCount,
+            rethemePlan: entry._rethemePlan || null,
           });
         }
       }

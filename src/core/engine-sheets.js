@@ -100,7 +100,7 @@ export const sheetMethods = {
         }
       }
       if (e.deltaSheet && (e.css || e.cssBytes > 0)) list.push(e.deltaSheet);
-      if (e.appendSheet && e.appendBytes > 0) list.push(e.appendSheet);
+      if (e.appendSheet && (e.appendBytes > 0 || this.useAdopted)) list.push(e.appendSheet);
     }
     if (this.varSheet && this._lastVarCss) list.push(this.varSheet);
     // Keep temporary anti-flash veils/curtain at the END of owned sheets so they override
@@ -264,6 +264,7 @@ export const sheetMethods = {
           textHash: '',
           _reusedHash: reused ? reused.textHash : '',
           _reusedRuleCount: reused ? reused.ruleCount : -1,
+          _rethemePlan: reused ? reused.rethemePlan : null,
           css: '',
           deltaSheet: reused ? reused.deltaSheet : null,
           appendSheet: reused ? reused.appendSheet : null,
@@ -478,13 +479,33 @@ export const sheetMethods = {
       // High-speed pure-JS streaming path for medium/large inline <style> sheets (>= 40 rules & >= 4 KB)
       // Small sheets (< 40 rules or < 4 KB) compile via direct CSSOM without initializing css-text-parser or hashing!
       let res;
+      let usedText = false;
+      let usedRawText = '';
       if (isStyleOwner && !forceFull && newLen >= 40) {
         if (!sheetMedia || sheetMedia === 'all' || sheetMedia === 'screen') {
-          const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
-          if (rawText.length >= 4096) {
-            if (!entry.textHash) entry.textHash = hashString(rawText);
-            res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, opts, this.win.location.href, null);
+          if (!styleTextChanged && entry._rethemePlan) {
+            const plan = entry._rethemePlan;
+            if (plan.varDefs && plan.varDefs.length > 0) this.varGraph.importSheetDefs(entry.id, plan.varDefs);
+            if (!entry.textHash && entry._reusedHash) entry.textHash = entry._reusedHash;
+            res = compileCssText('', entry.id, this.transformer, this.varGraph, opts, this.win.location.href, plan);
             entry._baseRuleCount = newLen;
+            usedText = true;
+          } else {
+            const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
+            if (rawText.length >= 4096) {
+              if (!entry.textHash) entry.textHash = (!styleTextChanged && entry._reusedHash) || hashString(rawText);
+              const textOpts = rawText.length >= 65536 ? { ...opts, recordFlatPlan: true } : opts;
+              res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, textOpts, this.win.location.href, null);
+              entry._baseRuleCount = newLen;
+              usedText = true;
+              usedRawText = rawText;
+              if (res.flatPlan) {
+                res.flatPlan.varDefs = this.varGraph.exportSheetDefs(entry.id);
+                entry._rethemePlan = res.flatPlan;
+              } else {
+                entry._rethemePlan = null;
+              }
+            }
           }
         }
       }
@@ -519,7 +540,9 @@ export const sheetMethods = {
       entry.stats = res.stats;
       entry.firstLayer =
         (res.layerStatements && res.layerStatements.length > 0 ? extractFirstLayerFromCss(res.layerStatements[0]) : '') ||
-        extractFirstLayerFromRules(rules) ||
+        (usedText
+          ? ((usedRawText.indexOf('@layer') !== -1 || usedRawText.indexOf('@LAYER') !== -1) ? extractFirstLayerFromCss(usedRawText) : '')
+          : extractFirstLayerFromRules(rules)) ||
         extractFirstLayerFromCss(res.css);
       entry.cssBytes = res.css.length;
       // Avoid retaining huge delta CSS strings in JS heap when Constructable Stylesheets + appendSheet handle incremental inserts

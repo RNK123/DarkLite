@@ -480,10 +480,68 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     return crossOriginImports;
   }
 
+  // Fast-path: re-emit a large flat stylesheet from its compact deduplicated retheme plan
+  // (compiles only unique rule bodies once instead of re-scanning 10,000+ rules on slider drags!).
+  if (preScanned && preScanned._flatPlan) {
+    const { bodies, sels, idx, stats: pStats } = preScanned;
+    const nb = bodies.length;
+    const compiled = new Array(nb);
+    let activeCapUses = null;
+    const captureVarUse = (vn, vr) => {
+      if (!activeCapUses) activeCapUses = [];
+      activeCapUses.push(vn, vr);
+      if (onVarUse) onVarUse(vn, vr);
+    };
+    for (let b = 0; b < nb; b++) {
+      const raw = bodies[b];
+      const flatRes = scanFlatBodySlice(raw, 0, raw.length, null, null);
+      if (!flatRes) { compiled[b] = ''; continue; }
+      activeCapUses = null;
+      const body = emitDecls(flatRes.decls, '', [], flatRes.gFlags, flatRes.dFlags, captureVarUse);
+      activeCapUses = null;
+      if (body) {
+        compiled[b] = `{${body}}`;
+        if (!seen._all) {
+          const m = computeBodySeenMask(body, flatRes.dFlags);
+          if (m) applySeenMask(seen, m);
+        }
+      } else {
+        compiled[b] = '';
+      }
+    }
+    const nr = sels.length;
+    const out = new Array(nr);
+    let k = 0;
+    for (let i = 0; i < nr; i++) {
+      const cb = compiled[idx[i]];
+      if (cb) out[k++] = sels[i] + cb;
+    }
+    if (k < nr) out.length = k;
+    return { css: out.join(''), scanned: null, layerStatements: [], crossOriginImports: [], stats: { ...pStats } };
+  }
+
   // Single-pass zero-AST direct streaming compiler for stylesheets (handles @media, quotes, comments, nesting):
   // Uses fast-segment flat scanner + cross-sheet rawBody deduplication cache!
   if (!preScanned && cssText) {
     const sharedBodyCache = transformer._rawBodyCache || null;
+    let planActive = !!(opts && opts.recordFlatPlan && cssText.length >= 65536);
+    const planBodies = planActive ? [] : null;
+    const planBodyMap = planActive ? new Map() : null;
+    const planSels = planActive ? [] : null;
+    const planIdx = planActive ? [] : null;
+    const recordPlanRule = (rawBody, sel) => {
+      if (!planActive) return;
+      let bi = planBodyMap.get(rawBody);
+      if (bi === undefined) {
+        if (planBodies.length >= 512) { planActive = false; return; }
+        bi = planBodies.length;
+        const det = detachSlice(rawBody);
+        planBodies.push(det);
+        planBodyMap.set(det, bi);
+      }
+      planSels.push(detachSlice(sel));
+      planIdx.push(bi);
+    };
     let activeCapUses = null;
     const captureVarUse = (vn, vr) => {
       if (!activeCapUses) activeCapUses = [];
@@ -493,12 +551,15 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     const streamRes = scanCssText(cssText, {
       skipForcedColors: !(opts && opts.forcedColors),
       onProperty(name, initVal, wrappers) {
+        planActive = false;
         if (varGraph && !isShadowVar(name)) varGraph.addDef(sheetId, ':root', wrappers, name, initVal, false);
       },
       emitKeyframes(header, frames) {
+        planActive = false;
         return emitKeyframesList(header, frames);
       },
       emitFlatRule(css, selStart, selEnd, noCmInSel, bodyStart, bodyEnd, wrappers) {
+        if (planActive && wrappers && wrappers.length > 0) planActive = false;
         const bodyLen = bodyEnd - bodyStart;
         let rawBody = null;
         if (bodyLen > 0 && bodyLen <= 384 && sharedBodyCache) {
@@ -511,15 +572,18 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
               return '';
             }
             if (!hit.as || seen._all) {
-              const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
+              let se = selEnd;
+              if (noCmInSel) while (se > selStart && css.charCodeAt(se - 1) <= 32) se--;
+              const sel = noCmInSel ? css.slice(selStart, se) : stripInlineComments(css.slice(selStart, selEnd)).trim();
               if (!sel) return '';
               if (!hit.nc || !isNonCardShadowSelector(sel)) {
                 stats.totalRules++;
                 if (hit.u && onVarUse) {
                   for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
                 }
-                if (hit.m) applySeenMask(seen, hit.m);
+                if (hit.m && !seen._all) applySeenMask(seen, hit.m);
                 stats.rewrittenRules++;
+                recordPlanRule(rawBody, sel);
                 return `${sel}{${hit.b}}`;
               }
             }
@@ -531,7 +595,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           return '';
         }
         stats.totalRules++;
-        const sel = noCmInSel ? css.slice(selStart, selEnd).trim() : stripInlineComments(css.slice(selStart, selEnd)).trim();
+        let se = selEnd;
+        if (noCmInSel) while (se > selStart && css.charCodeAt(se - 1) <= 32) se--;
+        const sel = noCmInSel ? css.slice(selStart, se) : stripInlineComments(css.slice(selStart, selEnd)).trim();
         if (!sel) return '';
         const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
         const canCacheBody = rawBody !== null &&
@@ -567,6 +633,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         const extraOut = extraRules.length ? extraRules.splice(0).join('') : '';
         if (body || extraOut) {
+          if (planActive) {
+            if (canCacheBody && !extraOut && body.indexOf('filter:') === -1) recordPlanRule(rawBody, sel);
+            else planActive = false;
+          }
           stats.rewrittenRules++;
           return (body ? `${sel}{${body}}` : '') + extraOut;
         }
@@ -574,6 +644,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         return '';
       },
       emitParsedRule(selector, parsed, wrappers) {
+        planActive = false;
         stats.totalRules++;
         const body = emitDecls(parsed.decls, selector, wrappers, parsed.gFlags || 0, parsed.dFlags || 0, onVarUse, selector, false);
         const extraOut = extraRules.length ? extraRules.splice(0).join('') : '';
@@ -590,9 +661,13 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     if (streamRes.layerStatements.length > 0) {
       css = streamRes.layerStatements.join('\n') + (css ? '\n' + css : '');
     }
+    const flatPlan = (planActive && streamRes.imports.length === 0 && streamRes.layerStatements.length === 0 && planSels.length >= 64)
+      ? { _flatPlan: true, bodies: planBodies, sels: planSels, idx: new Uint16Array(planIdx), stats: { ...stats } }
+      : null;
     return {
       css,
       scanned: null,
+      flatPlan,
       layerStatements: streamRes.layerStatements,
       crossOriginImports: resolveImports(streamRes.imports),
       stats,

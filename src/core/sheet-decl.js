@@ -69,7 +69,10 @@ const TEXT_DEC_NON_COLOR_KW = new Set([
 const NON_CARD_SHADOW_SEL_RE = /(?:^|[\s>+~,(])(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[>+~),\s])/i;
 
 export function isNonCardShadowSelector(sel) {
-  if (!sel || !NON_CARD_SHADOW_SEL_RE.test(sel)) return false;
+  if (!sel) return false;
+  const c0 = sel.charCodeAt(0);
+  if ((c0 === 46 || c0 === 35) && sel.indexOf(' ') === -1 && sel.indexOf(',') === -1 && sel.indexOf('>') === -1 && sel.indexOf('+') === -1 && sel.indexOf('~') === -1) return false;
+  if (!NON_CARD_SHADOW_SEL_RE.test(sel)) return false;
   // Check the final compound selector(s) in a selector list: if every subject is media/nav/form/button/link, skip synthetic rim
   const parts = splitTopLevel(sel, ',');
   for (let i = 0; i < parts.length; i++) {

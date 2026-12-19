@@ -2,6 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DarkLiteEngine } from '../../src/core/engine.js';
 import { remoteMethods } from '../../src/core/engine-remote.js';
+import { ThemeTransformer } from '../../src/core/color-math.js';
+import { VarGraph } from '../../src/core/var-graph.js';
+import { compileCssText } from '../../src/core/sheet-text.js';
+import { DEFAULT_CONFIG } from '../../src/core/config.js';
 
 function makeMockStorage(failUntilSize = Infinity) {
   const data = new Map();
@@ -78,5 +82,32 @@ describe('opt-dom cache & telemetry regressions', () => {
     assert.equal(eng.metrics.sheetsTotal, 3);
     assert.equal(eng.metrics.sheetsCacheable, 2);
     assert.equal(eng.metrics.sheetsCached, 1);
+  });
+
+  it('re-emits identical delta CSS and varGraph output from flatPlan on retheme', () => {
+    const rules = [':root { --bg: #ffffff; --fg: #111827; }'];
+    for (let i = 0; i < 900; i++) {
+      rules.push(`.r-${i} { background-color: var(--bg); color: var(--fg); border: 1px solid #e5e7eb; padding: 8px; }`);
+    }
+    const raw = rules.join('\n');
+    const tr1 = new ThemeTransformer(DEFAULT_CONFIG);
+    const vg1 = new VarGraph();
+    const res1 = compileCssText(raw, 1, tr1, vg1, { smartIcons: true, recordFlatPlan: true }, '', null);
+    assert.ok(res1.flatPlan && res1.flatPlan._flatPlan);
+    res1.flatPlan.varDefs = vg1.exportSheetDefs(1);
+
+    const cfg2 = { ...DEFAULT_CONFIG, brightness: 108, contrast: 106, sepia: 10 };
+    const trFull = new ThemeTransformer(cfg2);
+    const vgFull = new VarGraph();
+    const resFull = compileCssText(raw, 1, trFull, vgFull, { smartIcons: true }, '', null);
+
+    const trPlan = new ThemeTransformer(cfg2);
+    const vgPlan = new VarGraph();
+    vgPlan.importSheetDefs(1, res1.flatPlan.varDefs);
+    const resPlan = compileCssText('', 1, trPlan, vgPlan, { smartIcons: true }, '', res1.flatPlan);
+
+    assert.equal(resPlan.css, resFull.css);
+    assert.equal(vgPlan.emitCss(trPlan, { smartIcons: true }), vgFull.emitCss(trFull, { smartIcons: true }));
+    assert.equal(resPlan.stats.rewrittenRules, resFull.stats.rewrittenRules);
   });
 });

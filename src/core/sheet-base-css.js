@@ -47,9 +47,12 @@ const SITE_FIXES = [
 ];
 
 let _siteFixMap = null;
+const _siteFixCache = new Map();
 export function getSiteFixCss(host) {
   let h = normalizeHost(host);
   if (!h) return '';
+  const cached = _siteFixCache.get(h);
+  if (cached !== undefined) return cached;
   if (!_siteFixMap) {
     _siteFixMap = new Map();
     for (let i = 0; i < SITE_FIXES.length; i++) {
@@ -57,16 +60,24 @@ export function getSiteFixCss(host) {
       for (let j = 0; j < entry.hosts.length; j++) _siteFixMap.set(entry.hosts[j], entry.css);
     }
   }
+  const origHost = h;
   let out = '';
-  const matched = [];
+  let matched = null;
   while (h) {
     const css = _siteFixMap.get(h);
-    if (css) matched.push(css);
+    if (css) {
+      if (!matched) matched = [css];
+      else matched.push(css);
+    }
     const dot = h.indexOf('.');
     if (dot === -1) break;
     h = h.slice(dot + 1);
   }
-  for (let i = matched.length - 1; i >= 0; i--) out += matched[i] + '\n';
+  if (matched) {
+    for (let i = matched.length - 1; i >= 0; i--) out += matched[i] + '\n';
+  }
+  if (_siteFixCache.size >= 64) _siteFixCache.clear();
+  _siteFixCache.set(origHost, out);
   return out;
 }
 
@@ -115,23 +126,36 @@ export function buildOverlayCss(transformer, smartIcons = true) {
 
 const SAFE_LAYER_NAME_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*$/;
 
+const VAR_PALETTE = {
+  bg: 'var(--_dl-bg)', text: 'var(--_dl-fg)', surface: 'var(--_dl-surf)', elevated: 'var(--_dl-elev)',
+  border: 'var(--_dl-bd)', link: 'var(--_dl-link)', visited: 'var(--_dl-vis)', muted: 'var(--_dl-muted)',
+  placeholder: 'var(--_dl-ph)', markBg: 'var(--_dl-mark)', selBg: 'var(--_dl-sel)',
+};
+
+function resolvePalette(transformer) {
+  const surface = transformer.surfaceCss;
+  return {
+    bg: transformer.bgCss,
+    text: transformer.textCss,
+    surface,
+    elevated: transformer.elevatedCss || surface,
+    border: transformer.borderCss,
+    link: transformer.linkCss,
+    visited: transformer.visitedCss,
+    muted: transformer.mutedCss || transformer.transformCss('#767676', ROLE.TEXT),
+    placeholder: transformer.placeholderCss || transformer.transformCss('#888888', ROLE.TEXT),
+    markBg: transformer.markBgCss || transformer.transformCss('#fef08a', ROLE.BG),
+    selBg: transformer.selBgCss || transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78',
+  };
+}
+
 /**
  * Emit `:root` palette custom properties for `buildBaseCss(..., { usePaletteVars: true })`.
  * Recomputed in <0.05 ms on live retheme so `baseSheet` stays 100% untouched when only colors change!
  */
 export function buildBasePaletteVarsCss(transformer) {
-  const bg = transformer.bgCss;
-  const text = transformer.textCss;
-  const surface = transformer.surfaceCss;
-  const elevated = transformer.elevatedCss || surface;
-  const border = transformer.borderCss;
-  const link = transformer.linkCss;
-  const visited = transformer.visitedCss;
-  const muted = transformer.mutedCss || transformer.transformCss('#767676', ROLE.TEXT);
-  const placeholder = transformer.placeholderCss || transformer.transformCss('#888888', ROLE.TEXT);
-  const markBg = transformer.markBgCss || transformer.transformCss('#fef08a', ROLE.BG);
-  const selBg = transformer.selBgCss || transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78';
-  return `:root{--_dl-bg:${bg};--_dl-fg:${text};--_dl-surf:${surface};--_dl-elev:${elevated};--_dl-bd:${border};--_dl-link:${link};--_dl-vis:${visited};--_dl-muted:${muted};--_dl-ph:${placeholder};--_dl-mark:${markBg};--_dl-sel:${selBg};}`;
+  const p = resolvePalette(transformer);
+  return `:root{--_dl-bg:${p.bg};--_dl-fg:${p.text};--_dl-surf:${p.surface};--_dl-elev:${p.elevated};--_dl-bd:${p.border};--_dl-link:${p.link};--_dl-vis:${p.visited};--_dl-muted:${p.muted};--_dl-ph:${p.placeholder};--_dl-mark:${p.markBg};--_dl-sel:${p.selBg};}`;
 }
 
 /**
@@ -141,18 +165,8 @@ export function buildBasePaletteVarsCss(transformer) {
  * Pass `{ usePaletteVars: true }` as `opts` to reference `:root` `--_dl-*` vars emitted in `varSheet`.
  */
 export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = '', includeOverlay = true, isSubframe = false, baseLayerName = '', opts = null) {
-  const useVars = !!(opts && opts.usePaletteVars);
-  const bg = useVars ? 'var(--_dl-bg)' : transformer.bgCss;
-  const text = useVars ? 'var(--_dl-fg)' : transformer.textCss;
-  const surface = useVars ? 'var(--_dl-surf)' : transformer.surfaceCss;
-  const elevated = useVars ? 'var(--_dl-elev)' : (transformer.elevatedCss || surface);
-  const border = useVars ? 'var(--_dl-bd)' : transformer.borderCss;
-  const link = useVars ? 'var(--_dl-link)' : transformer.linkCss;
-  const visited = useVars ? 'var(--_dl-vis)' : transformer.visitedCss;
-  const muted = useVars ? 'var(--_dl-muted)' : (transformer.mutedCss || transformer.transformCss('#767676', ROLE.TEXT));
-  const placeholder = useVars ? 'var(--_dl-ph)' : (transformer.placeholderCss || transformer.transformCss('#888888', ROLE.TEXT));
-  const markBg = useVars ? 'var(--_dl-mark)' : (transformer.markBgCss || transformer.transformCss('#fef08a', ROLE.BG));
-  const selBg = useVars ? 'var(--_dl-sel)' : (transformer.selBgCss || transformer.transformCss('#1d4ed8', ROLE.BG) || '#264f78');
+  const { bg, text, surface, elevated, border, link, visited, muted, placeholder, markBg, selBg } =
+    (opts && opts.usePaletteVars) ? VAR_PALETTE : resolvePalette(transformer);
   const dim = Math.max(50, Math.min(100, Number(theme.imageDim ?? 100)));
   const layerName = baseLayerName && SAFE_LAYER_NAME_RE.test(baseLayerName) ? baseLayerName : '';
 

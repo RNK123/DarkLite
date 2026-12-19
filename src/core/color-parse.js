@@ -179,13 +179,28 @@ function parseNumberOrPercent(tok, pctScale, noneVal = 0) {
 function parseAngleDeg(tok) {
   if (!tok) return NaN;
   if (tok === 'none') return 0;
-  const lower = tok.toLowerCase();
+  const len = tok.length;
   let mul = 1;
-  let numStr = lower;
-  if (lower.endsWith('deg')) numStr = lower.slice(0, -3);
-  else if (lower.endsWith('turn')) { mul = 360; numStr = lower.slice(0, -4); }
-  else if (lower.endsWith('grad')) { mul = 0.9; numStr = lower.slice(0, -4); }
-  else if (lower.endsWith('rad')) { mul = 180 / Math.PI; numStr = lower.slice(0, -3); }
+  let numStr = tok;
+  if (len > 3) {
+    const c1 = tok.charCodeAt(len - 3) | 32;
+    const c2 = tok.charCodeAt(len - 2) | 32;
+    const c3 = tok.charCodeAt(len - 1) | 32;
+    if (c1 === 100 && c2 === 101 && c3 === 103) { // 'deg'
+      numStr = tok.slice(0, len - 3);
+    } else if (c1 === 114 && c2 === 97 && c3 === 100) { // 'rad' or 'grad'
+      if (len > 4 && (tok.charCodeAt(len - 4) | 32) === 103) {
+        mul = 0.9;
+        numStr = tok.slice(0, len - 4);
+      } else {
+        mul = 180 / Math.PI;
+        numStr = tok.slice(0, len - 3);
+      }
+    } else if (len > 4 && c1 === 117 && c2 === 114 && c3 === 110 && (tok.charCodeAt(len - 4) | 32) === 116) { // 'turn'
+      mul = 360;
+      numStr = tok.slice(0, len - 4);
+    }
+  }
   if (!NUM_RE.test(numStr)) return NaN;
   const v = parseFloat(numStr) * mul;
   return ((v % 360) + 360) % 360;
@@ -549,6 +564,10 @@ function parseHex(str) {
   return null;
 }
 
+const TUPLE_TRANSPARENT = Object.freeze([0, 0, 0, 0]);
+const TUPLE_WHITE = Object.freeze([255, 255, 255, 1]);
+const TUPLE_BLACK = Object.freeze([0, 0, 0, 1]);
+
 /**
  * Parse a CSS Color Level 4 string into [r, g, b, a] (r,g,b in 0..255, a in 0..1),
  * or null if not a standalone static color.
@@ -567,15 +586,15 @@ export function parseColor(input) {
 
   const paren = s.indexOf('(');
   if (paren === -1) {
-    if (s === 'transparent') return [0, 0, 0, 0];
-    if (s === 'white') return [255, 255, 255, 1];
-    if (s === 'black') return [0, 0, 0, 1];
+    if (s === 'transparent') return TUPLE_TRANSPARENT;
+    if (s === 'white') return TUPLE_WHITE;
+    if (s === 'black') return TUPLE_BLACK;
     const named = getNamedColors();
     let packed = named.get(s);
     if (packed === undefined) {
       const lower = s.toLowerCase();
       if (lower === s) return null;
-      if (lower === 'transparent') return [0, 0, 0, 0];
+      if (lower === 'transparent') return TUPLE_TRANSPARENT;
       packed = named.get(lower);
       if (packed === undefined) return null;
     }

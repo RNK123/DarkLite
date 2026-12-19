@@ -81,6 +81,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
   const seen = (opts && opts.seen) || { bg: false, bgImg: false, bgImgNone: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
   const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0 };
   const extraRules = [];
+  let fastShadowOptsCache = null;
+  let skipIconOptsCache = null;
+  let complexShadowOpts = null;
 
   function emitDecls(decls, fullSel, wrappers, gFlags = 0, dFlags = -1, varUseCb = onVarUse, rawSel = fullSel, isNested = false) {
     const nDecls = decls.length;
@@ -115,7 +118,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       const skipFastShadowRim = (dFlags & DF_SHADOW) !== 0 && isNonCardShadowSelector(fullSel);
       const fastShadowOpts = skipFastShadowRim
-        ? (opts ? { ...opts, _hasSolidBorder: true } : { _hasSolidBorder: true })
+        ? (fastShadowOptsCache || (fastShadowOptsCache = opts ? { ...opts, _hasSolidBorder: true } : { _hasSolidBorder: true }))
         : opts;
       let body = '';
       let bgImgOpts = undefined;
@@ -147,7 +150,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
               const kp = decls[k][0];
               if (kp === 'background-color' || kp === 'color') { hasOwnBgOrColor = true; break; }
             }
-            bgImgOpts = shouldSkipMaterialIconFilter(fullSel, hasOwnBgOrColor) ? { ...opts, _skipIconFilter: true } : opts;
+            bgImgOpts = shouldSkipMaterialIconFilter(fullSel, hasOwnBgOrColor)
+              ? (skipIconOptsCache || (skipIconOptsCache = { ...opts, _skipIconFilter: true }))
+              : opts;
           }
           declOpts = bgImgOpts;
         }
@@ -236,9 +241,17 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
       hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: true,
     } : null;
-    const shadowOpts = (isThinBarRule || hasAnyBorderOrNonCard)
-      ? (opts ? { ...opts, _thinBarShadow: isThinBarRule, _hasSolidBorder: hasAnyBorderOrNonCard } : { _thinBarShadow: isThinBarRule, _hasSolidBorder: hasAnyBorderOrNonCard })
-      : opts;
+    let shadowOpts = opts;
+    if (isThinBarRule || hasAnyBorderOrNonCard) {
+      if (!complexShadowOpts) {
+        complexShadowOpts = opts
+          ? { ...opts, _thinBarShadow: false, _hasSolidBorder: false }
+          : { _thinBarShadow: false, _hasSolidBorder: false };
+      }
+      complexShadowOpts._thinBarShadow = isThinBarRule;
+      complexShadowOpts._hasSolidBorder = hasAnyBorderOrNonCard;
+      shadowOpts = complexShadowOpts;
+    }
 
     let body = '';
     let emittedBgShorthand = false;
@@ -305,7 +318,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow')
         ? shadowOpts
         : (prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, decls.some((x) => x[0] === 'background-color' || x[0] === 'color'))
-          ? { ...opts, _skipIconFilter: true }
+          ? (skipIconOptsCache || (skipIconOptsCache = { ...opts, _skipIconFilter: true }))
           : opts;
       let decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
       if (prop === 'background-image' || prop === 'background') {

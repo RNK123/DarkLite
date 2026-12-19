@@ -5,7 +5,7 @@
 
 import { PROP_ROLE } from './constants.js';
 import { mightBeColorVarValue } from './css-value.js';
-import { parseDimFlag, isPrefersDarkMedia, isForcedColorsOnlyMedia } from './sheet-decl.js';
+import { parseDimFlag, isPrefersDarkMedia, isForcedColorsOnlyMedia, MASK_ICON_VAL_RE, PRINT_MEDIA_RE, trimImpEnd } from './sheet-decl.js';
 import { isDarkDestructiveBlend } from './sheet-blend.js';
 
 function skipStrOrComment(css, q, limit) {
@@ -33,8 +33,6 @@ const WRAP_AT_BLOCKS = new Set(['media', 'supports', 'container', 'layer', 'scop
 
 // Native Irregexp prefilter (used only for non-flat/nested fallback blocks).
 const DIM_DECL_RE = /(?:^|[;{\s])(width|height)\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?\s*(?:;|!important|\s|$)/gi;
-const MASK_ICON_VAL_RE = /\b(?:url|var)\(/i;
-const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/i;
 
 // Declaration feature bitmask shared with sheet-engine.js
 export const DF_BG_CLIP = 1, DF_MASK = 2, DF_SHADOW = 4, DF_PAINT_ORDER = 8, DF_STROKE = 16;
@@ -155,11 +153,18 @@ export function detachSlice(s) {
 
 export { parseDimFlag };
 
+function hasDimKeyword(css, start, end) {
+  const w = css.indexOf('width', start);
+  if (w !== -1 && w < end) return true;
+  const h = css.indexOf('height', start);
+  if (h !== -1 && h < end) return true;
+  const W = css.indexOf('WIDTH', start);
+  if (W !== -1 && W < end) return true;
+  const H = css.indexOf('HEIGHT', start);
+  return H !== -1 && H < end;
+}
+
 function extractGeometryFlags(rawBody) {
-  if (rawBody.indexOf('width') === -1 && rawBody.indexOf('height') === -1 &&
-      rawBody.indexOf('WIDTH') === -1 && rawBody.indexOf('HEIGHT') === -1) {
-    return 0;
-  }
   let flags = 0;
   _dimZeroScratch.w = false;
   _dimZeroScratch.h = false;
@@ -245,26 +250,8 @@ function pushMetaDecl(decls, prop, val, imp) {
 const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|mix-blend-mode\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
 
 function stripImportant(val) {
-  if (val.length >= 10) {
-    const bang = val.lastIndexOf('!');
-    if (bang !== -1 && val.slice(bang + 1).trim().toLowerCase() === 'important') {
-      return [val.slice(0, bang).trim(), true];
-    }
-  }
-  return [val, false];
-}
-
-function trimImpEnd(css, vs, ve) {
-  if (ve - vs >= 10 && ((css.charCodeAt(ve - 1) | 32) === 116)) {
-    const rawVal = css.slice(vs, ve);
-    const bang = rawVal.lastIndexOf('!');
-    if (bang !== -1 && rawVal.slice(bang + 1).trim().toLowerCase() === 'important') {
-      let nve = vs + bang;
-      while (nve > vs && css.charCodeAt(nve - 1) <= 32) nve--;
-      return nve;
-    }
-  }
-  return -1;
+  const nve = trimImpEnd(val, 0, val.length);
+  return nve !== -1 ? [val.slice(0, nve), true] : [val, false];
 }
 
 // Reusable scratch object for parseDimFlag (zero per-block alloc!)
@@ -888,7 +875,7 @@ export function scanCssText(css, streamHooks = null) {
       i = k + 1;
     }
 
-    const gFlags = decls.length > 0 ? extractGeometryFlags(css.slice(start, end)) : 0;
+    const gFlags = (decls.length > 0 && hasDimKeyword(css, start, end)) ? extractGeometryFlags(css.slice(start, end)) : 0;
     return { decls, children, dFlags, gFlags };
   }
 

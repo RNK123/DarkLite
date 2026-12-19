@@ -217,4 +217,18 @@ describe('ThemeTransformer — perceptual curves & WCAG AA contrast', () => {
     assert.ok(lBeige - lCanvas >= 0.035 && lBeige - lCream >= 0.017,
       `Warm beige card #f6f1eb should remain clearly elevated over #ffffff/#fffaf6 (canvas=${lCanvas.toFixed(3)}, cream=${lCream.toFixed(3)}, beige=${lBeige.toFixed(3)})`);
   });
+
+  it('evicts _cOther (RGB/HSL/OKLCH triplet) cache entries cleanly past MAX_CACHE', () => {
+    const t = new ThemeTransformer(DEFAULT_CONFIG);
+    for (let i = 0; i < 4500; i++) {
+      const hex = '#' + (i + 0x100000).toString(16).slice(-6);
+      t.transformCss(hex, i % 2 === 0 ? ROLE.RGB_BG : ROLE.HSL_TEXT);
+    }
+    // Trigger eviction from a small core role while _cOther holds almost all entries
+    for (let i = 0; i < 600; i++) {
+      const hex = '#' + (i + 0x200000).toString(16).slice(-6);
+      t.transformCss(hex, ROLE.BG);
+    }
+    assert.ok(t.cache.size <= 4096, `Cache size must stay <= 4096 even when _cOther dominates, got ${t.cache.size}`);
+  });
 });

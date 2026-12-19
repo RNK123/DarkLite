@@ -201,7 +201,23 @@ function bundleIife(entryPath, opts = {}) {
     return rec;
   }
 
-  parseModule(absEntry);
+  const entryRec = parseModule(absEntry);
+
+  // Mark eagerly reachable modules (via static non-/*@lazy*/ imports from entry).
+  // Eager modules execute immediately without lazy thunk wrapper overhead, while
+  // /*@lazy*/-only modules keep memoized thunks so V8 PreParser skips them on cold start.
+  const eagerStack = [entryRec];
+  entryRec.eager = true;
+  while (eagerStack.length > 0) {
+    const cur = eagerStack.pop();
+    for (let d = 0; d < cur.deps.length; d++) {
+      const dep = cur.deps[d].depRec;
+      if (!dep.eager) {
+        dep.eager = true;
+        eagerStack.push(dep);
+      }
+    }
+  }
 
   // Assign short export keys ONLY for exports actually referenced by another module in this bundle
   for (let i = 0; i < order.length; i++) {
@@ -221,11 +237,13 @@ function bundleIife(entryPath, opts = {}) {
     for (let d = 0; d < rec.deps.length; d++) {
       const { depRec, items } = rec.deps[d];
       const binds = items.map((it) => `${depRec.exportKeyMap.get(it.expName)}:${it.localName}`).join(',');
-      body = body.replace(`__IMPORT_PLACEHOLDER_${d}__`, `const{${binds}}=${depRec.id}();`);
+      const access = depRec.eager ? depRec.id : `${depRec.id}()`;
+      body = body.replace(`__IMPORT_PLACEHOLDER_${d}__`, `const{${binds}}=${access};`);
     }
     const resolvedLazy = new Map();
     for (const [localName, info] of rec.lazyMap) {
-      resolvedLazy.set(localName, `(${info.depRec.id}().${info.depRec.exportKeyMap.get(info.expName)})`);
+      const access = info.depRec.eager ? info.depRec.id : `${info.depRec.id}()`;
+      resolvedLazy.set(localName, `(${access}.${info.depRec.exportKeyMap.get(info.expName)})`);
     }
     const isConstantsFile = path.basename(rec.filePath) === 'constants.js';
     const compact = opts.compact !== false
@@ -240,8 +258,12 @@ function bundleIife(entryPath, opts = {}) {
         .map((e) => `${rec.exportKeyMap.get(e.expName)}:${e.localName}`);
       const withReturn = `${compact}\nreturn{${activeExports.join(',')}};`;
       const finalBody = opts.compact !== false ? mangleModuleBody(withReturn) : withReturn;
-      // Lazy memoized module thunk: uncalled modules stay in V8 PreParser (zero bytecode, zero heap alloc!)
-      chunks.push(`let _c${i};function ${rec.id}(){return _c${i}||(_c${i}=(()=>{${finalBody}})());}`);
+      if (rec.eager) {
+        chunks.push(`const ${rec.id}=(()=>{${finalBody}})();`);
+      } else {
+        // Lazy memoized module thunk: uncalled modules stay in V8 PreParser (zero bytecode, zero heap alloc!)
+        chunks.push(`let _c${i};function ${rec.id}(){return _c${i}||(_c${i}=(()=>{${finalBody}})());}`);
+      }
     }
   }
 
@@ -513,18 +535,13 @@ function build() {
     copyDir(iconDir, path.join(targetDir, 'icons'));
   }
 
-  // Verify JS syntax of every generated bundle
-  for (const f of [
-    path.join(chrDir, 'page-hook.js'),
-    path.join(chrDir, 'early-curtain.js'),
-    path.join(chrDir, 'content.js'),
-    path.join(chrDir, 'background.js'),
-    path.join(chrDir, 'popup.js'),
-    path.join(chrDir, 'options.js'),
-    path.join(chrDir, 'audit-overlay.js'),
-    path.join(chrDir, 'bug-capture.js'),
-  ]) {
-    checkSyntax(f);
+  // Verify JS syntax of every generated bundle for both Chromium and Firefox
+  const bundleFiles = [
+    'page-hook.js', 'early-curtain.js', 'content.js', 'background.js',
+    'popup.js', 'options.js', 'audit-overlay.js', 'bug-capture.js',
+  ];
+  for (const dir of [chrDir, ffDir]) {
+    for (const name of bundleFiles) checkSyntax(path.join(dir, name));
   }
 
   // Validate both manifests parse as JSON and match package.json version

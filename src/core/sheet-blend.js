@@ -12,6 +12,10 @@ export function isDarkDestructiveBlend(val) {
 
 export function isDirectMediaSelector(sel) {
   if (!sel) return false;
+  if (sel.indexOf('img') === -1 && sel.indexOf('picture') === -1 &&
+      sel.indexOf('IMG') === -1 && sel.indexOf('PICTURE') === -1) {
+    return false;
+  }
   if (sel.indexOf(',') === -1) {
     const t = sel.trim();
     return !PSEUDO_EL_SEL_RE.test(t) && MEDIA_END_SEL_RE.test(t);

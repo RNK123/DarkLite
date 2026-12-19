@@ -5,6 +5,7 @@ import { PROP_ROLE, ROLE, isShadowVar, shadowVarName } from './constants.js';
 import { parseColor, splitTopLevel, splitWhitespaceTopLevel, findMatchingParen } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 import { rewriteCssValue, rewriteScrollbarColor, rewriteTextShadow } from './css-value.js';
+import { BG_IMAGE_FN_RE } from './sheet-url.js';
 
 const SINGLE_DIM_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?$/i;
 
@@ -268,7 +269,6 @@ export const LONGHAND_TO_SHORTHAND = new Map([
   ['-webkit-text-stroke-color', '-webkit-text-stroke'],
 ]);
 
-const BG_IMAGE_FN_RE = /(?:url|image-set|image|element|cross-fade|paint|-webkit-canvas|-webkit-image-set|gradient)\(/i;
 const BG_PRESERVE_COLOR_KW_RE = /\b(?:currentcolor|canvas|canvastext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|linktext|visitedtext|activetext|mark|marktext|graytext|accentcolor|accentcolortext|window|windowtext|threedface)\b/i;
 
 const NON_COLOR_NONE_PROPS = new Set([
@@ -288,14 +288,29 @@ export const BORDER_SIDE_ALL_PROPS = new Set([
 
 export const SVG_TEXT_HALO_SEL_RE = /(?:^|[\s>+~,(])(?:text|tspan)(?:$|[\s.#:\[>+~),])|\.(?:[a-z0-9_-]*(?:(?:text|label|chart)-?outline|halo|stroke-text)[a-z0-9_-]*)/i;
 export const SVG_BG_FILL_SEL_RE = /(?:highcharts-(?:plot-)?background|chart-(?:bg|background)|plot-(?:bg|background)|svg-(?:bg|background)|canvas-(?:bg|background)|diagram-(?:bg|background)|(?:^|[\s>+~,(])rect(?:\.(?:bg|background|backdrop|frame)|:first-child)\b)/i;
-const MASK_ICON_VAL_RE = /\b(?:url|var)\(/i;
+export const MASK_ICON_VAL_RE = /\b(?:url|var)\(/i;
 const ICON_BAR_SEL_RE = /(?:^|[\s>+~,(])(?:span|i|b|em)(?:$|[\s.#:\[>+~),])|::?(?:before|after)\b|(?:burger|hamburg|menu|icon|bar|line|close|cross|toggle|dot|pip|dash|handle|arrow|chevron|caret|btn|button|catalog|nav-?toggle|drawer)/i;
 export const ICON_VAR_INK_RE = /var\(\s*--[a-z0-9_-]*(?:icon|text|fg|foreground|ink|glyph|black|dark|primary|900|950|800|700)[a-z0-9_-]*/i;
 export const ICON_VAR_NON_INK_RE = /var\(\s*--[a-z0-9_-]*(?:border|grid|divider|muted|subtle|bg|background|surface|light|white|100|200|300)[a-z0-9_-]*/i;
 const ELEV_SHADOW_RE = /(?:^|[,\s])-?\d*\.?\d+(?:px|rem|em)?\s+(-?\d*\.?\d+)(px|rem|em)?\s+(\d*\.?\d+)(px|rem|em)\b/gi;
 const PREFERS_DARK_RE = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i;
 const FORCED_COLORS_PART_RE = /\(\s*(?:forced-colors\s*:\s*active|-ms-high-contrast\s*:\s*(?:active|none|black-on-white|white-on-black))\s*\)/i;
-const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/;
+export const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/i;
+
+export function trimImpEnd(css, vs, ve) {
+  if (ve - vs >= 10 &&
+      (css.charCodeAt(ve - 1) | 32) === 116 && (css.charCodeAt(ve - 2) | 32) === 110 && (css.charCodeAt(ve - 3) | 32) === 97 &&
+      (css.charCodeAt(ve - 4) | 32) === 116 && (css.charCodeAt(ve - 5) | 32) === 114 && (css.charCodeAt(ve - 6) | 32) === 111 &&
+      (css.charCodeAt(ve - 7) | 32) === 112 && (css.charCodeAt(ve - 8) | 32) === 109 && (css.charCodeAt(ve - 9) | 32) === 105) {
+    let p = ve - 10;
+    while (p >= vs && css.charCodeAt(p) <= 32) p--;
+    if (p >= vs && css.charCodeAt(p) === 33) {
+      while (p > vs && css.charCodeAt(p - 1) <= 32) p--;
+      return p;
+    }
+  }
+  return -1;
+}
 const BLACK_MATERIAL_ICON_URL_RE = /(?:url\(\s*|image-set\(\s*)["']?[^"')]*?(?:_(?:black|gm_grey|grey[6-9]00|n[v]?[6-9]00|p[7-9]00)_\d+dp|\/(?:ic_)?[a-z0-9_-]+_(?:black|gm_grey|n[v]?[6-9]00|p[7-9]00)(?:_\d+dp)?)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?/i;
 const RESET_MATERIAL_ICON_URL_RE = /(?:url\(\s*|image-set\(\s*)["']?[^"')]*?(?:_[a-z0-9]+_\d+dp|gstatic\.com\/[^"')]*\/icons\/[^"')]+|\/(?:ic_)?[a-z0-9_-]+_white)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?/i;
 const MATERIAL_ICON_INVERT_FILTER = 'invert(0.9) hue-rotate(180deg) brightness(1.08)';
@@ -311,14 +326,8 @@ export function shouldSkipMaterialIconFilter(selector, hasOwnBgOrColor = false) 
 
 export function getMaterialIconFilter(val) {
   if (!val) return '';
-  if (val.indexOf('url(') === -1 && val.indexOf('URL(') === -1 &&
-      val.indexOf('image-set(') === -1 && val.indexOf('IMAGE-SET(') === -1) {
-    return '';
-  }
-  if (val.indexOf('.png') === -1 && val.indexOf('.svg') === -1 &&
-      val.indexOf('.PNG') === -1 && val.indexOf('.SVG') === -1) {
-    return '';
-  }
+  if (val.indexOf('url(') === -1 && val.indexOf('URL(') === -1 && val.indexOf('image-set(') === -1 && val.indexOf('IMAGE-SET(') === -1) return '';
+  if (val.indexOf('.png') === -1 && val.indexOf('.svg') === -1 && val.indexOf('.PNG') === -1 && val.indexOf('.SVG') === -1) return '';
   if (BLACK_MATERIAL_ICON_URL_RE.test(val)) return MATERIAL_ICON_INVERT_FILTER;
   if (RESET_MATERIAL_ICON_URL_RE.test(val)) return 'none';
   return '';
@@ -590,11 +599,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
   const isBgUrl = (prop === 'background-image' || prop === 'background') && val.indexOf('(') !== -1 && (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1);
   if (seen && isBgUrl) seen.bgUrl = true;
   const smartIconsDisabledUrl = !!(opts && opts.smartIcons === false && isBgUrl);
-  const canDeclCache =
-    dCache !== undefined &&
-    roleOverride === 0 &&
-    len <= 384 &&
-    !smartIconsDisabledUrl &&
+  const canDeclCache = dCache !== undefined && roleOverride === 0 && len <= 384 && !smartIconsDisabledUrl &&
     (!opts || (!opts._thinBarShadow && !opts._hasSolidBorder && !opts._skipIconFilter));
 
   let propMap = null;
@@ -676,17 +681,9 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
 
   const c0 = val.charCodeAt(0);
   // Fast path 2: single-token `var(--name)` without fallback (zero rewriteCssValue / object allocation!)
-  if (
-    len >= 7 &&
-    (c0 === 118 || c0 === 86) &&
-    val.charCodeAt(3) === 40 &&
-    val.charCodeAt(len - 1) === 41 &&
-    (val.charCodeAt(1) | 32) === 97 &&
-    (val.charCodeAt(2) | 32) === 114 &&
-    val.indexOf(',', 4) === -1 &&
-    val.indexOf('(', 4) === -1 &&
-    prop !== 'scrollbar-color'
-  ) {
+  if (len >= 7 && (c0 === 118 || c0 === 86) && val.charCodeAt(3) === 40 && val.charCodeAt(len - 1) === 41 &&
+      (val.charCodeAt(1) | 32) === 97 && (val.charCodeAt(2) | 32) === 114 &&
+      val.indexOf(',', 4) === -1 && val.indexOf('(', 4) === -1 && prop !== 'scrollbar-color') {
     const varName = val.slice(4, len - 1).trim();
     if (varName.charCodeAt(0) === 45 && varName.charCodeAt(1) === 45 && !isShadowVar(varName)) {
       const vr = role === ROLE.BG_IMG ? ROLE.BG : role;
@@ -704,11 +701,13 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     return '';
   }
 
+  const hasParen = val.indexOf('(') !== -1;
+
   // Fast path 3: narrow `border`/`border-*`/`outline`/`column-rule`/`text-decoration` shorthands to `*-color` longhands
   if (roleOverride === 0 || roleOverride === ROLE.BG) {
     const narrowBorderProp = BORDER_SHORTHAND_COLOR_PROP.get(prop);
     if (narrowBorderProp) {
-      const cap = propMap && roleOverride === 0 ? makeVarCap(onVarUse) : null;
+      const cap = hasParen && propMap && roleOverride === 0 ? makeVarCap(onVarUse) : null;
       const tColor = tryNarrowBorderColor(val, role, transformer, cap ? cap[1] : onVarUse, opts);
       if (tColor !== null) {
         if (typeof tColor === 'string') {
@@ -720,30 +719,31 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
           }
           markSeenProp(seen, prop);
           const o = `${narrowBorderProp}:${tColor};`;
-          const impStr = `${narrowBorderProp}:${tColor}!important;`;
           if (roleOverride === 0) cacheSmall(propMap, val, o);
-          return important ? impStr : o;
+          return important ? `${narrowBorderProp}:${tColor}!important;` : o;
         }
         markSeenProp(seen, prop);
         const o = `${narrowBorderProp}:${tColor.v};`;
-        const impStr = `${narrowBorderProp}:${tColor.v}!important;`;
-        if (roleOverride === 0) cacheSmall(propMap, val, cap && cap[0].length ? { o, i: impStr, u: cap[0] } : o);
+        const hasUses = cap && cap[0].length > 0;
+        const impStr = (important || (roleOverride === 0 && hasUses)) ? `${narrowBorderProp}:${tColor.v}!important;` : '';
+        if (roleOverride === 0) cacheSmall(propMap, val, hasUses ? { o, i: impStr, u: cap[0] } : o);
         return important ? impStr : o;
       }
     } else if (prop === 'text-decoration' && roleOverride === 0) {
-      const cap = propMap ? makeVarCap(onVarUse) : null;
+      const cap = hasParen && propMap ? makeVarCap(onVarUse) : null;
       const tColor = tryNarrowTextDecorationColor(val, role, transformer, cap ? cap[1] : onVarUse, opts);
       if (tColor !== null) {
         const cv = typeof tColor === 'string' ? tColor : tColor.v;
         const o = `text-decoration-color:${cv};`;
-        const impStr = `text-decoration-color:${cv}!important;`;
-        cacheSmall(propMap, val, cap && cap[0].length ? { o, i: impStr, u: cap[0] } : o);
+        const hasUses = cap && cap[0].length > 0;
+        const impStr = (important || hasUses) ? `text-decoration-color:${cv}!important;` : '';
+        cacheSmall(propMap, val, hasUses ? { o, i: impStr, u: cap[0] } : o);
         return important ? impStr : o;
       }
     }
   }
 
-  const rawIconFilter = (opts && opts.smartIcons && (prop === 'background-image' || prop === 'background'))
+  const rawIconFilter = (hasParen && opts && opts.smartIcons && (prop === 'background-image' || prop === 'background'))
     ? getMaterialIconFilter(val)
     : '';
   const iconFilter = (rawIconFilter && rawIconFilter !== 'none' && opts && opts._skipIconFilter)
@@ -752,7 +752,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
   const iconFilterDecl = iconFilter ? `filter:${iconFilter};` : '';
 
   let capturedUses = null;
-  const trackVarUse = propMap
+  const trackVarUse = (hasParen && propMap)
     ? (vn, vr) => {
         if (!capturedUses) capturedUses = [];
         capturedUses.push(vn, vr);

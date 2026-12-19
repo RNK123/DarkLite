@@ -2,7 +2,7 @@
 
 import { splitTopLevel, splitWhitespaceTopLevel } from './color-parse.js';
 
-const BG_IMAGE_FN_RE = /(?:url|image-set|image|element|cross-fade|paint|-webkit-canvas|-webkit-image-set|gradient)\(/i;
+export const BG_IMAGE_FN_RE = /(?:url|image-set|image|element|cross-fade|paint|-webkit-canvas|-webkit-image-set|gradient)\(/i;
 const CSS_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]+))\s*\)/gi;
 
 export function resolveCssUrls(val, baseHref) {

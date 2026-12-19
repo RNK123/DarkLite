@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { DEFAULT_CONFIG, ROLE } from '../../src/core/constants.js';
 import { ThemeTransformer } from '../../src/core/color-math.js';
 import { isPageNativelyDark } from '../../src/core/dark-detect.js';
-import { isNonCardShadowSelector } from '../../src/core/sheet-decl.js';
+import { isNonCardShadowSelector, isPrintOnlyMedia, trimImpEnd } from '../../src/core/sheet-decl.js';
+import { parseColor } from '../../src/core/color-parse.js';
+import { compileCssomSheet } from '../../src/core/sheet-engine.js';
+import { isDirectMediaSelector } from '../../src/core/sheet-blend.js';
 import { rewriteCssValue } from '../../src/core/css-value.js';
 import { scanCssText } from '../../src/core/css-text-parser.js';
 import { VarGraph } from '../../src/core/var-graph.js';
@@ -176,5 +179,71 @@ describe('sheets-fixes regressions', () => {
     vgMixed.addUse('--alias', ROLE.TEXT);
     vgMixed.propagate();
     assert.ok((vgMixed.roles.get('--base') || 0) & ROLE.TEXT);
+  });
+
+  it('sheet-decl & color-parse: trimImpEnd, PRINT_MEDIA_RE /i, parseAngleDeg mixed-case, frozen fast tuples', () => {
+    assert.equal(isPrintOnlyMedia('PRINT'), true);
+    assert.equal(isPrintOnlyMedia('Only Print'), true);
+    assert.equal(isPrintOnlyMedia('screen, print'), false);
+
+    assert.equal(trimImpEnd('red !important', 0, 14), 3);
+    assert.equal(trimImpEnd('red !  IMPORTANT', 0, 16), 3);
+    assert.equal(trimImpEnd('!important', 0, 10), 0);
+    assert.equal(trimImpEnd('rgb(1,2,3)!important', 0, 20), 10);
+    assert.equal(trimImpEnd('red !impor', 0, 10), -1);
+    assert.equal(trimImpEnd('important', 0, 9), -1);
+
+    assert.deepEqual(parseColor('hsl(120DEG 100% 50%)'), parseColor('hsl(120deg 100% 50%)'));
+    assert.deepEqual(parseColor('hsl(0.5Turn 100% 50%)'), parseColor('hsl(180deg 100% 50%)'));
+    assert.deepEqual(parseColor('hsl(200GRAD 100% 50%)'), parseColor('hsl(180deg 100% 50%)'));
+    assert.deepEqual(parseColor('hsl(3.14159265RAD 100% 50%)'), parseColor('hsl(3.14159265rad 100% 50%)'));
+    assert.ok(Object.isFrozen(parseColor('transparent')));
+    assert.ok(Object.isFrozen(parseColor('white')));
+    assert.ok(Object.isFrozen(parseColor('black')));
+
+    assert.equal(isDirectMediaSelector('.card .title'), false);
+    assert.equal(isDirectMediaSelector('DIV.hero IMG.photo'), true);
+    assert.equal(isDirectMediaSelector('PICTURE.hero'), true);
+  });
+
+  it('sheet-engine & var-graph: wrapper snapshots stay isolated across sibling @media & multi-def emitCss', () => {
+    const tr = new ThemeTransformer(DEFAULT_CONFIG);
+    const vg = new VarGraph();
+    const mkStyle = (map) => {
+      const keys = Object.keys(map);
+      const s = {
+        length: keys.length,
+        getPropertyValue: (p) => map[p] || '',
+        getPropertyPriority: () => '',
+      };
+      keys.forEach((k, i) => { s[i] = k; });
+      return s;
+    };
+    const sheet = {
+      href: 'https://example.com/a.css',
+      media: { mediaText: '' },
+      cssRules: [
+        {
+          type: 4, conditionText: '(min-width: 600px)',
+          cssRules: [
+            { type: 1, selectorText: ':root', style: mkStyle({ '--panel': '#ffffff', '--sh': '0 2px 6px rgba(0,0,0,0.2)' }) },
+            { type: 3, href: 'https://cdn.example.net/x.css', media: { mediaText: '' } },
+          ],
+        },
+        {
+          type: 4, conditionText: '(min-width: 900px)',
+          cssRules: [
+            { type: 1, selectorText: ':root', style: mkStyle({ '--panel': '#f0f0f0', '--sh': 'none' }) },
+          ],
+        },
+        { type: 1, selectorText: '.card', style: mkStyle({ 'background-color': 'var(--panel)', 'box-shadow': 'var(--sh)' }) },
+      ],
+    };
+    const res = compileCssomSheet(sheet, 1, tr, vg);
+    assert.equal(res.crossOriginImports.length, 1);
+    assert.deepEqual(res.crossOriginImports[0].wrappers, ['@media (min-width: 600px)']);
+    const varCss = vg.emitCss(tr);
+    assert.match(varCss, /@media \(min-width: 600px\)\{:root\{[^}]*--_dl-b-panel:/);
+    assert.match(varCss, /@media \(min-width: 900px\)\{:root\{[^}]*--_dl-b-panel:[^}]*--_dl-s-sh:none;/);
   });
 });

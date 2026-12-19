@@ -93,6 +93,11 @@ export function oklabToRgb255Gamut(L, a, b) {
   return [linearToSrgb255(_glr), linearToSrgb255(_glg), linearToSrgb255(_glb)];
 }
 
+function oklabToRgba255Gamut(L, a, b, alpha) {
+  oklabToLinearGamutInto(L, a, b);
+  return [linearToSrgb255(_glr), linearToSrgb255(_glg), linearToSrgb255(_glb), alpha];
+}
+
 const ROLE_RGB = ROLE.RGB_BG | ROLE.RGB_TEXT | ROLE.RGB_BORDER | ROLE.RGB_SHADOW;
 const ROLE_HSL = ROLE.HSL_BG | ROLE.HSL_TEXT | ROLE.HSL_BORDER | ROLE.HSL_SHADOW;
 const ROLE_OKLCH = ROLE.OKLCH_BG | ROLE.OKLCH_TEXT | ROLE.OKLCH_BORDER | ROLE.OKLCH_SHADOW;
@@ -264,8 +269,7 @@ export class ThemeTransformer {
           const maxTintL = a > 0.245 ? 0.78 : 0.86;
           const tintL = clamp(L < 0.45 ? 0.66 : Math.max(L, 0.62), 0.62, maxTintL);
           const tintCScale = C > 0.18 ? (0.18 / C) : 0.96;
-          const tintRgb = this._applyPostFilter(oklabToRgb255Gamut(tintL, oa * tintCScale, ob * tintCScale));
-          return [tintRgb[0], tintRgb[1], tintRgb[2], clamp(a, 0.02, 0.355)];
+          return this._applyPostFilter(oklabToRgba255Gamut(tintL, oa * tintCScale, ob * tintCScale, clamp(a, 0.02, 0.355)));
         }
       }
       const chromaWeight = clamp((C - 0.055) / 0.11, 0, 1);
@@ -395,18 +399,18 @@ export class ThemeTransformer {
           }
           return [linearToSrgb255(_glr), linearToSrgb255(_glg), linearToSrgb255(_glb), outAlpha];
         }
-        let rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
-        let lum = relativeLuminance(rgb[0], rgb[1], rgb[2]);
+        let rgba = this._applyPostFilter(oklabToRgba255Gamut(outL, outA, outB, outAlpha));
+        let lum = relativeLuminance(rgba[0], rgba[1], rgba[2]);
         let ratioBg = lumRatio(lum, this.bgLum);
         let ratioElev = lumRatio(lum, elevLum);
         for (let iter = 0; iter < 7 && (ratioBg < this.minTextContrast || ratioElev < minElev) && outL < 0.97; iter++) {
           outL = Math.min(0.97, outL + 0.04);
-          rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
-          lum = relativeLuminance(rgb[0], rgb[1], rgb[2]);
+          rgba = this._applyPostFilter(oklabToRgba255Gamut(outL, outA, outB, outAlpha));
+          lum = relativeLuminance(rgba[0], rgba[1], rgba[2]);
           ratioBg = lumRatio(lum, this.bgLum);
           ratioElev = lumRatio(lum, elevLum);
         }
-        return [rgb[0], rgb[1], rgb[2], outAlpha];
+        return rgba;
       }
       if (a >= 0.25) {
         // Alpha-composited WCAG AA contrast enforcement for translucent text (e.g. rgba(0,0,0,0.40) -> W3C summary)
@@ -414,22 +418,23 @@ export class ThemeTransformer {
         const elevRgb = this.elevatedRgb || this.bgRgb;
         const targetBg = a >= 0.55 ? this.minTextContrast : 4.55;
         const targetElev = a >= 0.55 ? (this.minElevatedContrast ?? 4.5) : 4.1;
-        let rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
-        let ratioBg = compRatio(rgb, outAlpha, this.bgRgb, this.bgLum);
-        let ratioElev = compRatio(rgb, outAlpha, elevRgb, elevLum);
+        let rgba = this._applyPostFilter(oklabToRgba255Gamut(outL, outA, outB, outAlpha));
+        let ratioBg = compRatio(rgba, outAlpha, this.bgRgb, this.bgLum);
+        let ratioElev = compRatio(rgba, outAlpha, elevRgb, elevLum);
         for (let iter = 0; iter < 12 && (ratioBg < targetBg || ratioElev < targetElev); iter++) {
           if (outL < 0.97) {
             outL = Math.min(0.97, outL + 0.045);
-            rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
+            rgba = this._applyPostFilter(oklabToRgba255Gamut(outL, outA, outB, outAlpha));
           } else if (outAlpha < 0.88) {
             outAlpha = Math.min(0.88, Math.round((outAlpha + 0.06) * 1000) / 1000);
           } else {
             break;
           }
-          ratioBg = compRatio(rgb, outAlpha, this.bgRgb, this.bgLum);
-          ratioElev = compRatio(rgb, outAlpha, elevRgb, elevLum);
+          ratioBg = compRatio(rgba, outAlpha, this.bgRgb, this.bgLum);
+          ratioElev = compRatio(rgba, outAlpha, elevRgb, elevLum);
         }
-        return [rgb[0], rgb[1], rgb[2], outAlpha];
+        rgba[3] = outAlpha;
+        return rgba;
       }
     } else if (baseRole === ROLE.BORDER) {
       if (C < 0.03) {
@@ -490,8 +495,7 @@ export class ThemeTransformer {
       }
     }
 
-    const rgb = this._applyPostFilter(oklabToRgb255Gamut(outL, outA, outB));
-    return [rgb[0], rgb[1], rgb[2], outAlpha];
+    return this._applyPostFilter(oklabToRgba255Gamut(outL, outA, outB, outAlpha));
   }
 
   _getRoleCache(role) {
@@ -539,6 +543,17 @@ export class ThemeTransformer {
             pm.delete(k);
             this._cacheSize--;
             if (--drop <= 0) break;
+          }
+        }
+        if (drop > 0 && this._cOther.size > 0) {
+          for (const pm of this._cOther.values()) {
+            if (pm === rMap) continue;
+            for (const k of pm.keys()) {
+              pm.delete(k);
+              this._cacheSize--;
+              if (--drop <= 0) break;
+            }
+            if (drop <= 0) break;
           }
         }
       }

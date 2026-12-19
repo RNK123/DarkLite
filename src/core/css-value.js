@@ -646,10 +646,10 @@ function rewriteBoxShadowInternal(trimmed, transformer, onVarUse, opts, thinBarS
   let hasReset = false;
   const state = { hasElevatedDrop: false, hasRing: false };
   const out = new Array(layers.length);
+  const layerOpts = opts ? { ...opts, _shadowColorTransform: null } : { _shadowColorTransform: null };
   for (let i = 0; i < layers.length; i++) {
     const layer = layers[i];
-    const xform = makeBoxShadowColorTransform(layer, thinBarShadow, state);
-    const layerOpts = opts ? { ...opts, _shadowColorTransform: xform } : { _shadowColorTransform: xform };
+    layerOpts._shadowColorTransform = makeBoxShadowColorTransform(layer, thinBarShadow, state);
     const r = rewriteCssValue(layer, ROLE.SHADOW, transformer, onVarUse, layerOpts);
     if (r.changed) changed = true;
     if (r.isReset) hasReset = true;
@@ -798,6 +798,10 @@ export function rewriteScrollbarColor(raw, transformer, onVarUse, opts) {
   return { value: `${t1.value} ${t2.value}`, changed: true, isReset: false };
 }
 
+const SHADOW_PROP_OPTS = { _hasSolidBorder: true };
+let _lastShadowBaseOpts = null;
+let _lastShadowPropOpts = null;
+
 export function transformCustomPropValue(raw, role, transformer, onVarUse = null, opts = null) {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -809,25 +813,25 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
     const parsed = isRgb ? parseBareRgbTriplet(trimmed) : isHsl ? parseBareHslTriplet(trimmed) : parseBareOklchTriplet(trimmed);
     if (parsed) {
       const [r, g, b] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], 1, role);
-      if (isRgb) {
-        const sep = parsed.comma ? ', ' : ' ';
-        return `${Math.round(r)}${sep}${Math.round(g)}${sep}${Math.round(b)}`;
-      }
+      if (isRgb) { const sep = parsed.comma ? ', ' : ' '; return `${Math.round(r)}${sep}${Math.round(g)}${sep}${Math.round(b)}`; }
       const out = formatTriplet(r, g, b, role);
       return isHsl && parsed.comma ? out.replace(/ /g, ', ') : out;
     }
-    if (trimmed.toLowerCase().startsWith('var(')) {
-      const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts);
-      return rw.changed ? rw.value : null;
-    }
+    if (trimmed.toLowerCase().startsWith('var(')) { const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts); return rw.changed ? rw.value : null; }
     return null;
   }
+  if (role <= ROLE.BG_IMG && trimmed.charCodeAt(0) === 35 && trimmed.length <= 9) {
+    const direct = transformer.transformCss(trimmed, role);
+    if (direct !== null) return direct;
+  }
 
-  // Reusable `--shadow-*` custom properties are often composed with rings or applied to bordered
-  // cards/buttons/headers — rewrite their shadow colors cleanly without baking a 1px synthetic rim into the token!
-  const propOpts = role === ROLE.SHADOW
-    ? (opts ? { ...opts, _hasSolidBorder: true } : { _hasSolidBorder: true })
-    : opts;
+  // Reusable `--shadow-*` custom properties: rewrite shadow colors without baking a 1px synthetic rim.
+  let propOpts = opts;
+  if (role === ROLE.SHADOW && !(opts && opts._hasSolidBorder)) {
+    propOpts = !opts ? SHADOW_PROP_OPTS
+      : opts === _lastShadowBaseOpts ? _lastShadowPropOpts
+      : (_lastShadowBaseOpts = opts, _lastShadowPropOpts = { ...opts, _hasSolidBorder: true });
+  }
   const res = rewriteCssValue(trimmed, role, transformer, onVarUse, propOpts);
   return res.changed ? res.value : null;
 }
@@ -850,30 +854,18 @@ export function mightBeColorVarValue(val) {
   if (s.indexOf('#') !== -1) return true;
   if (hasParen) {
     const sl = s.toLowerCase();
-    if (
-      sl.includes('var(') || sl.includes('rgb') || sl.includes('hsl') || sl.includes('okl') ||
-      sl.includes('lab(') || sl.includes('lch(') || sl.includes('hwb(') || sl.includes('color(') ||
-      sl.includes('color-mix(') || sl.includes('light-dark(') || sl.includes('gradient(') || sl.includes('data:image/svg')
-    ) {
-      return true;
-    }
+    if (sl.includes('var(') || sl.includes('rgb') || sl.includes('hsl') || sl.includes('okl') ||
+        sl.includes('lab(') || sl.includes('lch(') || sl.includes('hwb(') || sl.includes('color(') ||
+        sl.includes('color-mix(') || sl.includes('light-dark(') || sl.includes('gradient(') || sl.includes('data:image/svg')) return true;
   }
-  if (((c0 >= 48 && c0 <= 57) || c0 === 46) && !hasParen && !NON_TRIPLET_UNIT_RE.test(s)) {
-    if ((s.indexOf(' ') !== -1 || s.indexOf(',') !== -1) &&
-        (parseBareRgbTriplet(s) || parseBareHslTriplet(s) || parseBareOklchTriplet(s))) {
-      return true;
-    }
-  }
+  if (((c0 >= 48 && c0 <= 57) || c0 === 46) && !hasParen && !NON_TRIPLET_UNIT_RE.test(s) &&
+      (s.indexOf(' ') !== -1 || s.indexOf(',') !== -1) &&
+      (parseBareRgbTriplet(s) || parseBareHslTriplet(s) || parseBareOklchTriplet(s))) return true;
   const hasSpace = s.indexOf(' ') !== -1;
   if (!hasSpace && !hasParen) {
     if (len <= 24) {
       const sl = s.toLowerCase();
-      if (
-        sl === 'transparent' || sl === 'currentcolor' || sl === 'none' ||
-        sl === 'inherit' || sl === 'initial' || sl === 'unset' || getNamedColors().has(sl)
-      ) {
-        return true;
-      }
+      if (sl === 'transparent' || sl === 'currentcolor' || sl === 'none' || sl === 'inherit' || sl === 'initial' || sl === 'unset' || getNamedColors().has(sl)) return true;
     }
     return false;
   }

@@ -250,7 +250,14 @@ export class VarGraph {
    */
   emitCss(transformer, opts = null) {
     this.propagate();
-    const emitOpts = opts ? { ...opts, varGraph: this } : { varGraph: this };
+    let emitOpts;
+    if (!opts) {
+      emitOpts = this._emitOpts || (this._emitOpts = { varGraph: this });
+    } else if (opts.varGraph === this) {
+      emitOpts = opts;
+    } else {
+      emitOpts = { ...opts, varGraph: this };
+    }
     const cacheKey = `${transformer.hash}|${opts && opts.smartIcons ? 1 : 0}`;
     if (cacheKey !== this._cacheKey) {
       this._cacheKey = cacheKey;
@@ -283,6 +290,10 @@ export class VarGraph {
       return outVal;
     };
     let count = 0;
+    const mDef = this._mDef || (this._mDef = []);
+    const mBit = this._mBit || (this._mBit = []);
+    const mVal = this._mVal || (this._mVal = []);
+    const mReset = this._mReset || (this._mReset = []);
 
     for (const [name, list] of this.defs) {
       const mask = this.roles.get(name) || 0;
@@ -336,10 +347,9 @@ export class VarGraph {
       // Multi-definition custom property: evaluate real color mask across all defs so cascade resets
       // (`--bg: transparent`, `--shadow: none`) emit only for genuine color/shadow variables.
       let realMask = 0;
-      const computed = new Array(list.length);
+      let mLen = 0;
       for (let i = 0; i < list.length; i++) {
         const def = list[i];
-        const row = [];
         let lr = null;
         let rem = mask;
         while (rem) {
@@ -348,32 +358,46 @@ export class VarGraph {
           const outVal = evalDefBit(def, bit);
           if (outVal !== null) {
             realMask |= bit;
-            row.push([bit, outVal, false]);
+            mDef[mLen] = i;
+            mBit[mLen] = bit;
+            mVal[mLen] = outVal;
+            mReset[mLen] = 0;
+            mLen++;
           } else if (bit <= ROLE.SHADOW) {
             if (lr === null) lr = def.raw.trim().toLowerCase();
             if (lr === 'transparent' || lr === 'currentcolor') {
-              row.push([bit, lr, false]);
+              mDef[mLen] = i;
+              mBit[mLen] = bit;
+              mVal[mLen] = lr;
+              mReset[mLen] = 0;
+              mLen++;
             } else if (lr === 'none' || lr === 'inherit' || lr === 'initial' || lr === 'unset') {
-              row.push([bit, lr, true]);
+              mDef[mLen] = i;
+              mBit[mLen] = bit;
+              mVal[mLen] = lr;
+              mReset[mLen] = 1;
+              mLen++;
             }
           }
         }
-        computed[i] = row;
       }
 
-      for (let i = 0; i < list.length; i++) {
-        const def = list[i];
-        const row = computed[i];
+      for (let k = 0; k < mLen; ) {
+        const idx = mDef[k];
+        const def = list[idx];
+        const imp = def.important ? '!important' : '';
         let declStr = '';
-        for (let r = 0; r < row.length; r++) {
-          const item = row[r];
-          if (item[2] && (realMask & item[0]) === 0) continue;
-          declStr += `${shadowVarName(name, item[0])}:${item[1]}${def.important ? '!important' : ''};`;
-          count++;
+        while (k < mLen && mDef[k] === idx) {
+          if (!mReset[k] || (realMask & mBit[k]) !== 0) {
+            declStr += `${shadowVarName(name, mBit[k])}:${mVal[k]}${imp};`;
+            count++;
+          }
+          k++;
         }
         if (declStr) pushGroup(def, declStr);
       }
     }
+    if (mVal.length > 0) mVal.length = 0;
 
     this.varCount = count;
     this.dirty = false;

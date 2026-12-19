@@ -92,6 +92,8 @@ export const curtainMethods = {
       const early = hasEarlyDarkHint(this.doc, this.win);
       if (early.isDark) return { kind: 'dark', reason: early.reason };
 
+      let preRootCs = null;
+      let preBodyCs = null;
       if (!force) {
         if (!this.doc.body) return { kind: 'wait' };
         if (this._hasPendingHeadStylesheets()) return { kind: 'wait' };
@@ -102,8 +104,10 @@ export const curtainMethods = {
         if (this.doc.body.childElementCount === 0) {
           let hasExplicitBg = false;
           try {
-            const bbg = this.win.getComputedStyle(this.doc.body).backgroundColor;
-            const rbg = this.win.getComputedStyle(this.doc.documentElement).backgroundColor;
+            preBodyCs = this.win.getComputedStyle(this.doc.body);
+            preRootCs = this.win.getComputedStyle(this.doc.documentElement);
+            const bbg = preBodyCs.backgroundColor;
+            const rbg = preRootCs.backgroundColor;
             hasExplicitBg = (!!bbg && bbg !== 'rgba(0, 0, 0, 0)' && bbg !== 'transparent') ||
               (!!rbg && rbg !== 'rgba(0, 0, 0, 0)' && rbg !== 'transparent');
           } catch {}
@@ -113,8 +117,8 @@ export const curtainMethods = {
 
       if (this.doc.body) {
         const darkCheck = this.inlineEngine
-          ? this.inlineEngine.withOriginalRoot(this.doc, () => isPageNativelyDark(this.doc, this.win))
-          : isPageNativelyDark(this.doc, this.win);
+          ? this.inlineEngine.withOriginalRoot(this.doc, () => isPageNativelyDark(this.doc, this.win, preRootCs, preBodyCs))
+          : isPageNativelyDark(this.doc, this.win, preRootCs, preBodyCs);
         if (darkCheck.isDark) return { kind: 'dark', reason: darkCheck.reason };
         if (!force && darkCheck.uncertain && this.doc.readyState === 'loading') return { kind: 'wait' };
         return { kind: 'light', checked: !darkCheck.uncertain };

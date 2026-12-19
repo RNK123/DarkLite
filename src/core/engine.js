@@ -160,6 +160,7 @@ export class DarkLiteEngine {
       remoteMs: 0,
       sheetsTotal: 0,
       sheetsCached: 0,
+      sheetsCacheable: 0,
       sheetsCrossOrigin: 0,
       sheetsFailed: 0,
       rulesScanned: 0,
@@ -571,13 +572,14 @@ export class DarkLiteEngine {
   }
 
   _recomputeDeltaMetrics() {
-    let total = 0, rewritten = 0, skipped = 0, cached = 0, xorigin = 0, bytes = 0;
+    let total = 0, rewritten = 0, skipped = 0, cached = 0, cacheable = 0, xorigin = 0, bytes = 0;
     for (let i = 0; i < this.orderedEntries.length; i++) {
       const e = this.orderedEntries[i];
       total += e.stats.totalRules;
       rewritten += e.stats.rewrittenRules;
       skipped += e.stats.skippedRules;
       if (e.cached) cached++;
+      if (e.cacheable) cacheable++;
       if (e.crossOrigin) xorigin++;
       bytes += (e.cssBytes || (e.css ? e.css.length : 0)) + (e.appendBytes || 0);
       for (let j = 0; j < e.importSheets.length; j++) {
@@ -587,6 +589,7 @@ export class DarkLiteEngine {
     bytes += this._lastVarCss ? this._lastVarCss.length : 0;
     this.metrics.sheetsTotal = this.orderedEntries.length;
     this.metrics.sheetsCached = cached;
+    this.metrics.sheetsCacheable = cacheable;
     this.metrics.sheetsCrossOrigin = xorigin;
     this.metrics.rulesScanned = total;
     this.metrics.rulesRewritten = rewritten;
@@ -854,6 +857,7 @@ Object.assign(DarkLiteEngine.prototype, curtainMethods, domMethods, {
   _attachDocumentSheets(...a) { this._ensureSheetMixin(); return this._attachDocumentSheets(...a); },
   _detachDocumentSheets(...a) { this._ensureSheetMixin(); return this._detachDocumentSheets(...a); },
   _commitAdoptedOrder(...a) { this._ensureSheetMixin(); return this._commitAdoptedOrder(...a); },
+  _scheduleAdoptedCommit(...a) { this._ensureSheetMixin(); return this._scheduleAdoptedCommit(...a); },
   _syncAllDocumentSheets(...a) { this._ensureSheetMixin(); return this._syncAllDocumentSheets(...a); },
   _syncBaseLayerName(...a) { this._ensureSheetMixin(); return this._syncBaseLayerName(...a); },
   _compileEntry(...a) { this._ensureSheetMixin(); return this._compileEntry(...a); },
@@ -867,6 +871,7 @@ Object.assign(DarkLiteEngine.prototype, curtainMethods, domMethods, {
   _getRemoteRawCache(...a) { this._ensureRemoteMixin(); return this._getRemoteRawCache(...a); },
   _setRemoteCompiledCache(...a) { this._ensureRemoteMixin(); return this._setRemoteCompiledCache(...a); },
   _takeRemoteCompiled(...a) { this._ensureRemoteMixin(); return this._takeRemoteCompiled(...a); },
+  _takeRemoteCompiledRec(...a) { this._ensureRemoteMixin(); return this._takeRemoteCompiledRec(...a); },
   _prefetchRemoteUrl(...a) { this._ensureRemoteMixin(); return this._prefetchRemoteUrl(...a); },
   _watchStylesheetLink(...a) { this._ensureRemoteMixin(); return this._watchStylesheetLink(...a); },
   _readStorageDeltaStore(...a) { this._ensureRemoteMixin(); return this._readStorageDeltaStore(...a); },

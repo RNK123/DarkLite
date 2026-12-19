@@ -100,8 +100,8 @@ export const inlineControlMethods = {
     return lum > minLum && spread < maxSpread;
   },
 
-  _hasLightNeutralSvgIcon(el, minLum = 0.62, maxSpread = 28) {
-    const svgs = el.querySelectorAll ? el.querySelectorAll('svg') : [];
+  _hasLightNeutralSvgIcon(el, minLum = 0.62, maxSpread = 28, firstSvg = null) {
+    const svgs = firstSvg ? [firstSvg] : (el.querySelectorAll ? el.querySelectorAll('svg') : []);
     for (let i = 0; i < Math.min(svgs.length, 3); i++) {
       const svg = svgs[i];
       let scs;
@@ -123,7 +123,7 @@ export const inlineControlMethods = {
     return false;
   },
 
-  _readControlFgIsLightNeutral(el, hasText, hasSvgIcon, minLum, maxSpread) {
+  _readControlFgIsLightNeutral(el, hasText, hasSvgIcon, minLum, maxSpread, firstSvg = null) {
     const view = getElWin(el);
     let cs;
     try { cs = view.getComputedStyle(el); } catch { return false; }
@@ -142,12 +142,23 @@ export const inlineControlMethods = {
       return false;
     }
     if (hasSvgIcon) {
-      return this._hasLightNeutralSvgIcon(el, minLum, maxSpread);
+      return this._hasLightNeutralSvgIcon(el, minLum, maxSpread, firstSvg);
     }
     return false;
   },
 
-  _getOriginalAncestorSurfaceLum(el) {
+  _detectNativeBaseCanvas(el) {
+    try {
+      const doc = (el && el.ownerDocument) || document, win = doc.defaultView || window;
+      const pDark = !!(win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches);
+      const r = doc.documentElement ? win.getComputedStyle(doc.documentElement) : null, b = doc.body ? win.getComputedStyle(doc.body) : null;
+      const cs = ((r && r.colorScheme) || '') + ' ' + ((b && b.colorScheme) || '');
+      if (/\bonly\s+dark\b|^\s*dark\s*$/i.test(cs) || (pDark && /\bdark\b/i.test(cs))) return [18, 18, 18];
+    } catch {}
+    return [255, 255, 255];
+  },
+
+  _getOriginalAncestorSurfaceLum(el, preBaseCanvas = null) {
     // Called inside `withoutOwnSheets()` so DarkLite CSS sheets are detached.
     // Walk up ancestors to composite their original (pre-DarkLite) background colors.
     const layers = [];
@@ -186,21 +197,7 @@ export const inlineControlMethods = {
       p = p.parentElement;
       depth++;
     }
-    if (!baseCanvas) {
-      let isNativeDarkCanvas = false;
-      try {
-        const doc = el.ownerDocument || document;
-        const win = doc.defaultView || window;
-        const pDark = !!(win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches);
-        const rootCs = doc.documentElement ? win.getComputedStyle(doc.documentElement) : null;
-        const bodyCs = doc.body ? win.getComputedStyle(doc.body) : null;
-        const cs = ((rootCs && rootCs.colorScheme) || '') + ' ' + ((bodyCs && bodyCs.colorScheme) || '');
-        if (/\bonly\s+dark\b|^\s*dark\s*$/i.test(cs) || (pDark && /\bdark\b/i.test(cs))) {
-          isNativeDarkCanvas = true;
-        }
-      } catch {}
-      baseCanvas = isNativeDarkCanvas ? [18, 18, 18] : [255, 255, 255];
-    }
+    if (!baseCanvas) baseCanvas = preBaseCanvas || this._detectNativeBaseCanvas(el);
     let r = baseCanvas[0], g = baseCanvas[1], b = baseCanvas[2];
     for (let i = layers.length - 1; i >= 0; i--) {
       const a = layers[i][3];
@@ -236,7 +233,8 @@ export const inlineControlMethods = {
     if (rect.height < 8 || rect.height > 84 || rect.width < 8 || rect.width > maxW) return null;
 
     const hasText = !!(el.textContent && el.textContent.trim().length > 0);
-    const hasSvgIcon = !hasText && !!(el.querySelector && el.querySelector('svg'));
+    const svgEl = !hasText && el.querySelector ? el.querySelector('svg') : null;
+    const hasSvgIcon = !!svgEl;
     const isSolidBadge =
       !hasText &&
       !hasSvgIcon &&
@@ -255,9 +253,16 @@ export const inlineControlMethods = {
         const ir = imgs[i].getBoundingClientRect ? imgs[i].getBoundingClientRect() : null;
         if (ir && (ir.width > 48 || ir.height > 48)) return null;
       }
-      if (el.querySelectorAll('div,p,section,article,ul,li').length > 6) return null;
+      let bc = 0;
+      const st = el.firstElementChild ? [el.firstElementChild] : [];
+      while (st.length > 0) {
+        const cur = st.pop(), t = cur.tagName;
+        if ((t === 'DIV' || t === 'P' || t === 'SECTION' || t === 'ARTICLE' || t === 'UL' || t === 'LI') && ++bc > 6) return null;
+        if (cur.nextElementSibling) st.push(cur.nextElementSibling);
+        if (cur.firstElementChild) st.push(cur.firstElementChild);
+      }
     }
-    return { hasText, hasSvgIcon, isSolidBadge };
+    return { hasText, hasSvgIcon, isSolidBadge, svgEl };
   },
 
   _invCtrlInlineColorSig(el) {
@@ -798,6 +803,7 @@ export const inlineControlMethods = {
           }
 
           const confirmedBorder = new Array(verifyList.length).fill(false);
+          const batchBaseCanvas = verifyList.length > 0 ? this._detectNativeBaseCanvas(verifyList[0].el) : [255, 255, 255];
           for (let i = 0; i < verifyList.length; i++) {
             const item = verifyList[i];
             const el = item.el;
@@ -810,11 +816,11 @@ export const inlineControlMethods = {
             const obgSpread = Math.max(obg[0], obg[1], obg[2]) - Math.min(obg[0], obg[1], obg[2]);
             if (obgLum >= 0.095 || obgSpread >= 26) continue;
 
-            if (item.isSolidBadge || this._readControlFgIsLightNeutral(el, item.hasText, item.hasSvgIcon, 0.62, 28)) {
+            if (item.isSolidBadge || this._readControlFgIsLightNeutral(el, item.hasText, item.hasSvgIcon, 0.62, 28, item.svgEl)) {
               // Only invert monochrome dark controls that originally sat on a LIGHT surrounding surface.
               // Dark buttons inside dark popovers/cards/iframes (e.g. Google Account Switcher in Gmail)
               // are already dark-mode surfaces and must NEVER be flipped to bright `#d6d8da` pills!
-              if (this._getOriginalAncestorSurfaceLum(el) >= 0.30) {
+              if (this._getOriginalAncestorSurfaceLum(el, batchBaseCanvas) >= 0.30) {
                 confirmed[i] = true;
                 const bStyle = ocs.borderTopStyle;
                 if (bStyle && bStyle !== 'none' && bStyle !== 'hidden') {

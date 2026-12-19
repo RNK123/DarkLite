@@ -140,11 +140,12 @@ export const shadowMethods = {
           if (!this._shadowWatchedLinks) this._shadowWatchedLinks = new WeakSet();
           if (!this._shadowWatchedLinks.has(el)) {
             this._shadowWatchedLinks.add(el);
+            const signal = this._listenerAbort ? this._listenerAbort.signal : undefined;
             el.addEventListener('load', () => {
               if (!this.active || this.mode !== 'dynamic') return;
               rec.settled = false;
               this.notifyShadowRoot(sr);
-            }, { once: true });
+            }, signal ? { once: true, signal } : { once: true });
           }
         }
       } else if (tag !== 'STYLE' && tag !== 'style' && tag !== 'SCRIPT') {
@@ -416,10 +417,6 @@ export const shadowMethods = {
       }
     }
     rec.settled = true;
-
-    if (!skipElementWalk && sr.nodeType !== 11) {
-      this._scheduleUiIconScan(sr);
-    }
   },
 
   _fetchShadowRemoteUrl(sr, rec, url) {

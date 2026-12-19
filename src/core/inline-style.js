@@ -36,6 +36,11 @@ const NON_BAR_TAGS = new Set([
   'IMG', 'VIDEO', 'CANVAS', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'FORM', 'HR',
 ]);
 const INLINE_BAR_TAGS = new Set(['SPAN', 'I', 'EM', 'B', 'DIV']);
+function parsePx(v) {
+  if (!v) return 0;
+  const m = v.trim().match(/^(\d*\.?\d+)px$/i);
+  return m ? parseFloat(m[1]) : 0;
+}
 // Geometry/animation/layout inline custom properties (Radix poppers/tooltips, Floating UI, Tailwind transforms/enter/exit)
 // that never hold colors when unreferenced by any stylesheet color rule in `varGraph.roles`.
 const NON_COLOR_INLINE_VAR_RE =
@@ -464,11 +469,6 @@ export const inlineStyleMethods = {
     if (/\bw-[2-6]\b/.test(cls) && /\bh-[2-6]\b/.test(cls)) return true;
     const bgImg = style.getPropertyValue('background-image') || '';
     if (bgImg.indexOf('repeating-') !== -1) {
-      const parsePx = (v) => {
-        if (!v) return 0;
-        const m = v.trim().match(/^(\d*\.?\d+)px$/i);
-        return m ? parseFloat(m[1]) : 0;
-      };
       const wInline = parsePx(style.getPropertyValue('width'));
       const hInline = parsePx(style.getPropertyValue('height'));
       if (wInline > 0 && hInline > 0) {
@@ -489,11 +489,6 @@ export const inlineStyleMethods = {
     if (el.childElementCount > 0) return false;
     if (el.textContent && el.textContent.trim().length > 0) return false;
 
-    const parsePx = (v) => {
-      if (!v) return 0;
-      const m = v.trim().match(/^(\d*\.?\d+)px$/i);
-      return m ? parseFloat(m[1]) : 0;
-    };
     const wInline = parsePx(style.getPropertyValue('width'));
     const hInline = parsePx(style.getPropertyValue('height'));
     // Fast-path inline dimensions without touching layout!

@@ -41,15 +41,8 @@ const SUBTREE_OBSERVE_ATTRS = [
 const THEME_CLASS_HINT_RE = /(?:dark|light|night|day|theme|mode|scheme|dim|oled|amoled|contrast|skin-|cds--g|invert)/i;
 const THEME_STYLE_HINT_RE = /(?:background|color-scheme)/i;
 
-function isInteractiveControlEl(el) {
-  if (INTERACTIVE_CONTROL_TAGS.has(el.tagName)) return true;
-  const role = el.getAttribute('role');
-  if (role && INTERACTIVE_ROLES.has(role)) return true;
-  return el.getAttribute('data-dl-inv-ctrl') === '1';
-}
-
-function isInteractiveChromeEl(el) {
-  if (INTERACTIVE_CHROME_TAGS.has(el.tagName)) return true;
+function isInteractiveEl(el, includeChrome) {
+  if ((includeChrome ? INTERACTIVE_CHROME_TAGS : INTERACTIVE_CONTROL_TAGS).has(el.tagName)) return true;
   const role = el.getAttribute('role');
   if (role && INTERACTIVE_ROLES.has(role)) return true;
   return el.getAttribute('data-dl-inv-ctrl') === '1';
@@ -57,8 +50,11 @@ function isInteractiveChromeEl(el) {
 
 function classChangedThemeToken(oldVal, newVal) {
   if (oldVal === newVal) return false;
-  const a = (oldVal || '').split(/\s+/).filter(Boolean);
-  const b = (newVal || '').split(/\s+/).filter(Boolean);
+  const o = oldVal || '';
+  const n = newVal || '';
+  if (!THEME_CLASS_HINT_RE.test(o) && !THEME_CLASS_HINT_RE.test(n)) return false;
+  const a = o.split(/\s+/).filter(Boolean);
+  const b = n.split(/\s+/).filter(Boolean);
   const sa = new Set(a);
   const sb = new Set(b);
   for (let i = 0; i < a.length; i++) {
@@ -355,6 +351,7 @@ export const domMethods = {
     if (!this.rootThemeObserver) {
       this.rootThemeObserver = new MutationObserver((muts) => {
         let recheckTheme = false;
+      let sawRemoved = false;
         let rootReplaced = false;
         for (let i = 0; i < muts.length; i++) {
           const m = muts[i];
@@ -450,6 +447,7 @@ export const domMethods = {
 
     this.domObserver = new MutationObserver((muts) => {
       let recheckTheme = false;
+      let sawRemoved = false;
       let uiScanTargets = null;
       let uiControlTargets = null;
       const isProbing = this.status === 'probing';
@@ -510,7 +508,7 @@ export const domMethods = {
                   this.inlineEngine.invCtrlEls &&
                   this.inlineEngine.invCtrlEls.size > 0 &&
                   el.childElementCount > 0 &&
-                  !isInteractiveChromeEl(el) &&
+                  !isInteractiveEl(el, true) &&
                   typeof el.querySelector === 'function' &&
                   !!el.querySelector('[data-dl-inv-ctrl="1"]');
                 if (!hasInvChild) continue;
@@ -520,7 +518,7 @@ export const domMethods = {
             let skipBackdrops = false;
             if (isVisAttr) {
               scope = el;
-            } else if (isSelAttr || isInteractiveChromeEl(el)) {
+            } else if (isSelAttr || isInteractiveEl(el, true)) {
               const parent = el.parentElement;
               const role = el.getAttribute('role');
               // Never widen single option/menuitem hover or large list/grid mutations (> 16 siblings)
@@ -542,7 +540,7 @@ export const domMethods = {
               // Fast shallow ancestor walk (max 4 levels) — match interactive controls only, never widen to <header>/<nav>!
               let p = el.parentElement;
               for (let depth = 0; p && depth < 4; depth++, p = p.parentElement) {
-                if (isInteractiveControlEl(p)) { scope = p; break; }
+                if (isInteractiveEl(p, false)) { scope = p; break; }
               }
               skipBackdrops = true;
             }
@@ -678,9 +676,10 @@ export const domMethods = {
               this.pendingSheetSync = true;
             }
           }
-          if (m.removedNodes.length > 0 && ((this.childEngines?.size > 0) || (this.pendingIframeObservers?.size > 0))) this._pruneDetachedIframes();
+          if (m.removedNodes.length > 0) sawRemoved = true;
         }
       }
+      if (sawRemoved && ((this.childEngines?.size > 0) || (this.pendingIframeObservers?.size > 0))) this._pruneDetachedIframes();
 
       if (isProbing && recheckTheme) {
         // Synchronous immediate check inside MutationObserver microtask (0 ms — BEFORE first paint!)

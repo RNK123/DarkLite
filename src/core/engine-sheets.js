@@ -83,7 +83,7 @@ export const sheetMethods = {
   _ensureOverlaySheet() {
     if (this.overlaySheet || !this.transformer || !this.active || this.mode !== 'dynamic') return;
     this.overlaySheet = this._makeSheet(buildOverlayCss(this.transformer, !!this.transformer.theme.smartIcons), 'overlay');
-    if (!this._inWithoutOwn) this._commitAdoptedOrder();
+    if (!this._inWithoutOwn) this._scheduleAdoptedCommit();
   },
 
   _getOwnedDocSheets() {
@@ -182,7 +182,21 @@ export const sheetMethods = {
 
   _commitAdoptedOrder() {
     if (!this.active || this.mode !== 'dynamic') return;
+    this._adoptedCommitQueued = false;
     this._attachDocumentSheets(this._getOwnedDocSheets());
+  },
+
+  _scheduleAdoptedCommit() {
+    if (!this.active || this.mode !== 'dynamic') return;
+    if (this._hasActiveVeil()) {
+      this._commitAdoptedOrder();
+      return;
+    }
+    if (this._adoptedCommitQueued) return;
+    this._adoptedCommitQueued = true;
+    queueMicrotask(() => {
+      if (this._adoptedCommitQueued) this._commitAdoptedOrder();
+    });
   },
 
   _collectSourceSheets() {
@@ -435,10 +449,11 @@ export const sheetMethods = {
 
       // Fast path for same-origin external `<link>` stylesheets (>= 80 rules): reuse cached delta + exported var defs
       // from sessionStorage across same-tab navigations and reloads (0 CSSOM crossings, ~1ms vs ~95ms!).
-      const canLocalCache = !isStyleOwner && !!src.href && !forceFull && !this._isRetheming && newLen >= 80 && !this._forcedColors && !this.isSubframe && !!this.themeHash;
-      const priorSeenMask = (opts && opts.seen) ? (readSeenMask(opts.seen) & 383) : 0;
-      if (canLocalCache) {
-        const cachedLocal = this._readSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, priorSeenMask);
+      const canLocalRead = !isStyleOwner && !!src.href && !forceFull && newLen >= 80 && !this._forcedColors && !this.isSubframe && !!this.themeHash;
+      const canLocalWrite = canLocalRead && !this._isRetheming;
+      if (canLocalRead) {
+        entry.cacheable = true;
+        const cachedLocal = this._readSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia);
         if (cachedLocal) {
           if (cachedLocal.d && cachedLocal.d.length > 0) {
             this.varGraph.importSheetDefs(entry.id, cachedLocal.d);
@@ -509,24 +524,14 @@ export const sheetMethods = {
       entry.cssBytes = res.css.length;
       // Avoid retaining huge delta CSS strings in JS heap when Constructable Stylesheets + appendSheet handle incremental inserts
       entry.css = (this.useAdopted && res.css.length > 16384) ? '' : res.css;
-      if (res.css) {
-        if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(res.css, 's' + entry.id);
-        else updateStyleSheet(entry.deltaSheet, res.css);
-      } else if (entry.deltaSheet) {
-        updateStyleSheet(entry.deltaSheet, '');
-      }
-      if (entry.appendSheet) {
-        updateStyleSheet(entry.appendSheet, '');
-        entry.appendCss = '';
-        entry.appendBytes = 0;
-        entry.appendRuleCount = 0;
-      }
+      this._setEntryDelta(entry, res.css, 's');
+      this._clearAppendSheet(entry);
 
       entry.emittedBgImgNone = !!(res.css && res.css.indexOf('background-image:none') !== -1);
-      if (canLocalCache && res.crossOriginImports.length === 0 && !(res.stats && res.stats.hasLossyShorthand)) {
+      if (canLocalWrite && res.crossOriginImports.length === 0 && !(res.stats && res.stats.hasLossyShorthand)) {
         const defs = this.varGraph.exportSheetDefs(entry.id);
         const sm = opts && opts.seen ? readSeenMask(opts.seen) : 0;
-        this._writeSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, priorSeenMask, res.css, defs, entry.firstLayer, sm, res.stats);
+        this._writeSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, 0, res.css, defs, entry.firstLayer, sm, res.stats);
       }
 
       // Queue any cross-origin @import rules found inside a same-origin sheet
@@ -542,6 +547,7 @@ export const sheetMethods = {
           entry.remoteRequested = true;
           return false;
         }
+        entry.cacheable = true;
         if (!entry.remoteRequested) {
           entry.remoteRequested = true;
           // Fast path 0: 0-ms synchronous consume if SW precompiled CSS was prefetched!
@@ -560,7 +566,9 @@ export const sheetMethods = {
             entry.cached = true;
             if (precompiled) this._setEntryDelta(entry, precompiled, 'r');
             this._syncBaseLayerName();
-            this._writeSessionRemoteDelta(src.href, this.themeHash, precompiled, '', false);
+            if (!this._readSessionRemoteDelta(src.href, this.themeHash)) {
+              this._writeSessionRemoteDelta(src.href, this.themeHash, precompiled, '', false);
+            }
             return true;
           }
           // Fast path 1: 0-ms synchronous compile if prefetched raw CSS is already in memory!
@@ -581,12 +589,10 @@ export const sheetMethods = {
             entry.css = (this.useAdopted && instantCss.length > 16384 && !cachedRec.hv) ? '' : instantCss;
             entry.firstLayer = extractFirstLayerFromCss(instantCss);
             entry.cached = true;
-            if (instantCss) {
-              if (!entry.deltaSheet) entry.deltaSheet = this._makeSheet(instantCss, 'r' + entry.id);
-              else updateStyleSheet(entry.deltaSheet, instantCss);
-            }
+            if (instantCss) this._setEntryDelta(entry, instantCss, 'r');
             if (!cachedRec.hv && !cachedRec.stale) return true; // Fresh standalone sheet: 100% done synchronously!
             // If sheet defines CSS vars or cache is stale, refresh silently in background without engaging veil
+            entry._sessionHitRefresh = true;
             this._fetchAndCompileRemote(entry, src.href, false);
             return true;
           }
@@ -629,7 +635,7 @@ export const sheetMethods = {
     if (css === this._lastVarCss) return;
     this._lastVarCss = css;
     updateStyleSheet(this.varSheet, css);
-    if (!skipCommit) this._commitAdoptedOrder();
+    if (!skipCommit) this._scheduleAdoptedCommit();
   },
 
   _buildShadowBaseCss() {

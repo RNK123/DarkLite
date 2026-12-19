@@ -306,15 +306,15 @@ function sampleVisibleTextLum(doc, win, candidates, viewportCanvas) {
  * Determine whether the document is natively rendered in dark mode.
  * MUST be invoked while DarkLite's own stylesheets/curtain are temporarily NOT affecting computed styles.
  */
-export function isPageNativelyDark(doc, win) {
+export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null) {
   const root = doc.documentElement;
   if (!root) return { isDark: false, reason: 'no-root' };
 
   const body = doc.body;
   const prefersDark = !!(win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches);
   const metaScheme = getMetaColorScheme(doc);
-  const rootCs = win.getComputedStyle(root);
-  const bodyCs = body ? win.getComputedStyle(body) : null;
+  const rootCs = preRootCs || win.getComputedStyle(root);
+  const bodyCs = body ? (preBodyCs || win.getComputedStyle(body)) : null;
 
   // Does browser paint Canvas dark natively on unstyled root?
   const browserCanvasDark =
@@ -363,11 +363,14 @@ export function isPageNativelyDark(doc, win) {
   // If body explicitly paints an opaque bright background (> 0.45) and no dark SPA shell wraps it,
   // exit immediately without calling getBoundingClientRect() or elementFromPoint()!
   const explicitAttr = hasExplicitDarkAttr(root, body, prefersDark);
+  let cachedShellSurf = null;
+  let cachedShellEl = null;
   if (hasExplicitBodyBg && bodyLum > 0.45 && !explicitAttr) {
     const spaShell = doc.querySelector(SPA_SHELL_SEL);
     if (!spaShell) return { isDark: false, reason: 'light-body-fast' };
-    const surf = findPrimaryShellSurface(spaShell, win, effBody);
-    if (relativeLuminance(surf.bg[0], surf.bg[1], surf.bg[2]) > 0.20) {
+    cachedShellEl = spaShell;
+    cachedShellSurf = findPrimaryShellSurface(spaShell, win, effBody);
+    if (relativeLuminance(cachedShellSurf.bg[0], cachedShellSurf.bg[1], cachedShellSurf.bg[2]) > 0.20) {
       return { isDark: false, reason: 'light-body-fast' };
     }
   }
@@ -376,7 +379,7 @@ export function isPageNativelyDark(doc, win) {
   let spaShellDark = false;
   const shell = doc.querySelector('main, [role="main"], ' + SPA_SHELL_SEL);
   if (shell) {
-    const surf = findPrimaryShellSurface(shell, win, effBody);
+    const surf = (shell === cachedShellEl && cachedShellSurf) ? cachedShellSurf : findPrimaryShellSurface(shell, win, effBody);
     const sLum = relativeLuminance(surf.bg[0], surf.bg[1], surf.bg[2]);
     if (sLum < 0.13) {
       const rect = surf.el.getBoundingClientRect();
@@ -399,6 +402,7 @@ export function isPageNativelyDark(doc, win) {
   const unstyledCanvas = !hasExplicitRootBg && !hasExplicitBodyBg;
   let viewportHitCount = 0;
   let viewportDarkHits = 0;
+  const bgCache = new Map();
   if (bodyLum < 0.25 || spaShellDark || explicitAttr || unstyledCanvas) {
     const vw = win.innerWidth || 0;
     const vh = win.innerHeight || 0;
@@ -409,7 +413,8 @@ export function isPageNativelyDark(doc, win) {
         if (hit && hit !== root && hit.tagName !== 'IMG' && hit.tagName !== 'VIDEO' && hit.tagName !== 'CANVAS' && hit.tagName !== 'IFRAME' && hit.tagName !== 'OBJECT' && hit.tagName !== 'EMBED') {
           if (hit !== body) {
             viewportHitCount++;
-            const hbg = getEffectiveBg(hit, win, viewportCanvas);
+            let hbg = bgCache.get(hit);
+            if (!hbg) { hbg = getEffectiveBg(hit, win, viewportCanvas); bgCache.set(hit, hbg); }
             if (relativeLuminance(hbg[0], hbg[1], hbg[2]) < 0.14) viewportDarkHits++;
           }
           if (!candidates.includes(hit)) candidates.push(hit);
@@ -426,7 +431,7 @@ export function isPageNativelyDark(doc, win) {
   for (let i = 0; i < candidates.length; i++) {
     const el = candidates[i];
     if (!el) continue;
-    const bg = getEffectiveBg(el, win, viewportCanvas);
+    const bg = bgCache.get(el) || getEffectiveBg(el, win, viewportCanvas);
     const lum = relativeLuminance(bg[0], bg[1], bg[2]);
     const w = el === body ? 2.2 : (el.tagName === 'MAIN' || el.tagName === 'ARTICLE' ? 2.2 : 1.0);
     lumSum += lum * w;

@@ -354,7 +354,7 @@ export const inlineBackdropMethods = {
       if (t === backdropEl) continue;
       if (requirePaintAbove && backdropEl.contains && backdropEl.contains(t)) continue;
       const tag = t.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IMG' || tag === 'PICTURE' || tag === 'CANVAS' || tag === 'DEFS' || tag === 'CLIPPATH' || tag === 'MASK') {
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IMG' || tag === 'PICTURE' || tag === 'CANVAS' || tag === 'DEFS' || tag === 'CLIPPATH' || tag === 'MASK' || tag === 'PATH' || tag === 'RECT' || tag === 'CIRCLE' || tag === 'LINE' || tag === 'POLYLINE' || tag === 'POLYGON' || tag === 'G') {
         continue;
       }
 
@@ -468,6 +468,20 @@ export const inlineBackdropMethods = {
       const n = nodes[i];
       if (n.closest && n.closest('mask,clipPath,pattern')) continue;
       const isStop = n.tagName.toLowerCase() === 'stop';
+      let nr = null;
+      let nArea = 0;
+      let inter = 0;
+      if (!isStop && n.getBoundingClientRect) {
+        nr = n.getBoundingClientRect();
+        nArea = nr.width * nr.height;
+        if (nArea < 16) continue;
+        if (union) {
+          const ix = Math.max(0, Math.min(nr.right, union[2]) - Math.max(nr.left, union[0]));
+          const iy = Math.max(0, Math.min(nr.bottom, union[3]) - Math.max(nr.top, union[1]));
+          inter = ix * iy;
+          if (inter <= 0) continue;
+        }
+      }
       let raw = isStop
         ? (n.getAttribute('stop-color') || (n.style && n.style.stopColor) || '')
         : (n.getAttribute('fill') || (n.style && n.style.fill) || '');
@@ -479,16 +493,9 @@ export const inlineBackdropMethods = {
           lc = raw.trim().toLowerCase();
         } catch {}
       }
-      if (!isStop && n.getBoundingClientRect) {
-        const nr = n.getBoundingClientRect();
-        const nArea = nr.width * nr.height;
-        if (nArea < 16) continue;
+      if (!isStop && nr) {
         // Check if this shape actually overlaps the text region (ignores tiny corner chips/icons inside a transparent SVG!)
         if (union) {
-          const ix = Math.max(0, Math.min(nr.right, union[2]) - Math.max(nr.left, union[0]));
-          const iy = Math.max(0, Math.min(nr.bottom, union[3]) - Math.max(nr.top, union[1]));
-          const inter = ix * iy;
-          if (inter <= 0) continue;
           if (lc && lc.startsWith('url(')) {
             if (inter >= uArea * 0.25 && !isTransparentSvgPatternUrl(svg, lc)) hasGradientBackdropShape = true;
             continue;
@@ -601,11 +608,11 @@ export const inlineBackdropMethods = {
       }
     });
 
+    // Read phase: evaluate all candidates before mutating styles (prevents forced reflows per card/backdrop)
+    const pendingWrites = [];
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i];
-      let darkCount = 0;
-      let validCount = 0;
-      let minOrigLum = 1;
+      let darkCount = 0, validCount = 0, minOrigLum = 1;
       const eligibleEls = [];
       for (let j = 0; j < c.textEls.length; j++) {
         const el = c.textEls[j];
@@ -623,39 +630,33 @@ export const inlineBackdropMethods = {
       if (c.knownBright) {
         if (validCount > 0 && minOrigLum >= 0.55) continue;
         if (eligibleEls.length === 0) continue;
-        if (c.kind === 'canvas') {
-          applyBackdropFilterClause(this, c.el, CANVAS_DARK_FILTER);
-        } else {
-          this._applyBackdropDimFilter(c.el);
-          this._markOnLight(eligibleEls, c.el);
-        }
+        pendingWrites.push({ op: c.kind === 'canvas' ? 'canvas' : 'dim', el: c.el, els: eligibleEls });
       } else if (c.kind === 'bg') {
         if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
           if (this.probeImage && c.bgUrl && /^https?:\/\//i.test(c.bgUrl)) {
-            // Pixel-verify CSS background-image via OffscreenCanvas before forcing dark ink
-            // (prevents transparent decorative PNGs over darkened cards from creating black-on-black text!)
-            this._probeRemoteBackdrop(c.el, eligibleEls, c.region, c.bgUrl, c.bgImg);
+            pendingWrites.push({ op: 'probeBg', c, els: eligibleEls });
           } else if (!this.probeImage && c.isCoverBg && !/data:image\/svg|\.svg(?:[?#")']|$)/i.test(c.bgImg)) {
-            this._applyBgImageScrim(c.el, c.bgImg, 0.12);
-            this._markOnLight(eligibleEls, c.el);
+            pendingWrites.push({ op: 'scrim', c, els: eligibleEls });
           }
         }
       } else if (c.kind === 'img') {
         if (this.probeImage && !this.probedRemoteBackdrops.has(c.el) && eligibleEls.length > 0 && (validCount === 0 || darkCount / validCount >= 0.5 || minOrigLum < 0.55)) {
-          // Always pixel-verify cross-origin raster backdrops via OffscreenCanvas (checks opaqueRatio >= 0.28 && meanLum >= 0.32)
-          this._probeRemoteBackdrop(c.el, eligibleEls, c.region);
+          pendingWrites.push({ op: 'probeImg', c, els: eligibleEls });
         } else if (!this.probeImage && validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
-          this._applyBackdropDimFilter(c.el);
-          this._markOnLight(eligibleEls, c.el);
+          pendingWrites.push({ op: 'dim', el: c.el, els: eligibleEls });
         }
       } else if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
-        if (c.kind === 'canvas') {
-          applyBackdropFilterClause(this, c.el, CANVAS_DARK_FILTER);
-        } else {
-          this._applyBackdropDimFilter(c.el);
-          this._markOnLight(eligibleEls, c.el);
-        }
+        pendingWrites.push({ op: c.kind === 'canvas' ? 'canvas' : 'dim', el: c.el, els: eligibleEls });
       }
+    }
+    // Write phase: apply all mutations cleanly in one batch
+    for (let i = 0; i < pendingWrites.length; i++) {
+      const w = pendingWrites[i];
+      if (w.op === 'canvas') applyBackdropFilterClause(this, w.el, CANVAS_DARK_FILTER);
+      else if (w.op === 'dim') { this._applyBackdropDimFilter(w.el); this._markOnLight(w.els, w.el); }
+      else if (w.op === 'scrim') { this._applyBgImageScrim(w.c.el, w.c.bgImg, 0.12); this._markOnLight(w.els, w.c.el); }
+      else if (w.op === 'probeBg') this._probeRemoteBackdrop(w.c.el, w.els, w.c.region, w.c.bgUrl, w.c.bgImg);
+      else if (w.op === 'probeImg') this._probeRemoteBackdrop(w.c.el, w.els, w.c.region);
     }
   },
 

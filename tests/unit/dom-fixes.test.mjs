@@ -471,3 +471,59 @@ describe('Fix 7: inline-style dimension fast-paths avoid forced reflow', () => {
     assert.equal(offsetReads, 0);
   });
 });
+
+describe('Fix 8: _teardownDynamic resets watchedIframes and watchedLinks', () => {
+  it('clears WeakSet tracking so existing iframes and links re-attach listeners after teardown', async () => {
+    const { DarkLiteEngine } = await import('../../src/core/engine.js');
+    const iframe = {};
+    const link = {};
+    const oldAbort = new AbortController();
+    const eng = Object.create(DarkLiteEngine.prototype);
+    Object.assign(eng, {
+      batchRaf: 0,
+      _initialShadowScanRaf: 0,
+      _htmlRescanTimer: 0,
+      _noTransTimer: 0,
+      _listenerAbort: oldAbort,
+      _lastEarlyHintOk: true,
+      _teardownGen: 0,
+      prefetchedVeilUrls: new Set(),
+      urgentMicrotaskQueued: false,
+      pendingUiIconScan: false,
+      pendingSheetSync: false,
+      pendingInlineNodes: [],
+      pendingAttrNodes: [],
+      pendingShadowRoots: [],
+      dirtyCssomSheets: new Set(),
+      probeTimer: 0,
+      remoteVeilTimer: 0,
+      pendingRemoteCount: 0,
+      remoteVeilSheet: null,
+      watchedIframes: new WeakSet([iframe]),
+      watchedLinks: new WeakSet([link]),
+      childEngines: new Map(),
+      orderedEntries: [],
+      pendingIframeObservers: new Map(),
+      shadowRefs: new Set(),
+      metrics: {},
+      _shadowAttachCache: new Map(),
+      shadowDeltaCache: new Map(),
+      sheetEntries: new Map(),
+      _clearNoTransCleanup: () => {},
+      _removeSheet: () => {},
+      _stopObservers: () => {},
+      _teardownInline: () => {},
+      _destroyChildEngines: () => {},
+      _clearCuratedOverrides: () => {},
+    });
+
+    assert.equal(eng.watchedIframes.has(iframe), true);
+    assert.equal(eng.watchedLinks.has(link), true);
+
+    eng._teardownDynamic();
+
+    assert.equal(oldAbort.signal.aborted, true);
+    assert.equal(eng.watchedIframes.has(iframe), false);
+    assert.equal(eng.watchedLinks.has(link), false);
+  });
+});

@@ -290,9 +290,9 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   const thinBarShadow = !!(opts && opts._thinBarShadow);
   const hasSolidBorder = !!(opts && opts._hasSolidBorder);
   const smartIcons = opts ? opts.smartIcons !== false : true;
-  const hasVar = trimmed.indexOf('var(') !== -1 || trimmed.indexOf('VAR(') !== -1 ||
-    ((trimmed.indexOf('v') !== -1 || trimmed.indexOf('V') !== -1) && /var\(/i.test(trimmed));
-  const hasUrlNoIcons = !smartIcons && (trimmed.indexOf('url(') !== -1 || trimmed.indexOf('URL(') !== -1 || /url\(/i.test(trimmed));
+  const hasParen = trimmed.indexOf('(') !== -1;
+  const hasVar = hasParen && (trimmed.indexOf('var(') !== -1 || trimmed.indexOf('VAR(') !== -1 || ((trimmed.indexOf('v') !== -1 || trimmed.indexOf('V') !== -1) && /var\(/i.test(trimmed)));
+  const hasUrlNoIcons = !smartIcons && hasParen && (trimmed.indexOf('url(') !== -1 || trimmed.indexOf('URL(') !== -1 || ((trimmed.indexOf('u') !== -1 || trimmed.indexOf('U') !== -1) && /url\(/i.test(trimmed)));
   const canMemo = !shadowColorTransform && len <= 384 && !hasVar && !hasUrlNoIcons && transformer.valCache;
   let memoBucket = null;
   if (canMemo) {

@@ -237,7 +237,7 @@ export const inlineUiIconMethods = {
       for (let i = 0; i < subEls.length; i++) {
         const el = subEls[i];
         const tag = el.tagName;
-        if (tag === 'IMG') {
+        if (tag === 'IMG' || tag === 'img') {
           if (!this.probedImgs.has(el)) this.checkImage(el);
           continue;
         }

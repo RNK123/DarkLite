@@ -616,6 +616,8 @@ export class DarkLiteEngine {
       try { this._listenerAbort.abort(); } catch {}
       this._listenerAbort = typeof AbortController === 'function' ? new AbortController() : null;
     }
+    this.watchedIframes = new WeakSet();
+    this.watchedLinks = new WeakSet();
     this._lastEarlyHintOk = null;
     this._teardownGen++;
     this.prefetchedVeilUrls.clear();

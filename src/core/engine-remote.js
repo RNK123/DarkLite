@@ -223,7 +223,13 @@ export const remoteMethods = {
   _watchStylesheetLink(link) {
     if (!link || this.watchedLinks.has(link)) return;
     this.watchedLinks.add(link);
-    link.addEventListener('load', () => {
+    const gen = this._teardownGen;
+    const signal = this._listenerAbort ? this._listenerAbort.signal : undefined;
+    const onLoad = () => {
+      if (typeof link.removeEventListener === 'function') {
+        try { link.removeEventListener('error', onError); } catch {}
+      }
+      if (gen !== this._teardownGen) return;
       if (this.status === 'probing') {
         // Resolve synchronously right inside load event BEFORE browser paints the first frame!
         this._tryResolveProbe(false);
@@ -246,15 +252,22 @@ export const remoteMethods = {
       } else if (this.status === 'paused-native-dark' && this.doc.body) {
         this._queueThemeRecheck(false);
       }
-    }, { once: true });
-    link.addEventListener('error', () => {
+    };
+    const onError = () => {
+      if (typeof link.removeEventListener === 'function') {
+        try { link.removeEventListener('load', onLoad); } catch {}
+      }
+      if (gen !== this._teardownGen) return;
       this.failedLinks.add(link);
       if (this.status === 'probing') {
         this._tryResolveProbe(false);
       } else if (this.active && this.curtainSheet && this.doc.readyState !== 'loading' && this.doc.body && !this._hasPendingHeadStylesheets()) {
         this.removeEarlyCurtain();
       }
-    }, { once: true });
+    };
+    const opts = signal ? { once: true, signal } : { once: true };
+    link.addEventListener('load', onLoad, opts);
+    link.addEventListener('error', onError, opts);
   },
 
   _readStorageDeltaStore(storage) {

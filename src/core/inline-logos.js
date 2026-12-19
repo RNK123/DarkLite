@@ -450,11 +450,25 @@ export const inlineLogoMethods = {
         return;
       }
     }
-    const run = () => this._probeLogoNow(img);
+    const gen = this._gen;
     if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(run, { timeout: 120 });
+      if (!this._logoProbeIdleIds) this._logoProbeIdleIds = new Set();
+      let idleId;
+      idleId = requestIdleCallback(() => {
+        if (this._logoProbeIdleIds) this._logoProbeIdleIds.delete(idleId);
+        if (this._gen !== gen || !img.isConnected) return;
+        this._probeLogoNow(img);
+      }, { timeout: 120 });
+      this._logoProbeIdleIds.add(idleId);
     } else {
-      setTimeout(run, 16);
+      if (!this._logoProbeTimerIds) this._logoProbeTimerIds = new Set();
+      let tid;
+      tid = setTimeout(() => {
+        if (this._logoProbeTimerIds) this._logoProbeTimerIds.delete(tid);
+        if (this._gen !== gen || !img.isConnected) return;
+        this._probeLogoNow(img);
+      }, 16);
+      this._logoProbeTimerIds.add(tid);
     }
   },
 

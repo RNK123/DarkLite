@@ -459,11 +459,19 @@ export const curtainMethods = {
     } finally {
       this._inWithoutOwn = false;
       if (hadOwned) {
-        let restore = savedCurtainSheet && !prevAdopted.includes(savedCurtainSheet)
+        const hasSheet = (list, target) => {
+          for (let i = 0; i < list.length; i++) {
+            if (sameSheet(list[i], target)) return true;
+          }
+          return false;
+        };
+        let restore = savedCurtainSheet && !hasSheet(prevAdopted, savedCurtainSheet)
           ? [...prevAdopted, savedCurtainSheet]
           : prevAdopted;
-        if (this.overlaySheet && !restore.includes(this.overlaySheet)) {
-          restore = [restore[0], this.overlaySheet, ...restore.slice(1)];
+        if (this.overlaySheet && !hasSheet(restore, this.overlaySheet)) {
+          restore = restore.length === 0
+            ? [this.overlaySheet]
+            : [restore[0], this.overlaySheet, ...restore.slice(1)];
         }
         if (noTrans && this.useAdopted) {
           // Restore DarkLite sheets WITH `noTrans` in a single adoptedStyleSheets write,

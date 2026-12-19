@@ -230,37 +230,37 @@ export const inlineUiIconMethods = {
         this._inspectUiChromeElement(box, true, surfaceCache, writes);
       }
 
-      if (typeof box.querySelectorAll !== 'function') continue;
+      if (box.childElementCount === 0 || typeof box.querySelectorAll !== 'function') continue;
 
-      // (a-d) Empty small HTML elements inside UI chrome
-      const leaves = box.querySelectorAll(UI_LEAF_SELECTOR);
-      for (let i = 0; i < leaves.length; i++) {
-        if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) break;
-        const el = leaves[i];
+      const subEls = box.querySelectorAll(`${UI_LEAF_SELECTOR},svg,img`);
+      let overBudget = false;
+      for (let i = 0; i < subEls.length; i++) {
+        const el = subEls[i];
+        const tag = el.tagName;
+        if (tag === 'IMG') {
+          if (!this.probedImgs.has(el)) this.checkImage(el);
+          continue;
+        }
+        if (overBudget) continue;
+        if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) {
+          overBudget = true;
+          continue;
+        }
         if (visited.has(el)) continue;
         visited.add(el);
+        if (tag === 'svg' || tag === 'SVG') {
+          checks++;
+          this._inspectUiSvgIcon(el, surfaceCache, writes);
+          continue;
+        }
         // Skip text-bearing leaves before consuming check budget (e.g. header/nav link labels)
-        if (el.textContent && el.textContent.trim().length > 0) continue;
+        const fc = el.firstChild;
+        if (fc) {
+          if (fc.nodeType === 3 && fc.data && fc.data.trim().length > 0) continue;
+          if (el.textContent && el.textContent.trim().length > 0) continue;
+        }
         checks++;
         this._inspectUiChromeElement(el, false, surfaceCache, writes);
-      }
-
-      // (e-f) Small inline <svg> icons inside UI chrome
-      const svgs = box.querySelectorAll('svg');
-      for (let i = 0; i < svgs.length; i++) {
-        if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) break;
-        const svg = svgs[i];
-        if (visited.has(svg)) continue;
-        visited.add(svg);
-        checks++;
-        this._inspectUiSvgIcon(svg, surfaceCache, writes);
-      }
-
-      // Re-check any unprobed small <img> icons inside UI chrome (e.g. cross-origin .svg after CSS loaded)
-      const imgs = box.querySelectorAll('img');
-      for (let i = 0; i < imgs.length; i++) {
-        const img = imgs[i];
-        if (!this.probedImgs.has(img)) this.checkImage(img);
       }
     }
 
@@ -357,15 +357,21 @@ export const inlineUiIconMethods = {
       }
     }
     if (hitBudget && _slice < 4 && scope.isConnected && typeof setTimeout === 'function') {
-      setTimeout(() => {
-        if (!scope.isConnected || !this.transformer) return;
+      const gen = this._gen;
+      const sheetGen = this.sheetGen;
+      if (!this._dotScanTimers) this._dotScanTimers = new Set();
+      const tid = setTimeout(() => {
+        if (this._dotScanTimers) this._dotScanTimers.delete(tid);
+        if (this._gen !== gen || !scope.isConnected || !this.transformer) return;
         const contWrites = [];
-        this._scanDarkIndicatorDots(scope, new Map(), contWrites, performance.now() + 4.5, _slice + 1);
+        const nextCache = this.sheetGen === sheetGen ? surfaceCache : new Map();
+        this._scanDarkIndicatorDots(scope, nextCache, contWrites, performance.now() + 4.5, _slice + 1);
         for (let j = 0; j < contWrites.length; j++) {
           const w = contWrites[j];
           if (w[0] === 0) this._writeInlineProp(w[1], w[2], w[3], w[4]);
         }
       }, 16);
+      this._dotScanTimers.add(tid);
     }
   },
 

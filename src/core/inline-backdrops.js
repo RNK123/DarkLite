@@ -9,6 +9,9 @@ const BACKDROP_BUDGET_MS = 12.0;
 const MAX_BACKDROP_CHECKS = 320;
 const BACKDROP_PROBE_SIZE = 16;
 const BG_CONTAINER_SELECTOR = 'div,section,article,a,header,aside,figure,li';
+const BD_STYLE_PROPS = new Set(['color', 'fill', 'stroke']);
+const BD_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
+const BD_SHAPE_PROPS = new Set(['fill', 'stroke']);
 
 export const inlineBackdropMethods = {
   _computeOverlapUnion(bRect, textRects) {
@@ -570,9 +573,6 @@ export const inlineBackdropMethods = {
 
     this.withoutOwnSheets(() => {
       try {
-        const BD_STYLE_PROPS = new Set(['color', 'fill', 'stroke']);
-        const BD_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
-        const BD_SHAPE_PROPS = new Set(['fill', 'stroke']);
         for (const t of allTexts) {
           this._snapshotTempRestore(t, BD_STYLE_PROPS, BD_ATTR_PROPS, savedInline, savedAttrs);
           if (t.namespaceURI === 'http://www.w3.org/2000/svg' && t.tagName.toLowerCase() === 'svg') {

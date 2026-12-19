@@ -190,7 +190,11 @@ export const domMethods = {
     if (!iframe || !this.active || this.mode !== 'dynamic' || this.childEngines.has(iframe)) return;
     if (!this.watchedIframes.has(iframe)) {
       this.watchedIframes.add(iframe);
-      iframe.addEventListener('load', () => { if (this.active && this.mode === 'dynamic') this._tryAttachIframe(iframe); });
+      const gen = this._teardownGen;
+      const opts = this._listenerAbort ? { signal: this._listenerAbort.signal } : undefined;
+      iframe.addEventListener('load', () => {
+        if (gen === this._teardownGen && this.active && this.mode === 'dynamic') this._tryAttachIframe(iframe);
+      }, opts);
     }
     this._tryAttachIframe(iframe);
   },
@@ -200,17 +204,21 @@ export const domMethods = {
     if (mo) { try { mo.disconnect(); } catch {} this.pendingIframeObservers.delete(iframe); }
   },
 
-  _watchEmptyIframeDoc(iframe, idoc) {
-    if (!iframe || !idoc || !this.pendingIframeObservers || this.pendingIframeObservers.has(iframe)) return;
-    if (typeof MutationObserver !== 'function') return;
-    if (this.pendingIframeObservers.size > 8) {
-      for (const [f, obs] of this.pendingIframeObservers) {
-        if (!f.isConnected || this.childEngines.has(f)) {
-          try { obs.disconnect(); } catch {}
-          this.pendingIframeObservers.delete(f);
-        }
+  _pruneDetachedIframes() {
+    for (const [f, obs] of this.pendingIframeObservers || []) {
+      if (!f.isConnected || this.childEngines.has(f)) { try { obs.disconnect(); } catch {} this.pendingIframeObservers.delete(f); }
+    }
+    for (const [frame, child] of this.childEngines || []) {
+      if (!frame.isConnected) {
+        try { const cw = child.win; child.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
+        this.childEngines.delete(frame);
       }
     }
+  },
+
+  _watchEmptyIframeDoc(iframe, idoc) {
+    if (!iframe || !idoc || !this.pendingIframeObservers || this.pendingIframeObservers.has(iframe) || typeof MutationObserver !== 'function') return;
+    if (this.pendingIframeObservers.size > 0) this._pruneDetachedIframes();
     try {
       const mo = new MutationObserver(() => {
         if (!this.active || this.mode !== 'dynamic' || !iframe.isConnected || this.childEngines.has(iframe)) {
@@ -627,10 +635,11 @@ export const domMethods = {
                 this.pendingSheetSync = true;
                 if (!uiScanTargets) uiScanTargets = new Set();
                 uiScanTargets.add(n);
-                setTimeout(() => {
-                  if (this.active && this.mode === 'dynamic' && this.doc && this.doc.body) {
-                    this._scheduleUiIconScan(this.doc.body);
-                  }
+                if (this._htmlRescanTimer) clearTimeout(this._htmlRescanTimer);
+                const gen = this._teardownGen;
+                this._htmlRescanTimer = setTimeout(() => {
+                  this._htmlRescanTimer = 0;
+                  if (gen === this._teardownGen && this.active && this.mode === 'dynamic' && this.doc?.body) this._scheduleUiIconScan(this.doc.body);
                 }, 180);
               } else if (tag === 'BODY') {
                 this._ensureRootThemeObserver();
@@ -651,19 +660,14 @@ export const domMethods = {
               if (n.childElementCount > 0 && typeof n.querySelectorAll === 'function') {
                 const subSpecial = n.querySelectorAll('style,link[rel~="stylesheet" i],iframe');
                 for (let k = 0; k < subSpecial.length; k++) {
-                  const sub = subSpecial[k];
-                  const stag = sub.tagName;
+                  const sub = subSpecial[k], stag = sub.tagName;
                   if (stag === 'LINK') {
                     this.pendingSheetSync = true;
                     this._watchStylesheetLink(sub);
                     const href = sub.href || sub.getAttribute('href') || '';
                     if (href && !sub.sheet) this._prefetchRemoteUrl(href, sub);
-                  } else if (stag === 'STYLE' || stag === 'style') {
-                    this.pendingSheetSync = true;
-                    this._watchStyleNode(sub);
-                  } else if (stag === 'IFRAME') {
-                    this._checkIframe(sub);
-                  }
+                  } else if (stag === 'STYLE' || stag === 'style') { this.pendingSheetSync = true; this._watchStyleNode(sub); }
+                  else if (stag === 'IFRAME') this._checkIframe(sub);
                 }
               }
             }
@@ -674,6 +678,7 @@ export const domMethods = {
               this.pendingSheetSync = true;
             }
           }
+          if (m.removedNodes.length > 0 && ((this.childEngines?.size > 0) || (this.pendingIframeObservers?.size > 0))) this._pruneDetachedIframes();
         }
       }
 

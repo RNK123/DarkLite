@@ -93,6 +93,8 @@ export class DarkLiteEngine {
     this.watchedIframes = new WeakSet();
     this.childEngines = new Map();
     this.pendingIframeObservers = new Map();
+    this._htmlRescanTimer = 0;
+    this._listenerAbort = typeof AbortController === 'function' ? new AbortController() : null;
     this.recheckMicrotaskQueued = false;
     this.urgentMicrotaskQueued = false;
     this.pendingUiIconScan = false;
@@ -433,7 +435,11 @@ export class DarkLiteEngine {
       for (const [frame, child] of this.childEngines) {
         if (frame.isConnected) child.applyConfig(this.config);
         else {
-          child.destroy();
+          try {
+            const cw = child.win;
+            child.destroy();
+            if (cw) cw.__darkliteStarted = false;
+          } catch {}
           this.childEngines.delete(frame);
         }
       }
@@ -602,6 +608,14 @@ export class DarkLiteEngine {
       this._initialShadowScanRaf = 0;
     }
     this._clearNoTransCleanup();
+    if (this._htmlRescanTimer) {
+      clearTimeout(this._htmlRescanTimer);
+      this._htmlRescanTimer = 0;
+    }
+    if (this._listenerAbort) {
+      try { this._listenerAbort.abort(); } catch {}
+      this._listenerAbort = typeof AbortController === 'function' ? new AbortController() : null;
+    }
     this._lastEarlyHintOk = null;
     this._teardownGen++;
     this.prefetchedVeilUrls.clear();
@@ -674,6 +688,21 @@ export class DarkLiteEngine {
     this._initialDomScanned = false;
 
     if (this.inlineEngine) {
+      if (this.inlineEngine._dotScanTimers) {
+        for (const tid of this.inlineEngine._dotScanTimers) clearTimeout(tid);
+        this.inlineEngine._dotScanTimers.clear();
+      }
+      if (this.inlineEngine._logoProbeIdleIds) {
+        const cancelIdle = typeof cancelIdleCallback === 'function' ? cancelIdleCallback : null;
+        if (cancelIdle) {
+          for (const id of this.inlineEngine._logoProbeIdleIds) cancelIdle(id);
+        }
+        this.inlineEngine._logoProbeIdleIds.clear();
+      }
+      if (this.inlineEngine._logoProbeTimerIds) {
+        for (const tid of this.inlineEngine._logoProbeTimerIds) clearTimeout(tid);
+        this.inlineEngine._logoProbeTimerIds.clear();
+      }
       this.inlineEngine.restoreAll();
     }
 

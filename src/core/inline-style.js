@@ -464,8 +464,21 @@ export const inlineStyleMethods = {
     if (/\bw-[2-6]\b/.test(cls) && /\bh-[2-6]\b/.test(cls)) return true;
     const bgImg = style.getPropertyValue('background-image') || '';
     if (bgImg.indexOf('repeating-') !== -1) {
-      const w = el.offsetWidth || 0;
-      const h = el.offsetHeight || 0;
+      const parsePx = (v) => {
+        if (!v) return 0;
+        const m = v.trim().match(/^(\d*\.?\d+)px$/i);
+        return m ? parseFloat(m[1]) : 0;
+      };
+      const wInline = parsePx(style.getPropertyValue('width'));
+      const hInline = parsePx(style.getPropertyValue('height'));
+      if (wInline > 0 && hInline > 0) {
+        return wInline >= 4 && wInline <= 28 && hInline >= 4 && hInline <= 28;
+      }
+      if (wInline > 28 || hInline > 28 || (wInline > 0 && wInline < 4) || (hInline > 0 && hInline < 4)) {
+        return false;
+      }
+      const w = wInline || el.offsetWidth || 0;
+      const h = hInline || el.offsetHeight || 0;
       if (w >= 4 && w <= 28 && h >= 4 && h <= 28) return true;
     }
     return false;
@@ -510,6 +523,7 @@ export const inlineStyleMethods = {
     // write loop) on non-chrome elements (e.g. chart color swatches / legend indicators).
     if (!el.closest || !el.closest('button,a,[role="button"],summary,label,header,nav')) return false;
 
+    if (wInline > 44 || hInline > 44) return false;
     const w = wInline || (el.offsetWidth > 0 ? el.offsetWidth : 0);
     const h = hInline || (el.offsetHeight > 0 ? el.offsetHeight : 0);
 

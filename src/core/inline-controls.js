@@ -37,6 +37,9 @@ const AUTO_ARIA_ID_RE =
 const INV_NON_COLOR_UTIL_RE =
   /^(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][trblxy]?-(?:\d+(?:\.\d+)?|px|auto)|relative|(?:[^:\s]*:)*(?:before|after):\S+)$/;
 const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
+const CTRL_STYLE_PROPS = new Set(['background-color', 'background', 'color']);
+const CTRL_BG_ATTRS = new Set(['bgcolor']);
+const CTRL_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
 
 export const inlineControlMethods = {
   _markInvertedCtrl(el, hasOpaqueBorder = false, skipBlendNorm = false) {
@@ -778,9 +781,6 @@ export const inlineControlMethods = {
 
       this.withoutOwnSheets(() => {
         try {
-          const CTRL_STYLE_PROPS = new Set(['background-color', 'background', 'color']);
-          const CTRL_BG_ATTRS = new Set(['bgcolor']);
-          const CTRL_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
           for (let i = 0; i < verifyList.length; i++) {
             const item = verifyList[i];
             const el = item.el;

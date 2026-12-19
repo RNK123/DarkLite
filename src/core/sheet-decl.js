@@ -2,7 +2,7 @@
 // used by both the CSSOM and CSS-text compilers in sheet-engine.js.
 
 import { PROP_ROLE, ROLE, isShadowVar, shadowVarName } from './constants.js';
-import { parseColor, splitWhitespaceTopLevel, findMatchingParen } from './color-parse.js';
+import { parseColor, splitTopLevel, splitWhitespaceTopLevel, findMatchingParen } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 import { rewriteCssValue, rewriteScrollbarColor, rewriteTextShadow } from './css-value.js';
 
@@ -70,25 +70,23 @@ const NON_CARD_SHADOW_SEL_RE = /(?:^|[\s>+~,(])(?:header|nav|footer|img|svg|vide
 export function isNonCardShadowSelector(sel) {
   if (!sel || !NON_CARD_SHADOW_SEL_RE.test(sel)) return false;
   // Check the final compound selector(s) in a selector list: if every subject is media/nav/form/button/link, skip synthetic rim
-  const parts = sel.split(',');
+  const parts = splitTopLevel(sel, ',');
   for (let i = 0; i < parts.length; i++) {
     const s = parts[i].trim();
     if (!s) continue;
-    const m = s.match(/([a-zA-Z0-9_*:#.\[\]="'~\-()]+)$/);
-    const subject = m ? m[1] : s;
-    if (!/^(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[])/i.test(subject)) {
-      return false;
+    let start = 0, depth = 0;
+    for (let j = 0; j < s.length; j++) {
+      const ch = s.charCodeAt(j);
+      if (ch === 40) depth++; else if (ch === 41 && depth > 0) depth--;
+      else if (depth === 0 && (ch <= 32 || ch === 62 || ch === 43 || ch === 126)) start = j + 1;
     }
+    const subject = start > 0 ? s.slice(start) : s;
+    if (!/^(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[])/i.test(subject)) return false;
   }
   return parts.length > 0;
 }
 
-export const BORDER_SIDE_IDX = {
-  'border-top-color': 0,
-  'border-right-color': 1,
-  'border-bottom-color': 2,
-  'border-left-color': 3,
-};
+export const BORDER_SIDE_IDX = { 'border-top-color': 0, 'border-right-color': 1, 'border-bottom-color': 2, 'border-left-color': 3 };
 const BORDER_SIDE_PROPS_LIST = ['border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color'];
 
 export function flushBorderSides(b) {

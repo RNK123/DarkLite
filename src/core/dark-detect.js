@@ -83,7 +83,6 @@ function sampleGradientBg(bgImg) {
  */
 function findPrimaryShellSurface(shell, win, baseBg) {
   let cur = shell;
-  const fallback = getEffectiveBg(shell, win, baseBg);
   for (let depth = 0; depth < 6 && cur && cur.nodeType === 1; depth++) {
     const cs = win.getComputedStyle(cur);
     let layer = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
@@ -100,7 +99,7 @@ function findPrimaryShellSurface(shell, win, baseBg) {
       break;
     }
   }
-  return { el: shell, bg: fallback };
+  return { el: shell, bg: getEffectiveBg(shell, win, baseBg) };
 }
 
 /**
@@ -262,10 +261,11 @@ function sampleVisibleTextLum(doc, win, candidates, viewportCanvas) {
     if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) return;
     const tc = parseColor(cs.color);
     if (!tc || tc[3] < 0.35) return;
-    const bg = (useBgCache && bgCache.get(el.parentElement)) || getEffectiveBg(el, win, viewportCanvas);
-    if (useBgCache && el.parentElement && !bgCache.has(el.parentElement)) {
-      const ownBg = parseColor(cs.backgroundColor);
-      if (!ownBg || ownBg[3] <= 0.01) bgCache.set(el.parentElement, bg);
+    const ownBg = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+    const hasOwnBg = (ownBg && ownBg[3] > 0.01) ? true : !!sampleGradientBg(cs.backgroundImage);
+    const bg = (useBgCache && !hasOwnBg && bgCache.get(el.parentElement)) || getEffectiveBg(el, win, viewportCanvas);
+    if (useBgCache && !hasOwnBg && el.parentElement && !bgCache.has(el.parentElement)) {
+      bgCache.set(el.parentElement, bg);
     }
     if (relativeLuminance(bg[0], bg[1], bg[2]) > 0.35) return;
     found.push(relativeLuminance(tc[0], tc[1], tc[2]));

@@ -199,18 +199,31 @@ function rewriteVarCall(body, role, transformer, onVarUse, opts) {
     return `var(${shadowVarName(varName, role)}, var(${varName}))`;
   }
 
-  const args = splitTopLevel(body, ',');
-  const varName = args[0].trim();
-  if (!varName.startsWith('--') || isShadowVar(varName)) return null;
+  // Single-pass scan for the first top-level comma (zero array/join allocation).
+  let depth = 0, firstComma = -1;
+  for (let i = 0, bLen = body.length; i < bLen; i++) {
+    const ch = body.charCodeAt(i);
+    if (ch === 34 || ch === 39) {
+      for (i++; i < bLen; i++) {
+        const sc = body.charCodeAt(i);
+        if (sc === 92) i++;
+        else if (sc === ch) break;
+      }
+    } else if (ch === 40) depth++;
+    else if (ch === 41 && depth > 0) depth--;
+    else if (ch === 44 && depth === 0) { firstComma = i; break; }
+  }
+
+  const varName = (firstComma === -1 ? body : body.slice(0, firstComma)).trim();
+  if (varName.charCodeAt(0) !== 45 || varName.charCodeAt(1) !== 45 || isShadowVar(varName)) return null;
 
   if (onVarUse) onVarUse(varName, role);
   const shadow = shadowVarName(varName, role);
 
-  if (args.length >= 2) {
-    const fallbackRaw = args.slice(1).join(',').trim();
+  if (firstComma !== -1) {
+    const fallbackRaw = body.slice(firstComma + 1).trim();
     const fallbackRes = rewriteCssValue(fallbackRaw, role, transformer, onVarUse, opts);
-    const fb = fallbackRes.changed ? fallbackRes.value : fallbackRaw;
-    return `var(${shadow}, var(${varName}, ${fb}))`;
+    return `var(${shadow}, var(${varName}, ${fallbackRes.changed ? fallbackRes.value : fallbackRaw}))`;
   }
   return `var(${shadow}, var(${varName}))`;
 }
@@ -234,21 +247,10 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   if (role !== ROLE.SHADOW && role !== ROLE.BG_IMG && !shadowColorTransform) {
     if (first === 35 && trimmed.indexOf(' ') === -1) {
       const direct = transformer.transformCss(trimmed, role);
-      return direct !== null
-        ? { value: direct, changed: true, isReset: false }
-        : { value: trimmed, changed: false, isReset: false };
+      return direct !== null ? { value: direct, changed: true, isReset: false } : { value: trimmed, changed: false, isReset: false };
     }
     // Single-token `var(--name)` without fallback (covers Tailwind/CSS-var heavy themes!)
-    if (
-      len >= 7 &&
-      (first === 118 || first === 86) &&
-      trimmed.charCodeAt(3) === 40 &&
-      lastChar === 41 &&
-      (trimmed.charCodeAt(1) | 32) === 97 &&
-      (trimmed.charCodeAt(2) | 32) === 114 &&
-      trimmed.indexOf(',', 4) === -1 &&
-      trimmed.indexOf('(', 4) === -1
-    ) {
+    if (len >= 7 && (first === 118 || first === 86) && trimmed.charCodeAt(3) === 40 && lastChar === 41 && (trimmed.charCodeAt(1) | 32) === 97 && (trimmed.charCodeAt(2) | 32) === 114 && trimmed.indexOf(',', 4) === -1 && trimmed.indexOf('(', 4) === -1) {
       const varName = trimmed.slice(4, len - 1).trim();
       if (varName.charCodeAt(0) === 45 && varName.charCodeAt(1) === 45 && !isShadowVar(varName)) {
         if (onVarUse) onVarUse(varName, role);
@@ -287,8 +289,11 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   const isTextShadow = !!(opts && opts._isTextShadow);
   const thinBarShadow = !!(opts && opts._thinBarShadow);
   const hasSolidBorder = !!(opts && opts._hasSolidBorder);
-  const hasVar = trimmed.indexOf('var(') !== -1 || trimmed.indexOf('VAR(') !== -1;
-  const canMemo = !shadowColorTransform && len <= 384 && !hasVar && transformer.valCache;
+  const smartIcons = opts ? opts.smartIcons !== false : true;
+  const hasVar = trimmed.indexOf('var(') !== -1 || trimmed.indexOf('VAR(') !== -1 ||
+    ((trimmed.indexOf('v') !== -1 || trimmed.indexOf('V') !== -1) && /var\(/i.test(trimmed));
+  const hasUrlNoIcons = !smartIcons && (trimmed.indexOf('url(') !== -1 || trimmed.indexOf('URL(') !== -1 || /url\(/i.test(trimmed));
+  const canMemo = !shadowColorTransform && len <= 384 && !hasVar && !hasUrlNoIcons && transformer.valCache;
   let memoBucket = null;
   if (canMemo) {
     const bKey = isTextShadow ? -1 : thinBarShadow ? -2 : (role === ROLE.SHADOW && hasSolidBorder ? -3 : role);
@@ -307,12 +312,8 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   // Single token `var(...)` with fallback fast path
   const varRole = role === ROLE.BG_IMG ? ROLE.BG : role;
   if (
-    len >= 7 &&
-    (first === 118 || first === 86) &&
-    trimmed.charCodeAt(3) === 40 &&
-    lastChar === 41 &&
-    (trimmed.charCodeAt(1) | 32) === 97 &&
-    (trimmed.charCodeAt(2) | 32) === 114 &&
+    len >= 7 && (first === 118 || first === 86) && trimmed.charCodeAt(3) === 40 && lastChar === 41 &&
+    (trimmed.charCodeAt(1) | 32) === 97 && (trimmed.charCodeAt(2) | 32) === 114 &&
     findMatchingParen(trimmed, 3) === len - 1
   ) {
     const rw = rewriteVarCall(trimmed.slice(4, -1), varRole, transformer, onVarUse, opts);
@@ -324,7 +325,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   let last = 0;
   let changed = false;
   let hasResetToken = false;
-  const smartIcons = opts ? opts.smartIcons !== false : true;
   const tokenRole = role;
 
   let i = 0;

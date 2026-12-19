@@ -67,11 +67,13 @@ export class VarGraph {
 
     let wrappedDeps = null;
     const firstParen = raw.indexOf('(');
-    if (firstParen !== -1 && (raw.indexOf('v') !== -1 || raw.indexOf('V') !== -1) && (raw.indexOf('var(') !== -1 || raw.indexOf('VAR(') !== -1 || /var\(/i.test(raw))) {
+    if (firstParen !== -1 && (raw.indexOf('v') !== -1 || raw.indexOf('V') !== -1)) {
       let depSet = this.deps.get(name);
       VAR_DEP_RE.lastIndex = 0;
       let m;
+      let foundVar = false;
       while ((m = VAR_DEP_RE.exec(raw)) !== null) {
+        foundVar = true;
         const dep = m[1];
         if (dep !== name && !isShadowVar(dep)) {
           if (!depSet) {
@@ -82,7 +84,7 @@ export class VarGraph {
         }
       }
       // Pre-extract wrapped triplet dependencies once at addDef time (never re-run regex during propagate/re-theme)
-      if (raw.lastIndexOf('(') !== firstParen) {
+      if (foundVar && raw.lastIndexOf('(') !== firstParen) {
         WRAPPED_VAR_RE.lastIndex = 0;
         let fm;
         while ((fm = WRAPPED_VAR_RE.exec(raw)) !== null) {
@@ -171,6 +173,7 @@ export class VarGraph {
       const defs = this.defs.get(cur);
       if (!defs) continue;
 
+      let wrappedArr = null;
       let wrappedSet = null;
       for (let d = 0; d < defs.length; d++) {
         const wDeps = defs[d].wrappedDeps;
@@ -178,8 +181,19 @@ export class VarGraph {
         for (let k = 0; k < wDeps.length; k += 2) {
           const kind = wDeps[k];
           const dep = wDeps[k + 1];
-          if (!wrappedSet) wrappedSet = new Set();
-          wrappedSet.add(dep);
+          if (wrappedSet) {
+            wrappedSet.add(dep);
+          } else if (!wrappedArr) {
+            wrappedArr = [dep];
+          } else if (wrappedArr.indexOf(dep) === -1) {
+            if (wrappedArr.length >= 8) {
+              wrappedSet = new Set(wrappedArr);
+              wrappedSet.add(dep);
+              wrappedArr = null;
+            } else {
+              wrappedArr.push(dep);
+            }
+          }
           const wr = WRAPPED_ROLES[kind];
           let addMask = 0;
           if (wr) {
@@ -206,7 +220,7 @@ export class VarGraph {
         // Inner var() references inside ROLE.BG_IMG values resolve to ROLE.BG (--_dl-b-*)
         const propMask = (curMask & ROLE.BG_IMG) ? ((curMask & ~ROLE.BG_IMG) | ROLE.BG) : curMask;
         for (const dep of depSet) {
-          if (wrappedSet && wrappedSet.has(dep)) continue;
+          if (wrappedSet ? wrappedSet.has(dep) : (wrappedArr !== null && wrappedArr.indexOf(dep) !== -1)) continue;
           const prev = this.roles.get(dep) || 0;
           if ((prev & propMask) !== propMask) {
             this.roles.set(dep, prev | propMask);

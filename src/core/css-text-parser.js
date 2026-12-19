@@ -22,7 +22,7 @@ function skipStrOrComment(css, q, limit) {
   }
   if (ch === 47 && q + 1 < limit && css.charCodeAt(q + 1) === 42) {
     const ce = css.indexOf('*/', q + 2);
-    return ce === -1 ? limit : ce + 2;
+    return ce === -1 || ce + 2 > limit ? limit : ce + 2;
   }
   return -1;
 }

@@ -14,7 +14,8 @@ import {
   combineNestedSelector, isLightNeutral, isLightOnlyColorScheme, isPureWhiteBg,
   rewriteTriangleBorderVal, hasThickOrMissingBorderWidth, isPrintOnlyMedia,
   isPrefersDarkMedia, isForcedColorsOnlyMedia, hasElevatedDropShadow, resolveRoleOverride,
-  rewriteDeclaration, shouldSkipMaterialIconFilter, isNonCardShadowSelector, doesBorderMatchBg, trimImpEnd,
+  rewriteDeclaration, shouldSkipMaterialIconFilter, isNonCardShadowSelector,
+  COLOR_SWATCH_HINT_RE, classifyColorSwatchSelector, doesBorderMatchBg, trimImpEnd,
 } from './sheet-decl.js';
 import { extractBgImageValue } from './sheet-url.js';
 import { appendMediaBlendReset } from './sheet-blend.js';
@@ -203,9 +204,10 @@ function collectCssomMatchedProps(style) {
 }
 
 function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, baseHref = '', rawSel = selector, isNested = false) {
+  const swatchKind = COLOR_SWATCH_HINT_RE.test(selector) ? classifyColorSwatchSelector(selector) : 0;
   // Fast path (~80% of matching rules): no shadows, gradients/bg-images, SVG, borders, masks, bg-clip, or bg+dim!
   // Kept tiny so V8/SpiderMonkey JIT-compile it immediately on cold page load.
-  if ((flags & F_COMPLEX_MASK) === 0 && !((flags & F_DIM) && (flags & F_BG_COLOR))) {
+  if (swatchKind === 0 && (flags & F_COMPLEX_MASK) === 0 && !((flags & F_DIM) && (flags & F_BG_COLOR))) {
     let body = '';
     let sawBgColorInitial = false;
     let bgColorImp = false;
@@ -263,13 +265,13 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
     }
     return body;
   }
-  return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, 0, '', false, false, baseHref, rawSel, isNested);
+  return compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, 0, '', false, false, baseHref, rawSel, isNested, swatchKind);
 }
 
 const EMPTY_WRAPPERS = [];
 let _cssomShadowBase = null, _cssomShadowScratch = null, _cssomBgImgBase = null, _cssomBgImgScratch = null;
 
-function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, startIdx = 0, initBody = '', initSawBgColorInitial = false, initBgColorImp = false, baseHref = '', rawSel = selector, isNested = false) {
+function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, startIdx = 0, initBody = '', initSawBgColorInitial = false, initBgColorImp = false, baseHref = '', rawSel = selector, isNested = false, swatchKind = 0) {
   const hasBgColorProp = !!(flags & F_BG_COLOR);
   const hasBgImgProp = !!(flags & F_BG_IMG);
   const hasBg = hasBgColorProp || hasBgImgProp;
@@ -375,9 +377,9 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
     }
   }
 
-  const needsRoleCtx = isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasStroke || hasFill;
+  const needsRoleCtx = swatchKind === 2 || isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasStroke || hasFill;
   const roleCtx = needsRoleCtx ? {
-    isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
+    swatchKind, isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
     hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: false,
   } : null;
   const skipShadowRim = hasAnySolidBorder || (hasShadow && isNonCardShadowSelector(selector));
@@ -433,6 +435,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
       continue;
     }
     if (prop === 'mix-blend-mode') { body += appendMediaBlendReset(style.getPropertyValue(prop), style.getPropertyPriority(prop) === 'important', selector, rawSel, isNested, _cssomExtraRules); continue; }
+    if (swatchKind === 1 && (prop === 'background-color' || prop === 'background' || prop === 'background-image')) continue;
 
     // Reuse pre-scanned property values without crossing back into C++/Xray CSSOM!
     let val;
@@ -557,6 +560,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
 
     let rawCssText = null;
     for (const [sh, savedImp] of pendingShorthands) {
+      if (swatchKind === 1 && sh === 'background') continue;
       let shVal = style.getPropertyValue(sh);
       let fromCssText = false;
       let extractedImp = false;
@@ -576,7 +580,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
       if (shVal && (shVal.indexOf('var(') !== -1 || fromCssText)) {
         const imp = savedImp || extractedImp || style.getPropertyPriority(sh) === 'important' ||
           (sh === 'background' && style.getPropertyPriority('background-color') === 'important');
-        let roleOverride = isTextClip && sh === 'background' ? ROLE.TEXT : 0;
+        let roleOverride = (isTextClip || swatchKind === 2) && sh === 'background' ? ROLE.TEXT : 0;
         if (!roleOverride && sh === 'background' && (
           (isMaskIconRule && !(gFlags & (G_WIDE_W | G_TALL_H))) ||
           (isThinBarRule && (isSmallIconBox || (ICON_VAR_INK_RE.test(shVal) && !ICON_VAR_NON_INK_RE.test(shVal))))

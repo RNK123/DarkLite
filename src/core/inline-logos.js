@@ -11,7 +11,77 @@ const MAX_LOGO_URL_CACHE = 256;
 const MAX_LOGO_PROBES = 96;
 const EAGER_LOGO_PROBES = 16;
 const PROBE_SIZE = 16;
+const MAX_LOGO_W = 400;
+const MAX_LOGO_H = 120;
+const MAX_LOGO_AREA = 34000;
 const RASTER_EXT_RE = /\.(?:png|jpe?g|webp|gif|avif|bmp|ico)(?:[?#]|$)/i;
+
+function parseSvgAttrNum(tag, attr) {
+  const m = new RegExp(`(?:^|\\s)${attr}\\s*=\\s*(?:"([\\d.]+)(?:px)?"|'([\\d.]+)(?:px)?'|([\\d.]+)(?:px)?(?=[\\s/>]))`, 'i').exec(tag);
+  if (!m) return NaN;
+  const n = parseFloat(m[1] || m[2] || m[3]);
+  return Number.isFinite(n) && n > 0 ? n : NaN;
+}
+
+// Returns true if embedded `<image>` elements occupy >18% of the SVG canvas (or cannot be safely measured),
+// so full-bleed raster wrappers are never inverted while badges with a small embedded mark (e.g. Alma 3.4%) are.
+function hasLargeEmbeddedImage(slice) {
+  const svgOpen = /<svg\b[^>]*>/i.exec(slice);
+  if (!svgOpen) return true;
+  let vbW = NaN, vbH = NaN;
+  const vb = /\bviewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(svgOpen[0]);
+  if (vb) {
+    vbW = parseFloat(vb[1]);
+    vbH = parseFloat(vb[2]);
+  } else {
+    vbW = parseSvgAttrNum(svgOpen[0], 'width');
+    vbH = parseSvgAttrNum(svgOpen[0], 'height');
+  }
+  const vbArea = vbW * vbH;
+  if (!Number.isFinite(vbArea) || vbArea <= 0) return true;
+
+  const imgIds = new Set();
+  for (const m of slice.matchAll(/<image\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*>/gi)) imgIds.add(m[1]);
+  const imgPatIds = new Set();
+  for (const m of slice.matchAll(/<pattern\b([^>]*)>([\s\S]*?)<\/pattern>/gi)) {
+    const idm = /\bid\s*=\s*["']([^"']+)["']/i.exec(m[1]);
+    if (!idm) continue;
+    if (/<image\b/i.test(m[2])) {
+      imgPatIds.add(idm[1]);
+    } else if (imgIds.size > 0) {
+      for (const um of m[2].matchAll(/\b(?:xlink:)?href\s*=\s*["']#([^"']+)["']/gi)) {
+        if (imgIds.has(um[1])) { imgPatIds.add(idm[1]); break; }
+      }
+    }
+  }
+
+  const visible = slice.replace(/<defs\b[\s\S]*?<\/defs>/gi, '');
+  let imgArea = 0;
+  for (const m of visible.matchAll(/<image\b[^>]*>/gi)) {
+    const w = parseSvgAttrNum(m[0], 'width'), h = parseSvgAttrNum(m[0], 'height');
+    if (!Number.isFinite(w) || !Number.isFinite(h)) return true;
+    imgArea += w * h;
+  }
+  if (imgIds.size > 0) {
+    for (const m of visible.matchAll(/<use\b[^>]*>/gi)) {
+      const hm = /\b(?:xlink:)?href\s*=\s*["']#([^"']+)["']/i.exec(m[0]);
+      if (!hm || !imgIds.has(hm[1])) continue;
+      const w = parseSvgAttrNum(m[0], 'width'), h = parseSvgAttrNum(m[0], 'height');
+      if (!Number.isFinite(w) || !Number.isFinite(h)) return true;
+      imgArea += w * h;
+    }
+  }
+  if (imgPatIds.size > 0) {
+    for (const m of visible.matchAll(/<([a-z][\w:-]*)\b[^>]*\bfill\s*[:=]\s*["']?\s*url\(\s*#([^)"'\s]+)\s*\)[^>]*>/gi)) {
+      if (!imgPatIds.has(m[2])) continue;
+      if (m[1].toLowerCase() !== 'rect') return true;
+      const w = parseSvgAttrNum(m[0], 'width'), h = parseSvgAttrNum(m[0], 'height');
+      if (!Number.isFinite(w) || !Number.isFinite(h)) return true;
+      imgArea += w * h;
+    }
+  }
+  return imgArea <= 0 || (imgArea / vbArea) > 0.18;
+}
 
 export const inlineLogoMethods = {
   /**
@@ -140,7 +210,8 @@ export const inlineLogoMethods = {
     }
 
     if (!/<(?:svg|symbol|path|rect|circle|ellipse|line|polyline|polygon|g)\b/i.test(slice)) return false;
-    if (/<image\b/i.test(slice)) return false;
+    const hasEmbeddedImg = /<image\b/i.test(slice);
+    if (hasEmbeddedImg && hasLargeEmbeddedImage(slice)) return false;
 
     // Strip <clipPath> and <mask> blocks so white Figma clipPath rects never fool monochrome detection
     const clean = slice
@@ -174,8 +245,8 @@ export const inlineLogoMethods = {
     }
 
     // No explicit fill/stroke in SVG defaults to solid black!
-    if (total === 0 && vivid === 0) return /<(?:path|circle|rect|polygon|polyline|line|ellipse|text)\b/i.test(clean);
-    if (vivid === 0) return dark > 0 && dark === total;
+    if (total === 0 && vivid === 0) return !hasEmbeddedImg && /<(?:path|circle|rect|polygon|polyline|line|ellipse|text)\b/i.test(clean);
+    if (vivid === 0) return dark > 0 && dark === total && (!hasEmbeddedImg || dark >= 3);
     // Allow horizontal brand wordmarks with a colored mark + predominantly dark letters (e.g. SubQ, Suez)
     if (dark >= 3 && dark / total >= 0.75 && vivid / (dark + vivid) <= 0.52) {
       const vb = /\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(clean);
@@ -311,7 +382,7 @@ export const inlineLogoMethods = {
       if (resolvedSrc) {
         const attrW = parseInt(img.getAttribute('width') || '', 10) || 0;
         const attrH = parseInt(img.getAttribute('height') || '', 10) || 0;
-        if (attrW > 0 && attrH > 0 && attrW <= 340 && attrH <= 120 && attrW * attrH <= 28000) {
+        if (attrW > 0 && attrH > 0 && attrW <= MAX_LOGO_W && attrH <= MAX_LOGO_H && attrW * attrH <= MAX_LOGO_AREA) {
           const isSvgImg = /\.svg(?:[?#]|$)/i.test(resolvedSrc);
           const isSmallIcon = (attrW <= 48 && attrH <= 48) || (isSvgImg && attrW <= 64 && attrH <= 64);
           const cachedVerdict = this._getCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg);
@@ -357,8 +428,8 @@ export const inlineLogoMethods = {
     const h = img.height || (rect && rect.height > 0 ? rect.height : nh);
     const inUiChrome = !!(img.closest && img.closest('button,a,header,nav'));
     const isSmallIcon = (w <= 48 && h <= 48) || (isSvgImg && inUiChrome && w <= 64 && h <= 64);
-    // Probe small UI icons (e.g. hamburger/chevron .svg/.png) and horizontal navbar logos only
-    if (nw < 4 || nh < 4 || w > 340 || h > 120 || (w * h > 28000)) {
+    // Probe small UI icons (e.g. hamburger/chevron .svg/.png) and horizontal navbar logos/badges only
+    if (nw < 4 || nh < 4 || w > MAX_LOGO_W || h > MAX_LOGO_H || (w * h > MAX_LOGO_AREA)) {
       this.probedImgs.add(img);
       return;
     }

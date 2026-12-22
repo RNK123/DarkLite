@@ -836,7 +836,7 @@ export class InlineEngine {
     };
     clearAttrRefs(this.invertedImgs, 'data-dl-inv');
     clearAttrRefs(this.dimmedEls, 'data-dl-dim');
-    clearAttrRefs(this.onLightEls, 'data-dl-on-light');
+    clearAttrRefs(this.onLightEls, 'data-dl-on-light', 'data-dl-on-light-bd');
     clearAttrRefs(this.keepColorEls, 'data-dl-keep-color');
     clearAttrRefs(this.invCtrlEls, 'data-dl-inv-ctrl', 'data-dl-inv-bd');
     clearAttrRefs(this.pseudoBarEls, 'data-dl-pseudo-bar');

@@ -74,10 +74,39 @@ const writeUiProp = (self, writes, el, prop, val) => {
   if (writes) writes.push([0, el, prop, val, 'important']);
   else self._writeInlineProp(el, prop, val, 'important');
 };
-const markUiPseudo = (self, writes, el, tokens) => {
-  if (writes) writes.push([1, el, tokens]);
-  else self._markPseudoBar(el, tokens);
+const markUiPseudo = (self, writes, el, tokens, replace = false) => {
+  if (writes) writes.push([1, el, tokens, replace]);
+  else self._markPseudoBar(el, tokens, replace);
 };
+
+const SR_ONLY_CLASS_RE = /(?:^|\s)(?:visually[-_]?hidden|sr-only|screen-reader-text|a11y-hidden|u-visually-hidden)(?:\s|$)/i;
+
+// Returns true when an interactive control's only children are screen-reader-only labels (e.g. Apple `.dotnav-link > .visuallyhidden`)
+function hasOnlyVisuallyHiddenChildren(el) {
+  const nodes = el.childNodes;
+  if (nodes) {
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].nodeType === 3 && nodes[i].nodeValue && nodes[i].nodeValue.trim().length > 0) return false;
+    }
+  }
+  const kids = el.children;
+  if (!kids || kids.length === 0) return true;
+  if (kids.length > 4) return false;
+  for (let i = 0; i < kids.length; i++) {
+    const k = kids[i];
+    const cls = typeof k.className === 'string' ? k.className : '';
+    if (cls && SR_ONLY_CLASS_RE.test(cls)) continue;
+    const kr = k.getBoundingClientRect ? k.getBoundingClientRect() : null;
+    if (!kr || (kr.width > 1.5 && kr.height > 1.5)) return false;
+    let kcs;
+    try { kcs = window.getComputedStyle(k); } catch { return false; }
+    if (!kcs) return false;
+    const hidden = kcs.display === 'none' || kcs.visibility === 'hidden' || parseFloat(kcs.opacity) === 0 ||
+      kcs.overflow === 'hidden' || (kcs.clip && kcs.clip !== 'auto') || (kcs.clipPath && kcs.clipPath !== 'none');
+    if (!hidden) return false;
+  }
+  return true;
+}
 
 const ACTIVE_TAB_SELECTOR = '[aria-selected="true"],[aria-current="page"],[aria-current="true"],[data-state="active"]';
 
@@ -141,8 +170,22 @@ export const inlineUiIconMethods = {
     return this.transformer ? this.transformer.bgLum < 0.25 : true;
   },
 
-  _markPseudoBar(el, tokens) {
-    if (!el || !tokens || tokens.length === 0) return;
+  _markPseudoBar(el, tokens, replace = false) {
+    if (!el || !tokens) return;
+    if (replace) {
+      const cur = el.getAttribute ? el.getAttribute('data-dl-pseudo-bar') : null;
+      if (tokens.length === 0) {
+        if (cur != null) el.removeAttribute('data-dl-pseudo-bar');
+        return;
+      }
+      const next = tokens.join(' ');
+      if (cur === next) return;
+      if (cur == null) this.pseudoBarEls.add(new WeakRef(el));
+      el.setAttribute('data-dl-pseudo-bar', next);
+      if (this.onNeedOverlay) this.onNeedOverlay();
+      return;
+    }
+    if (tokens.length === 0) return;
     const prev = (el.getAttribute('data-dl-pseudo-bar') || '').split(/\s+/).filter(Boolean);
     const set = new Set(prev);
     let changed = false;
@@ -273,7 +316,7 @@ export const inlineUiIconMethods = {
     for (let i = 0; i < writes.length; i++) {
       const w = writes[i];
       if (w[0] === 0) this._writeInlineProp(w[1], w[2], w[3], w[4]);
-      else if (w[0] === 1) this._markPseudoBar(w[1], w[2]);
+      else if (w[0] === 1) this._markPseudoBar(w[1], w[2], w[3]);
       else this._markInverted(w[1]);
     }
   },
@@ -376,55 +419,67 @@ export const inlineUiIconMethods = {
   },
 
   _inspectPseudoBars(el, isChromeSelf, surfaceCache, writes, isSelectedTab = false) {
+    const prevAttr = el.getAttribute && el.getAttribute('data-dl-pseudo-bar');
+    // Temporarily clear an existing pseudo-bar mark so dynamic state switches (e.g. active dotnav slide change)
+    // evaluate the author's live computed pseudo-element colors instead of our previous !important override!
+    if (prevAttr) el.removeAttribute('data-dl-pseudo-bar');
     const tokens = [];
-    for (const [pName, bgTok, bdTok] of [['::before', 'before', 'before-bd'], ['::after', 'after', 'after-bd']]) {
-      let pcs;
-      try { pcs = window.getComputedStyle(el, pName); } catch { continue; }
-      if (!pcs || pcs.content === 'none' || pcs.content === 'normal') continue;
+    try {
+      for (const [pName, bgTok, bdTok] of [['::before', 'before', 'before-bd'], ['::after', 'after', 'after-bd']]) {
+        let pcs;
+        try { pcs = window.getComputedStyle(el, pName); } catch { continue; }
+        if (!pcs || pcs.content === 'none' || pcs.content === 'normal') continue;
 
-      const pw = parseFloat(pcs.width) || 0;
-      const ph = parseFloat(pcs.height) || 0;
-      // Exclude 1px vertical hairline tree/column dividers on text-bearing controls (e.g. `before:w-px` nested options)
-      const isVerticalHairline = isChromeSelf && pw <= 1.5 && ph >= 16 && !!(el.textContent && el.textContent.trim().length > 0);
-      const isThinPseudo = !isVerticalHairline && isThinBarDim(pw, ph);
-      const pMask = (pcs.maskImage || pcs.webkitMaskImage || '').toLowerCase();
-      const isMaskPseudo = !!pMask && pMask !== 'none' && pMask.includes('url(') && pw <= 48 && ph <= 48;
-      const isEmptyPseudo = pcs.content === '""' || pcs.content === "''";
-      const brStr = pcs.borderRadius || '';
-      const isRoundedPseudo = isRoundedRadius(brStr);
-      const isDotOrPillPseudo = isEmptyPseudo && isRoundedPseudo && pw >= 4 && pw <= 48 && ph >= 4 && ph <= 14;
+        const pw = parseFloat(pcs.width) || 0;
+        const ph = parseFloat(pcs.height) || 0;
+        // Exclude 1px vertical hairline tree/column dividers on text-bearing controls (e.g. `before:w-px` nested options)
+        const isVerticalHairline = isChromeSelf && pw <= 1.5 && ph >= 16 && !!(el.textContent && el.textContent.trim().length > 0);
+        const isThinPseudo = !isVerticalHairline && isThinBarDim(pw, ph);
+        const pMask = (pcs.maskImage || pcs.webkitMaskImage || '').toLowerCase();
+        const isMaskPseudo = !!pMask && pMask !== 'none' && pMask.includes('url(') && pw <= 48 && ph <= 48;
+        const isEmptyPseudo = pcs.content === '""' || pcs.content === "''";
+        const brStr = pcs.borderRadius || '';
+        const isRoundedPseudo = isRoundedRadius(brStr);
+        const isDotOrPillPseudo = isEmptyPseudo && isRoundedPseudo && pw >= 4 && pw <= 48 && ph >= 4 && ph <= 14;
 
-      if ((isThinPseudo || isMaskPseudo || isDotOrPillPseudo) && this._isDarkNeutralColor(pcs.backgroundColor, 0.18, 38, isDotOrPillPseudo ? 0.22 : 0.4)) {
-        if (this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
-          const p = isDotOrPillPseudo ? parseColor(pcs.backgroundColor.trim()) : null;
-          tokens.push(p && p[3] < 0.72 ? `${bgTok}-muted` : bgTok);
-        }
-        continue;
-      }
-
-      // Active tab / nav indicator bar (`height: 3px; background-color: #fff` darkened to `#181a1b` on dark tab bars,
-      // e.g. Gmail "Principale" `.aAy::before`, Material/YouTube tabs). Reversible via active-state CSS selector!
-      if (isSelectedTab && isEmptyPseudo && !isThinPseudo) {
-        const isRoundedBar = (parseFloat(pcs.borderTopLeftRadius) || 0) >= 1 ||
-          (parseFloat(pcs.borderTopRightRadius) || 0) >= 1 ||
-          (parseFloat(brStr) || 0) >= 1;
-        const isTabIndicator =
-          (ph >= 2 && ph <= 5 && pw >= 16 && pw <= 380 && (ph >= 2.5 || isRoundedBar)) ||
-          (pw >= 2 && pw <= 5 && ph >= 14 && ph <= 72 && (pw >= 2.5 || isRoundedBar));
-        if (isTabIndicator && this._isDarkNeutralColor(pcs.backgroundColor, 0.14, 28, 0.75) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
-          tokens.push(`${bgTok}-tab`);
+        if ((isThinPseudo || isMaskPseudo || isDotOrPillPseudo) && this._isDarkNeutralColor(pcs.backgroundColor, 0.18, 38, isDotOrPillPseudo ? 0.22 : 0.4)) {
+          if (this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
+            const p = isDotOrPillPseudo ? parseColor(pcs.backgroundColor.trim()) : null;
+            tokens.push(p && p[3] < 0.72 ? `${bgTok}-muted` : bgTok);
+          }
           continue;
         }
-      }
 
-      // Border-drawn pseudo hamburger (`border-top: 2px solid #111; border-bottom: 2px solid #111` or `double`)
-      if (pw >= 6 && pw <= 44 && ph >= 3 && ph <= 24 && isBurgerBorderStyle(pcs)) {
-        if ((this._isDarkNeutralColor(pcs.borderTopColor) || this._isDarkNeutralColor(pcs.borderBottomColor)) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
-          tokens.push(bdTok);
+        // Active tab / nav indicator bar (`height: 3px; background-color: #fff` darkened to `#181a1b` on dark tab bars,
+        // e.g. Gmail "Principale" `.aAy::before`, Material/YouTube tabs). Reversible via active-state CSS selector!
+        if (isSelectedTab && isEmptyPseudo && !isThinPseudo) {
+          const isRoundedBar = (parseFloat(pcs.borderTopLeftRadius) || 0) >= 1 ||
+            (parseFloat(pcs.borderTopRightRadius) || 0) >= 1 ||
+            (parseFloat(brStr) || 0) >= 1;
+          const isTabIndicator =
+            (ph >= 2 && ph <= 5 && pw >= 16 && pw <= 380 && (ph >= 2.5 || isRoundedBar)) ||
+            (pw >= 2 && pw <= 5 && ph >= 14 && ph <= 72 && (pw >= 2.5 || isRoundedBar));
+          if (isTabIndicator && this._isDarkNeutralColor(pcs.backgroundColor, 0.14, 28, 0.75) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
+            tokens.push(`${bgTok}-tab`);
+            continue;
+          }
+        }
+
+        // Border-drawn pseudo hamburger (`border-top: 2px solid #111; border-bottom: 2px solid #111` or `double`)
+        if (pw >= 6 && pw <= 44 && ph >= 3 && ph <= 24 && isBurgerBorderStyle(pcs)) {
+          if ((this._isDarkNeutralColor(pcs.borderTopColor) || this._isDarkNeutralColor(pcs.borderBottomColor)) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
+            tokens.push(bdTok);
+          }
         }
       }
+    } finally {
+      if (prevAttr) el.setAttribute('data-dl-pseudo-bar', prevAttr);
     }
-    if (tokens.length > 0) markUiPseudo(this, writes, el, tokens);
+    if (prevAttr) {
+      if (tokens.join(' ') !== prevAttr) markUiPseudo(this, writes, el, tokens, true);
+    } else if (tokens.length > 0) {
+      markUiPseudo(this, writes, el, tokens, false);
+    }
   },
 
   _inspectUiChromeElement(el, isChromeSelf, surfaceCache, writes) {
@@ -444,7 +499,7 @@ export const inlineUiIconMethods = {
         this._inspectPseudoBars(el, true, surfaceCache, writes, isSelectedTab);
       }
       if (w > 48 || h > 48) return;
-      if (el.childElementCount > 0 || (el.textContent && el.textContent.trim().length > 0)) return;
+      if ((el.childElementCount > 0 || (el.textContent && el.textContent.trim().length > 0)) && !hasOnlyVisuallyHiddenChildren(el)) return;
     } else {
       // Child active tab indicator bar (e.g. 3px-tall <span>/<div> inside `[aria-selected="true"]`)
       if (!el.childElementCount && ((h >= 2 && h <= 5 && w >= 16 && w <= 380) || (w >= 2 && w <= 5 && h >= 14 && h <= 72)) &&

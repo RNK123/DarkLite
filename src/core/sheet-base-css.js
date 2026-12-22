@@ -110,6 +110,7 @@ export function buildOverlayCss(transformer, smartIcons = true) {
     `[data-dl-inv-ctrl="1"] :is(a,span,p,div,strong,b,em,small){background-color:transparent!important;}` +
     `[data-dl-inv-ctrl="1"][data-dl-inv-bd="1"]{border-color:${invBg}!important;}` +
     `[data-dl-on-light="1"]{color:${invFg}!important;text-shadow:none!important;}` +
+    `[data-dl-on-light="1"][data-dl-on-light-bd="1"]{border-color:${invFg}!important;}` +
     `[data-dl-inv-ctrl="1"][data-dl-blend-norm="1"],[data-dl-inv-ctrl="1"] [data-dl-blend-norm="1"],[data-dl-on-light="1"][data-dl-blend-norm="1"],[data-dl-on-light="1"] [data-dl-blend-norm="1"]{mix-blend-mode:normal!important;}` +
     `:is([data-dl-inv-ctrl="1"],[data-dl-on-light="1"]) :where(*:not(img):not(video):not(canvas):not(svg *):not([data-dl-keep-color="1"])){color:${invFg}!important;}` +
     `[data-dl-inv-ctrl="1"] :where(svg:not([data-dl-inv="1"])){color:${invFg}!important;}` +

@@ -28,6 +28,8 @@ import { appendMediaBlendReset } from './sheet-blend.js';
 import {
   BORDER_SIDE_ALL_PROPS,
   BORDER_SIDE_IDX,
+  COLOR_SWATCH_HINT_RE,
+  classifyColorSwatchSelector,
   flushBorderSides,
   applySeenMask,
   SVG_TEXT_HALO_SEL_RE,
@@ -96,7 +98,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     const hasMultiBorderOrGeo =
       (dFlags & DF_BORDER_SIDE_MULTI) !== 0 ||
       ((dFlags & DF_BORDER_SIDE) !== 0 && (gFlags !== 0 || (dFlags & DF_BORDER_FULL) !== 0));
+    const swatchKind = COLOR_SWATCH_HINT_RE.test(fullSel) ? classifyColorSwatchSelector(fullSel) : 0;
     const needsComplex =
+      swatchKind !== 0 ||
       dFlags === -1 ||
       gFlags !== 0 ||
       (dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_COLOR)) !== 0 ||
@@ -236,9 +240,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       (solidBorderSides === 1 && transpBorderSides >= 2 && hasThickOrMissingBorderWidth(solidBorderVal));
     const isPartialIconBorder = !isTriangleRule && isSmallIconBox && solidBorderSides >= 1 && (solidBorderSides <= 2 || hasDoubleBorder);
     const hasAnyBorderOrNonCard = hasFullBorderDecl || solidBorderSides >= 1 || isNonCardShadowSelector(fullSel);
-    const needsRoleCtx = isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasSvgPaint;
+    const needsRoleCtx = swatchKind === 2 || isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasSvgPaint;
     const roleCtx = needsRoleCtx ? {
-      isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
+      swatchKind, isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
       hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: true,
     } : null;
     let shadowOpts = opts;
@@ -271,6 +275,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         if (varGraph && !isShadowVar(prop)) varGraph.addDef(sheetId, fullSel, wrappers, prop, val, imp);
         continue;
       }
+      if (swatchKind === 1 && (prop === 'background' || prop === 'background-color' || prop === 'background-image')) continue;
       if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(val)) {
         seen.bg = true;
         body += `background-color:${transformer.elevatedCss}${imp ? '!important' : ''};`;

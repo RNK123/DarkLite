@@ -68,6 +68,16 @@ const TEXT_DEC_NON_COLOR_KW = new Set([
 ]);
 const NON_CARD_SHADOW_SEL_RE = /(?:^|[\s>+~,(])(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[>+~),\s])/i;
 
+function getSelectorSubject(s) {
+  let start = 0, depth = 0;
+  for (let j = 0; j < s.length; j++) {
+    const ch = s.charCodeAt(j);
+    if (ch === 40) depth++; else if (ch === 41 && depth > 0) depth--;
+    else if (depth === 0 && (ch <= 32 || ch === 62 || ch === 43 || ch === 126)) start = j + 1;
+  }
+  return start > 0 ? s.slice(start) : s;
+}
+
 export function isNonCardShadowSelector(sel) {
   if (!sel) return false;
   const c0 = sel.charCodeAt(0);
@@ -78,16 +88,35 @@ export function isNonCardShadowSelector(sel) {
   for (let i = 0; i < parts.length; i++) {
     const s = parts[i].trim();
     if (!s) continue;
-    let start = 0, depth = 0;
-    for (let j = 0; j < s.length; j++) {
-      const ch = s.charCodeAt(j);
-      if (ch === 40) depth++; else if (ch === 41 && depth > 0) depth--;
-      else if (depth === 0 && (ch <= 32 || ch === 62 || ch === 43 || ch === 126)) start = j + 1;
-    }
-    const subject = start > 0 ? s.slice(start) : s;
+    const subject = getSelectorSubject(s);
     if (!/^(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[])/i.test(subject)) return false;
   }
   return parts.length > 0;
+}
+
+export const COLOR_SWATCH_HINT_RE = /(?:swatch|color[-_]?chip|color[-_]?dot|color[-_]?circle)/i;
+const SWATCH_SUBJECT_RE = /(?:^|[.#\[])(?:[\w-]*[-_])?(?:swatch|color[-_]?chip|color[-_]?dot|color[-_]?circle)(?=$|[.#\[\]]|[-_](?:fill|color|inner|dot|circle|preview|sample|ring|border)(?:$|[.#\[\]]))/i;
+const SWATCH_CONTAINER_RE = /(?:swatch|chip|dot|circle)[-_](?:list|items|group|container|wrap|wrapper|panel|bar|row|grid|picker|selector|label|text|name|title|header|popover|tooltip|box)/i;
+const PSEUDO_EL_RE = /::?(?:before|after)\b/i;
+
+// Returns 1 for product color swatch elements (preserve literal fill color),
+// 2 for swatch `::before`/`::after` border rings (invert dark rings to light via ROLE.TEXT), or 0 otherwise.
+export function classifyColorSwatchSelector(sel) {
+  if (!sel || !COLOR_SWATCH_HINT_RE.test(sel)) return 0;
+  const parts = splitTopLevel(sel, ',');
+  let kind = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const s = parts[i].trim();
+    if (!s) continue;
+    const subject = getSelectorSubject(s);
+    const isPseudo = PSEUDO_EL_RE.test(subject);
+    const baseSubj = subject.replace(/:+[\w-]+(?:\([^)]*\))?/g, '');
+    if (!SWATCH_SUBJECT_RE.test(baseSubj) || SWATCH_CONTAINER_RE.test(baseSubj)) return 0;
+    const partKind = isPseudo ? 2 : 1;
+    if (kind === 0) kind = partKind;
+    else if (kind !== partKind) return 0;
+  }
+  return kind;
 }
 
 export const BORDER_SIDE_IDX = { 'border-top-color': 0, 'border-right-color': 1, 'border-bottom-color': 2, 'border-left-color': 3 };
@@ -545,6 +574,9 @@ export function hasElevatedDropShadow(val) {
 
 // Shared semantic role-override resolver used by BOTH CSSOM and CSS-text compilers
 export function resolveRoleOverride(prop, val, ctx) {
+  if (ctx.swatchKind === 2 && (prop === 'background-image' || prop === 'background' || prop === 'background-color' || prop.startsWith('border'))) {
+    return ROLE.TEXT;
+  }
   if (ctx.isTextClip && (prop === 'background-image' || prop === 'background' || prop === 'background-color')) {
     return ROLE.TEXT;
   }

@@ -83,6 +83,30 @@ export const inlineBackdropMethods = {
       }
       if (!markedAny && this.onNeedOverlay) { this.onNeedOverlay(); markedAny = true; }
       if (t.getAttribute('data-dl-on-light') !== '1') { t.setAttribute('data-dl-on-light', '1'); this.onLightEls.add(new WeakRef(t)); this._hasLightZone = true; }
+      // Promote transparent interactive CTA wrappers (`<a class="button-secondary-neutral"><span class="icon-copy">...</span><span class="icon-after"/></a>`)
+      // so sibling pseudo-element chevrons and outline borders also switch to dark ink on bright backdrops!
+      const pEl = t.parentElement;
+      if (pEl && pEl.nodeType === 1 && pEl !== backdropEl && (!backdropEl || !pEl.contains || !pEl.contains(backdropEl)) &&
+          typeof pEl.getAttribute === 'function' && typeof pEl.setAttribute === 'function' &&
+          (pEl.tagName === 'A' || pEl.tagName === 'BUTTON' || pEl.getAttribute('role') === 'button')) {
+        try {
+          const pcs = window.getComputedStyle(pEl);
+          const pbg = pcs && pcs.backgroundColor ? parseColor(pcs.backgroundColor) : null;
+          if (!pbg || pbg[3] < 0.25) {
+            if (pEl.getAttribute('data-dl-on-light') !== '1') {
+              pEl.setAttribute('data-dl-on-light', '1');
+              this.onLightEls.add(new WeakRef(pEl));
+              this._hasLightZone = true;
+            }
+            const btw = parseFloat(pcs && pcs.borderTopWidth) || 0;
+            const btp = btw >= 0.5 && pcs && pcs.borderTopColor ? parseColor(pcs.borderTopColor) : null;
+            if (btp && btp[3] >= 0.45 && relativeLuminance(btp[0], btp[1], btp[2]) > 0.45 &&
+                (Math.max(btp[0], btp[1], btp[2]) - Math.min(btp[0], btp[1], btp[2])) < 45) {
+              pEl.setAttribute('data-dl-on-light-bd', '1');
+            }
+          }
+        } catch {}
+      }
       for (let k = 0; k < keepColorKids.length; k++) { keepColorKids[k].setAttribute('data-dl-keep-color', '1'); this.keepColorEls.add(new WeakRef(keepColorKids[k])); }
       if (blendTargets.length > 0) this._applyInvertBlendNorm(blendTargets);
       if (t.getAttribute('data-dl-inv') === '1') t.removeAttribute('data-dl-inv');
@@ -155,11 +179,22 @@ export const inlineBackdropMethods = {
       let cs;
       try { cs = window.getComputedStyle(cur); } catch { break; }
       if (cs) {
-        if (cs.position && cs.position !== 'static') positioned = true;
+        const isPos = !!(cs.position && cs.position !== 'static');
+        if (isPos) positioned = true;
         const zi = parseInt(cs.zIndex, 10);
         if (!Number.isNaN(zi)) {
-          z = zi;
-          hasExplicitZ = true;
+          let zApplies = isPos;
+          if (!zApplies && cur.parentElement) {
+            try {
+              const pd = window.getComputedStyle(cur.parentElement).display || '';
+              if (pd.includes('flex') || pd.includes('grid')) zApplies = true;
+            } catch {}
+          }
+          if (zApplies) {
+            positioned = true;
+            z = zi;
+            hasExplicitZ = true;
+          }
         }
       }
       cur = cur.parentElement;

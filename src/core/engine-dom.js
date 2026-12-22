@@ -35,7 +35,7 @@ const NON_ACTIVE_DATA_STATES = new Set([
 ]);
 const SUBTREE_OBSERVE_ATTRS = [
   'style', 'bgcolor', 'color', 'fill', 'stroke',
-  'href', 'src', 'disabled', 'rel', 'media', 'class',
+  'href', 'src', 'srcdoc', 'disabled', 'rel', 'media', 'class',
   ...VISIBILITY_WATCH_ATTRS, ...SELECTION_WATCH_ATTRS,
 ];
 const THEME_CLASS_HINT_RE = /(?:dark|light|night|day|theme|mode|scheme|dim|oled|amoled|contrast|skin-|cds--g|invert)/i;
@@ -174,16 +174,8 @@ export const domMethods = {
 
   // --- Same-origin `srcdoc` / `about:blank` iframe management ---
 
-  _scanIframes(rootEl) {
-    if (!rootEl || !this.active || this.mode !== 'dynamic') return;
-    if (rootEl.tagName === 'IFRAME') { this._checkIframe(rootEl); return; }
-    if (typeof rootEl.querySelectorAll !== 'function') return;
-    const frames = rootEl.querySelectorAll('iframe');
-    for (let i = 0; i < frames.length; i++) this._checkIframe(frames[i]);
-  },
-
   _checkIframe(iframe) {
-    if (!iframe || !this.active || this.mode !== 'dynamic' || this.childEngines.has(iframe)) return;
+    if (!iframe || !this.active || this.mode !== 'dynamic') return;
     if (!this.watchedIframes.has(iframe)) {
       this.watchedIframes.add(iframe);
       const gen = this._teardownGen;
@@ -205,9 +197,17 @@ export const domMethods = {
       if (!f.isConnected || this.childEngines.has(f)) { try { obs.disconnect(); } catch {} this.pendingIframeObservers.delete(f); }
     }
     for (const [frame, child] of this.childEngines || []) {
-      if (!frame.isConnected) {
+      let staleDoc = false;
+      if (frame.isConnected) {
+        try {
+          const curDoc = frame.contentDocument;
+          if (curDoc && curDoc !== child.doc) staleDoc = true;
+        } catch {}
+      }
+      if (!frame.isConnected || staleDoc) {
         try { const cw = child.win; child.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
         this.childEngines.delete(frame);
+        if (staleDoc && this.active && this.mode === 'dynamic') this._tryAttachIframe(frame);
       }
     }
   },
@@ -236,7 +236,16 @@ export const domMethods = {
   },
 
   _tryAttachIframe(iframe) {
-    if (!iframe || !iframe.isConnected || this.childEngines.has(iframe)) return;
+    if (!iframe || !iframe.isConnected) return;
+    const existing = this.childEngines.get(iframe);
+    if (existing) {
+      let curDoc = null;
+      try { curDoc = iframe.contentDocument; } catch { return; }
+      if (curDoc && existing.doc === curDoc && existing.win && existing.win.__darkliteStarted) return;
+      // Reused iframe swapped contentDocument (e.g. Proton Mail switching messages): tear down stale child engine
+      try { const cw = existing.win; existing.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
+      this.childEngines.delete(iframe);
+    }
     try {
       const iwin = iframe.contentWindow;
       const idoc = iframe.contentDocument;
@@ -351,7 +360,6 @@ export const domMethods = {
     if (!this.rootThemeObserver) {
       this.rootThemeObserver = new MutationObserver((muts) => {
         let recheckTheme = false;
-      let sawRemoved = false;
         let rootReplaced = false;
         for (let i = 0; i < muts.length; i++) {
           const m = muts[i];
@@ -475,6 +483,8 @@ export const domMethods = {
             if (this.inlineEngine.probedImgs) this.inlineEngine.probedImgs.delete(el);
             if (this.pendingAttrNodes) this.pendingAttrNodes.push(el);
             else this.pendingInlineNodes.push(el);
+          } else if ((m.attributeName === 'srcdoc' || m.attributeName === 'src') && el.tagName === 'IFRAME') {
+            this._checkIframe(el);
           } else if (m.attributeName === 'src' && el.tagName === 'IMG' && this.inlineEngine) {
             // Re-probe lazy/proxied images whose `src` swaps after placeholder (e.g. Proton Mail)
             const ie = this.inlineEngine;
@@ -541,6 +551,12 @@ export const domMethods = {
               let p = el.parentElement;
               for (let depth = 0; p && depth < 4; depth++, p = p.parentElement) {
                 if (isInteractiveEl(p, false)) { scope = p; break; }
+              }
+              // Wrapper item (e.g. `<li class="dotnav-item current"><a class="dotnav-link">...</a></li>`) wrapping an interactive control
+              if (!scope && el.childElementCount > 0 && el.childElementCount <= 4 && el.children) {
+                for (let k = 0; k < el.children.length; k++) {
+                  if (isInteractiveEl(el.children[k], false)) { scope = el; break; }
+                }
               }
               skipBackdrops = true;
             }

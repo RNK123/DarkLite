@@ -54,7 +54,11 @@ function estimateSvgPathBBoxSize(d) {
       add(rel ? cx + x1 : x1, rel ? cy + y1 : y1);
       cx = rel ? cx + x : x; cy = rel ? cy + y : y; add(cx, cy);
     } else if (u === 'A') {
-      const rx = num(), ry = num(); num(); num(); num(); const x = num(), y = num();
+      const rx = num(), ry = num(), xRot = num();
+      const f1 = i < tokens.length ? tokens[i++] : '';
+      const f2 = i < tokens.length ? tokens[i++] : '';
+      if (!Number.isFinite(xRot) || (f1 !== '0' && f1 !== '1') || (f2 !== '0' && f2 !== '1')) return null;
+      const x = num(), y = num();
       if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
       const nx = rel ? cx + x : x, ny = rel ? cy + y : y;
       add(cx, cy); add(nx, ny);

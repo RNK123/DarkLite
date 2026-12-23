@@ -418,17 +418,24 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
     ((hasExplicitBodyBg && hasExplicitRootBg && rootLum < 0.14) ||
       (hasExplicitBodyBg && !hasExplicitRootBg) ||
       (hasExplicitRootBg && rootLum < 0.14 && !hasExplicitBodyBg));
-  if (hasUnambiguousDarkCanvas && (explicitAttr || browserCanvasDark || (shell && sLum < 0.13))) {
+  if (hasUnambiguousDarkCanvas && shell && sLum < 0.13) {
     let hasLightInner = false;
-    const innerSels = ['article', '#content', '.content', '#main'];
-    for (let i = 0; i < innerSels.length; i++) {
-      const el = doc.querySelector(innerSels[i]);
-      if (!el || el === body || el === shell) continue;
+    const innerSels = ['article', '#content', '.content', '#main', '.app', '.page', '[role="application"]'];
+    const checked = new Set();
+    const checkLight = (el) => {
+      if (!el || el === body || el === shell || el.tagName === 'IFRAME' || checked.has(el)) return false;
+      checked.add(el);
       const ib = getEffectiveBg(el, win, viewportCanvas);
-      if (relativeLuminance(ib[0], ib[1], ib[2]) > 0.42) {
+      return relativeLuminance(ib[0], ib[1], ib[2]) > 0.42;
+    };
+    for (let i = 0; i < innerSels.length; i++) {
+      if (checkLight(doc.querySelector(innerSels[i]))) {
         hasLightInner = true;
         break;
       }
+    }
+    if (!hasLightInner && body && body.firstElementChild && checkLight(body.firstElementChild)) {
+      hasLightInner = true;
     }
     if (!hasLightInner) {
       return {

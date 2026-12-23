@@ -37,10 +37,7 @@ const pendingNdUpdates = new Map();
 let ndFlushTimer = 0;
 
 function flushPendingNdHints() {
-  if (ndFlushTimer) {
-    clearTimeout(ndFlushTimer);
-    ndFlushTimer = 0;
-  }
+  if (ndFlushTimer) ndFlushTimer = 0;
   if (pendingNdUpdates.size === 0) return;
   const pending = [...pendingNdUpdates.entries()];
   pendingNdUpdates.clear();
@@ -72,6 +69,9 @@ function clearDlSkipAndInstallHook() {
     const rt = document.documentElement;
     if (rt && rt.hasAttribute && rt.hasAttribute('data-dl-skip')) {
       rt.removeAttribute('data-dl-skip');
+      if (engine && typeof engine.markAllSheetsDirty === 'function') {
+        engine.markAllSheetsDirty();
+      }
       window.dispatchEvent(new CustomEvent('__dl_hook_install__'));
     }
   } catch {}
@@ -88,11 +88,33 @@ function setHostDarkHint(key, val) {
     for (let i = 0; i < keys.length - ND_MAX_ENTRIES; i++) delete ndCache[keys[i]];
   }
   pendingNdUpdates.set(key, [val, now]);
-  if (ndFlushTimer) clearTimeout(ndFlushTimer);
-  ndFlushTimer = setTimeout(() => {
-    ndFlushTimer = 0;
-    flushPendingNdHints();
-  }, 400);
+  if (!ndFlushTimer) {
+    ndFlushTimer = 1;
+    Promise.resolve().then(() => {
+      ndFlushTimer = 0;
+      if (pendingNdUpdates.size === 0) return;
+      const pending = [...pendingNdUpdates.entries()];
+      pendingNdUpdates.clear();
+      queueStorageWrite(() =>
+        storageGetKeys(ND_STORE_KEY)
+          .then((data) => {
+            const fresh = (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object')
+              ? { ...data[ND_STORE_KEY] }
+              : { ...ndCache };
+            for (const [pKey, pVal] of pending) {
+              delete fresh[pKey];
+              fresh[pKey] = pVal;
+            }
+            const freshKeys = Object.keys(fresh);
+            if (freshKeys.length > ND_MAX_ENTRIES) {
+              for (let i = 0; i < freshKeys.length - ND_MAX_ENTRIES; i++) delete fresh[freshKeys[i]];
+            }
+            ndCache = fresh;
+            return storageSetObj({ [ND_STORE_KEY]: fresh });
+          })
+      ).catch(() => {});
+    });
+  }
 }
 
 // Lightweight same-tab sessionStorage hint ONLY (zero writes to page localStorage!)

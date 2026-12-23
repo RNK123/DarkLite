@@ -460,6 +460,9 @@ export class InlineEngine {
       }
     } finally {
       this._inRetheme = false;
+      if ((this._deferredSwatchEls && this._deferredSwatchEls.size > 0) || (this._deferredThinBarEls && this._deferredThinBarEls.size > 0)) {
+        this._scheduleDeferredLayoutFlush();
+      }
     }
   }
 
@@ -605,6 +608,9 @@ export class InlineEngine {
       }
       if (scheduleUi) this.scheduleUiIconScan(el);
     }
+    if ((this._deferredSwatchEls && this._deferredSwatchEls.size > 0) || (this._deferredThinBarEls && this._deferredThinBarEls.size > 0)) {
+      this._scheduleDeferredLayoutFlush();
+    }
     if (this.varGraph && this.varGraph.dirty && this.onVarDirty) this.onVarDirty();
     return processed;
   }
@@ -640,6 +646,9 @@ export class InlineEngine {
           tag === 'HEADER' || tag === 'NAV' || el.getAttribute('role') === 'button')) {
         this.scheduleUiIconScan(el, true);
       }
+    }
+    if ((this._deferredSwatchEls && this._deferredSwatchEls.size > 0) || (this._deferredThinBarEls && this._deferredThinBarEls.size > 0)) {
+      this._scheduleDeferredLayoutFlush();
     }
     if (this.varGraph && this.varGraph.dirty && this.onVarDirty) this.onVarDirty();
     return processed;
@@ -724,6 +733,9 @@ export class InlineEngine {
     this._uiScanDeferCount = 0;
     if (this._eagerLogoRafId) { cancelFrame(this._eagerLogoRafId); this._eagerLogoRafId = 0; }
     this._eagerLogoQueue.length = 0;
+    if (this._deferredLayoutRafId) { cancelFrame(this._deferredLayoutRafId); this._deferredLayoutRafId = 0; }
+    if (this._deferredSwatchEls) this._deferredSwatchEls.clear();
+    if (this._deferredThinBarEls) this._deferredThinBarEls.clear();
     this._inlineStyleCache.clear();
     this._lastFullBgScanGen = -1;
     if (this.svgSizeCache) this.svgSizeCache = new WeakMap();

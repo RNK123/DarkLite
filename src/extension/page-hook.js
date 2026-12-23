@@ -230,7 +230,14 @@
   if (isSkipped()) {
     if (!window.__dlHookPending) {
       window.__dlHookPending = true;
-      window.addEventListener('__dl_hook_install__', () => { window.__dlHookPending = false; if (!isSkipped()) install(); }, { once: true });
+      const onInstall = () => {
+        if (!isSkipped()) {
+          window.__dlHookPending = false;
+          if (typeof window.removeEventListener === 'function') window.removeEventListener('__dl_hook_install__', onInstall);
+          install();
+        }
+      };
+      window.addEventListener('__dl_hook_install__', onInstall);
     }
   } else {
     install();

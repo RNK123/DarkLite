@@ -263,6 +263,57 @@ test('5. swatch & thin-bar defer layout reads', async () => {
   assert.ok(lastR < firstW, `reads before writes; calls=${calls.join('')}`);
 });
 
+test('restoreAll cancels pending deferred layout flush and clears candidate sets', async () => {
+  const { InlineEngine } = await import('../../src/core/inline-engine.js');
+  const engine = new InlineEngine({ textCss: '#fff', bgLum: 0.1 }, { roles: new Map() });
+  const sw = makeEl('SPAN');
+  const tb = makeEl('SPAN');
+  engine._deferredSwatchEls = new Set([sw]);
+  engine._deferredThinBarEls = new Set([tb]);
+  engine._deferredLayoutRafId = 99999;
+  const origCancel = global.cancelAnimationFrame;
+  let cancelled = 0;
+  global.cancelAnimationFrame = (id) => { if (id === 99999) cancelled++; };
+  try {
+    engine.restoreAll();
+    assert.equal(cancelled, 1, 'restoreAll should cancel pending deferred flush handle');
+    assert.equal(engine._deferredLayoutRafId, 0);
+    assert.equal(engine._deferredSwatchEls.size, 0);
+    assert.equal(engine._deferredThinBarEls.size, 0);
+  } finally {
+    global.cancelAnimationFrame = origCancel;
+  }
+});
+
+test('inline-backdrops uses ownerDocument.createTreeWalker with null filter (Firefox Xray safe)', async () => {
+  const { InlineEngine } = await import('../../src/core/inline-engine.js');
+  const { inlineBackdropMethods } = await import('../../src/core/inline-backdrops.js');
+  const engine = new InlineEngine({ textCss: '#fff', bgLum: 0.1 }, { roles: new Map() });
+  let seenFilter = 'unset';
+  let usedOwnerDoc = false;
+  const backdrop = makeEl('DIV');
+  backdrop.contains = () => false;
+  const container = makeEl('DIV');
+  container.querySelectorAll = () => [];
+  container.ownerDocument = {
+    createTreeWalker(root, whatToShow, filter) {
+      usedOwnerDoc = true;
+      seenFilter = filter;
+      return { nextNode: () => null };
+    },
+  };
+  const bRect = { left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200 };
+  inlineBackdropMethods._findOverlaidLightText.call(engine, backdrop, bRect, container, true);
+  assert.equal(usedOwnerDoc, true, 'must use container.ownerDocument');
+  assert.equal(seenFilter, null, 'must pass null filter to avoid Firefox Xray acceptNode error');
+});
+
+test('inline-svg rejects SVGO glued arc flags in estimateSvgPathBBoxSize', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../../src/core/inline-svg.js', import.meta.url), 'utf8');
+  assert.match(src, /\(f1 !== '0' && f1 !== '1'\) \|\| \(f2 !== '0' && f2 !== '1'\)/);
+});
+
 // ROLE constant
 const ROLE = { TEXT: 2, BG: 1, BORDER: 4 };
 global.ROLE = ROLE;

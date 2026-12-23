@@ -407,17 +407,18 @@ export const inlineBackdropMethods = {
 
     const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'IMG', 'PICTURE', 'CANVAS', 'DEFS', 'CLIPPATH', 'MASK', 'PATH', 'RECT', 'CIRCLE', 'LINE', 'POLYLINE', 'POLYGON', 'G']);
     let all;
-    if (typeof document !== 'undefined' && typeof document.createTreeWalker === 'function') {
+    const doc = container.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (doc && typeof doc.createTreeWalker === 'function') {
       all = [];
-      const walker = document.createTreeWalker(container, 1, {
-        acceptNode: (n) => {
-          if (n === backdropEl && requirePaintAbove) return 2; // FILTER_REJECT subtree
-          if (SKIP_TAGS.has(n.tagName)) return 2;
-          return 1;
-        },
-      });
+      const walker = doc.createTreeWalker(container, 1, null);
       let node;
-      while (all.length < 120 && (node = walker.nextNode())) all.push(node);
+      let visited = 0;
+      while (all.length < 120 && visited < 1200 && (node = walker.nextNode())) {
+        visited++;
+        if (requirePaintAbove && backdropEl && (node === backdropEl || (backdropEl.contains && backdropEl.contains(node)))) continue;
+        if (SKIP_TAGS.has(node.tagName)) continue;
+        all.push(node);
+      }
     } else {
       all = container.querySelectorAll('*');
     }

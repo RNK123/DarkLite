@@ -4,7 +4,7 @@
 // (which would invalidate the entire comma-separated selector list in browsers).
 
 const UNSAFE_COALESCE_RE =
-  /::?-(?:webkit|moz|ms|o)-|::(?:part|slotted)\(|:has\(|::(?!(?:before|after|first-line|first-letter|selection)(?:$|[^a-z0-9_-]))/i;
+  /::?-(?:webkit|moz|ms|o)-|::(?:part|slotted)\(|:has\(|:host-context\(|:-internal-|:state\(|:popover-open\b|:open\b|::(?!(?:before|after|first-line|first-letter|selection)(?:$|[^a-z0-9_-]))/i;
 
 export function isUnsafeCoalesceSelector(sel) {
   if (!sel || sel.indexOf('{') !== -1 || sel.indexOf('}') !== -1) return true;

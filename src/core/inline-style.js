@@ -481,6 +481,7 @@ export const inlineStyleMethods = {
       // Defer layout-dependent repeating-gradient swatches to post-write batch instead of reading offset* inline.
       if (!this._deferredSwatchEls) this._deferredSwatchEls = new Set();
       if (this._deferredSwatchEls.size < 256) this._deferredSwatchEls.add(el);
+      this._scheduleDeferredLayoutFlush();
     }
     return false;
   },
@@ -523,10 +524,25 @@ export const inlineStyleMethods = {
     // Defer layout-dependent thin-bar candidates to post-write batch instead of reading offset* inline.
     if (!this._deferredThinBarEls) this._deferredThinBarEls = new Set();
     if (this._deferredThinBarEls.size < 256) this._deferredThinBarEls.add(el);
+    this._scheduleDeferredLayoutFlush();
     return false;
   },
 
+  _scheduleDeferredLayoutFlush() {
+    if (this._deferredLayoutRafId) return;
+    const sched = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    this._deferredLayoutRafId = sched(() => {
+      this._deferredLayoutRafId = 0;
+      this._flushDeferredLayoutCandidates();
+    });
+  },
+
   _flushDeferredLayoutCandidates() {
+    if (this._deferredLayoutRafId) {
+      const cancelFrame = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout;
+      cancelFrame(this._deferredLayoutRafId);
+      this._deferredLayoutRafId = 0;
+    }
     const swatches = this._deferredSwatchEls;
     const bars = this._deferredThinBarEls;
     if ((!swatches || swatches.size === 0) && (!bars || bars.size === 0)) return;

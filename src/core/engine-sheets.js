@@ -735,6 +735,16 @@ export const sheetMethods = {
     return css;
   },
 
+  markAllSheetsDirty() {
+    if (!this.sheetEntries || !this.dirtyCssomSheets) return;
+    if (this.orderedEntries) {
+      for (let i = 0; i < this.orderedEntries.length; i++) {
+        const entry = this.orderedEntries[i];
+        if (entry && entry.src) this.dirtyCssomSheets.add(entry.src);
+      }
+    }
+  },
+
   _getShadowBaseSheet() {
     if (!this.shadowBaseSheet && this.useAdopted && this.transformer) {
       this.shadowBaseSheet = this._makeSheet(this._buildShadowBaseCss(), 'shadow-base');

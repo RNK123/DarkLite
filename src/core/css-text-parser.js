@@ -256,7 +256,7 @@ export function stripInlineComments(s) {
     if (ch === 47 && i + 1 < n && s.charCodeAt(i + 1) === 42) {
       if (i > runStart) out += s.slice(runStart, i);
       const end = s.indexOf('*/', i + 2);
-      if (end === -1) { runStart = i; break; }
+      if (end === -1) { runStart = n; break; }
       i = end + 2;
       runStart = i;
       continue;
@@ -579,14 +579,24 @@ export function scanCssText(css, streamHooks = null) {
   }
   function parseBlock(start, end, wrappers = null, out = null) {
     const nodes = streamHooks ? null : [];
+    const coal = streamHooks && streamHooks.createCoalescer ? streamHooks.createCoalescer(out) : null;
     let openAtHdr = '';
     let openAtBody = '';
     const flushAt = () => {
+      if (coal) coal.flush();
       if (openAtHdr) {
         out.push(`${openAtHdr}{${openAtBody}}`);
         openAtHdr = '';
         openAtBody = '';
       }
+    };
+    const pushFlat = (rCss) => {
+      if (streamHooks._body) {
+        if (openAtHdr) { out.push(`${openAtHdr}{${openAtBody}}`); openAtHdr = ''; openAtBody = ''; }
+        coal.push(streamHooks._sel, streamHooks._body);
+        streamHooks._sel = ''; streamHooks._body = '';
+      }
+      if (rCss) { flushAt(); out.push(rCss); }
     };
     let i = start;
     while (i < end) {
@@ -613,8 +623,7 @@ export function scanCssText(css, streamHooks = null) {
         if (nextO < close) break;
         if (close > brace + 1 && hasColorPropFast(css, brace + 1, close)) {
           if (streamHooks) {
-            const rCss = streamHooks.emitFlatRule(css, i, brace, true, brace + 1, close, wrappers);
-            if (rCss) { flushAt(); out.push(rCss); }
+            pushFlat(streamHooks.emitFlatRule(css, i, brace, true, brace + 1, close, wrappers));
           } else {
             const flatRes = scanFlatBodyDirect(brace + 1, close);
             const selector = flatRes ? flatSel(css.slice(i, brace).trim()) : '';
@@ -736,8 +745,7 @@ export function scanCssText(css, streamHooks = null) {
           }
           if (!hasAtBefore(bodyStart, bodyEnd)) {
             if (streamHooks) {
-              const rCss = streamHooks.emitFlatRule(css, i, k, noCmInSel, bodyStart, bodyEnd, wrappers);
-              if (rCss) { flushAt(); out.push(rCss); }
+              pushFlat(streamHooks.emitFlatRule(css, i, k, noCmInSel, bodyStart, bodyEnd, wrappers));
             } else {
               const flatRes = scanFlatBodyDirect(bodyStart, bodyEnd);
               if (flatRes) {

@@ -233,21 +233,21 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
       .hero-banner { background-image: url("https://example.com/photos/bg_light.png"); }
     `;
     const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
-    assert.ok(res.css.includes('.T-KT::before{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+    assert.match(res.css, /\.T-KT::before(?:,[^{]*)?\{filter:invert\(0\.9\) hue-rotate\(180deg\) brightness\(1\.08\);/,
       'Unstarred black Material star icon must be inverted');
-    assert.ok(res.css.includes('.ajz{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+    assert.match(res.css, /\.ajz(?:,[^{]*)?\{filter:invert\(0\.9\) hue-rotate\(180deg\) brightness\(1\.08\);/,
       'Black Material dropdown triangle icon must be inverted');
-    assert.ok(res.css.includes('.aHS-bnu .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+    assert.match(res.css, /\.aHS-bnu \.qj(?:,[^{]*)?\{filter:invert\(0\.9\) hue-rotate\(180deg\) brightness\(1\.08\);/,
       'Gmail GM3 send_baseline_nv700_20dp.png (image-set) must be inverted');
-    assert.ok(res.css.includes('.aHS-bnv .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+    assert.match(res.css, /\.aHS-bnv \.qj(?:,[^{]*)?\{filter:invert\(0\.9\) hue-rotate\(180deg\) brightness\(1\.08\);/,
       'Gmail GM3 report_baseline_nv700_20dp.png must be inverted');
-    assert.ok(res.css.includes('.aHS-bnx .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+    assert.match(res.css, /\.aHS-bnx \.qj(?:,[^{]*)?\{filter:invert\(0\.9\) hue-rotate\(180deg\) brightness\(1\.08\);/,
       'Gmail GM3 delete_baseline_nv700_20dp.png must be inverted');
-    assert.ok(res.css.includes('.nZ .aHS-bnu .qj{filter:invert(0.9) hue-rotate(180deg) brightness(1.08);'),
+    assert.match(res.css, /\.nZ \.aHS-bnu \.qj(?:,[^{]*)?\{filter:invert\(0\.9\) hue-rotate\(180deg\) brightness\(1\.08\);/,
       'Gmail GM3 active dark-navy send_fill_baseline_p900_20dp.png must be inverted');
-    assert.ok(res.css.includes('.T-KT-Jp::before{filter:none;}'),
+    assert.match(res.css, /\.T-KT-Jp::before(?:,[^{]*)?\{filter:none;\}/,
       'Colored yellow star override must emit filter:none to cancel inherited .T-KT::before invert');
-    assert.ok(res.css.includes('.bkL .aHS-bnu .qj{filter:none;}'),
+    assert.match(res.css, /\.bkL \.aHS-bnu \.qj(?:,[^{]*)?\{filter:none;\}/,
       'White Material icon override (send_white_20dp.png) must emit filter:none to cancel inherited .aHS-bnu .qj invert');
     assert.ok(!res.css.includes('.hero-banner'),
       'Ordinary non-Material background images must NOT receive any filter rule');
@@ -351,9 +351,9 @@ describe('Gmail Material black icons & HTML email bulletproof buttons', () => {
     const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
     assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-00{background-color:transparent;background-image:none;box-shadow:initial;border-color:initial;}'),
       `Closure background:0 0 + initial resets must clear legacy gradient/bg/shadow/border, got: ${res.css}`);
-    assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-none00{background-color:transparent;background-image:none;}'),
+    assert.match(res.css, /\.T-I-ax7\.T-I-JW\.mat-none00(?:,[^{]*)?\{background-color:transparent;background-image:none;\}/,
       `background:none 0 0 must emit transparent/none resets, got: ${res.css}`);
-    assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-init{background-color:transparent;background-image:none;}'),
+    assert.match(res.css, /\.T-I-ax7\.T-I-JW\.mat-init(?:,[^{]*)?\{background-color:transparent;background-image:none;\}/,
       `background:initial must emit transparent/none resets, got: ${res.css}`);
     assert.ok(res.css.includes('.T-I-ax7.T-I-JW.mat-url{background-color:transparent;filter:invert(0.9) hue-rotate(180deg) brightness(1.08);background-image:url(https://www.gstatic.com/images/icons/material/system_gm/1x/chevron_right_black_20dp.png);}'),
       `background:url(...) without color must reset background-color:transparent, apply icon filter, and preserve background-image after prior background-image:none, got: ${res.css}`);

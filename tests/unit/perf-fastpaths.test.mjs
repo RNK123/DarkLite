@@ -325,8 +325,7 @@ describe('Performance fast-path parity (zero compromise)', () => {
     assert.equal(vgS.emitCss(trS), vgA.emitCss(trA), 'Streaming VarGraph output must match AST VarGraph byte-for-byte');
     assert.ok(trS._rawBodyCache.size > 0, 'Cross-sheet _rawBodyCache must populate on repeated flat bodies');
     // Card gets elevation rim while button.flat-btn skips synthetic rim even when sharing rawBodyCache!
-    assert.match(resStream.css, /\.card-a\{box-shadow:0 0 0 1px rgba\(/);
-    assert.match(resStream.css, /\.card-b\{box-shadow:0 0 0 1px rgba\(/);
+    assert.match(resStream.css, /\.card-a,\.card-b\{box-shadow:0 0 0 1px rgba\(/);
     assert.doesNotMatch(resStream.css, /button\.flat-btn\{box-shadow:0 0 0 1px/);
   });
 

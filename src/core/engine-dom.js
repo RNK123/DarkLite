@@ -539,10 +539,15 @@ export const domMethods = {
                 let anc = el.parentElement;
                 for (let d = 0; anc && d < 4; d++, anc = anc.parentElement) {
                   if (INTERACTIVE_CONTROL_TAGS.has(anc.tagName)) { nearInteractive = true; break; }
+                  const aRole = anc.getAttribute && anc.getAttribute('role');
+                  if (aRole === 'tab' || aRole === 'option' || aRole === 'radio') { nearInteractive = true; break; }
                 }
                 if (!nearInteractive && el.childElementCount > 0 && el.childElementCount <= 4 && el.children) {
                   for (let k = 0; k < el.children.length; k++) {
-                    if (INTERACTIVE_CONTROL_TAGS.has(el.children[k].tagName)) { nearInteractive = true; break; }
+                    const ch = el.children[k];
+                    if (INTERACTIVE_CONTROL_TAGS.has(ch.tagName)) { nearInteractive = true; break; }
+                    const cRole = ch.getAttribute && ch.getAttribute('role');
+                    if (cRole === 'tab' || cRole === 'option' || cRole === 'radio') { nearInteractive = true; break; }
                   }
                 }
                 if (!nearInteractive) continue;

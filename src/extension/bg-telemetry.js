@@ -88,6 +88,10 @@ async function flushNow() {
 function scheduleFlush(urgent = false) {
   dirty = true;
   if (urgent) {
+    if (!inFlightFlush) {
+      flushNow();
+      return;
+    }
     if (flushTimer && urgentFlushPending) return;
     if (flushTimer) {
       clearTimeout(flushTimer);
@@ -98,7 +102,7 @@ function scheduleFlush(urgent = false) {
       flushTimer = 0;
       urgentFlushPending = false;
       flushNow();
-    }, URGENT_FLUSH_DELAY_MS);
+    }, Math.min(URGENT_FLUSH_DELAY_MS, 100));
     return;
   }
   pendingNormalWrites++;

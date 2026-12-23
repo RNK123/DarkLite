@@ -296,8 +296,8 @@ test('Material icon filter is skipped on form controls and rules with opaque bac
   const res = compileCssText(css, 1, tr, new VarGraph(), { smartIcons: true });
   assert.ok(!res.css.includes('.go-Select{filter:invert'), '.go-Select must NOT get filter:invert');
   assert.ok(!res.css.includes('select.picker{filter:invert'), 'select.picker must NOT get filter:invert');
-  assert.ok(res.css.includes('.icon-only{filter:invert('), 'pure icon element should still get filter:invert');
-  assert.ok(res.css.includes('.go-Select::after{filter:invert('), '::after pseudo-element should still get filter:invert');
+  assert.match(res.css, /\.icon-only(?:,[^{]*)?\{filter:invert\(/, 'pure icon element should still get filter:invert');
+  assert.match(res.css, /\.go-Select::after(?:,[^{]*)?\{filter:invert\(/, '::after pseudo-element should still get filter:invert');
 });
 
 test('buildBaseCss resets top-level iframe color-scheme to normal to prevent W3C §2.3 opaque iframe backdrops', () => {

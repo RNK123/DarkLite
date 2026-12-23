@@ -546,7 +546,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       const body = emitDecls(flatRes.decls, '', [], flatRes.gFlags, flatRes.dFlags, captureVarUse);
       activeCapUses = null;
       if (body) {
-        compiled[b] = `{${body}}`;
+        compiled[b] = body;
         if (!seen._all) {
           const m = computeBodySeenMask(body, flatRes.dFlags);
           if (m) applySeenMask(seen, m);
@@ -556,7 +556,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
     }
     const nr = sels.length;
-    const out = new Array(nr);
+    const out = [];
     const coalescer = createRuleCoalescer(out);
     for (let i = 0; i < nr; i++) {
       const cb = compiled[idx[i]];
@@ -594,8 +594,11 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       activeCapUses.push(vn, vr);
       if (onVarUse) onVarUse(vn, vr);
     };
-    const streamRes = scanCssText(cssText, {
+    const streamHooks = {
       skipForcedColors: !(opts && opts.forcedColors),
+      createCoalescer: createRuleCoalescer,
+      _sel: '',
+      _body: '',
       onProperty(name, initVal, wrappers) {
         planActive = false;
         if (varGraph && !isShadowVar(name)) varGraph.addDef(sheetId, ':root', wrappers, name, initVal, false);
@@ -630,7 +633,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                 if (hit.m && !seen._all) applySeenMask(seen, hit.m);
                 stats.rewrittenRules++;
                 recordPlanRule(rawBody, sel);
-                return `${sel}{${hit.b}}`;
+                streamHooks._sel = sel;
+                streamHooks._body = hit.b;
+                return '';
               }
             }
           }
@@ -689,7 +694,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             else planActive = false;
           }
           stats.rewrittenRules++;
-          return (body ? `${sel}{${body}}` : '') + extraOut;
+          if (body) { streamHooks._sel = sel; streamHooks._body = body; }
+          return extraOut;
         }
         stats.skippedRules++;
         return '';
@@ -707,7 +713,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         stats.skippedRules++;
         return '';
       },
-    });
+    };
+    const streamRes = scanCssText(cssText, streamHooks);
     let css = streamRes.css;
     if (streamRes.layerStatements.length > 0) {
       css = streamRes.layerStatements.join('\n') + (css ? '\n' + css : '');

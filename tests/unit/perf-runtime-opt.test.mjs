@@ -247,4 +247,35 @@ describe('build.mjs & background.js runtime contracts', () => {
     assert.match(BG_SRC, /lastScheduleActive/);
     assert.match(BG_SRC, /isScheduleActive\(/);
   });
+
+  it('page-hook.js removes __dl_hook_install__ listener only after install runs', () => {
+    const phSrc = fs.readFileSync(path.join(ROOT, 'src/extension/page-hook.js'), 'utf8');
+    assert.doesNotMatch(phSrc, /addEventListener\('__dl_hook_install__'[^;]+\{ once: true \}/);
+    assert.match(phSrc, /removeEventListener\('__dl_hook_install__', onInstall\)/);
+  });
+
+  it('dark-detect.js guards fast-exit with dark shell and light wrapper checks', () => {
+    const ddSrc = fs.readFileSync(path.join(ROOT, 'src/core/dark-detect.js'), 'utf8');
+    assert.match(ddSrc, /if \(hasUnambiguousDarkCanvas && shell && sLum < 0\.13\)/);
+    assert.match(ddSrc, /body\.firstElementChild/);
+    assert.match(ddSrc, /\.app/);
+  });
+
+  it('engine-sheets.js exposes markAllSheetsDirty and content.js calls it before late hook install', () => {
+    const esSrc = fs.readFileSync(path.join(ROOT, 'src/core/engine-sheets.js'), 'utf8');
+    const cSrc = fs.readFileSync(path.join(ROOT, 'src/extension/content.js'), 'utf8');
+    assert.match(esSrc, /markAllSheetsDirty\(\)/);
+    assert.match(cSrc, /engine\.markAllSheetsDirty\(\)/);
+  });
+
+  it('bg-telemetry.js flushes urgently immediately when no flush is in flight', () => {
+    const btSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-telemetry.js'), 'utf8');
+    assert.match(btSrc, /if \(!inFlightFlush\)\s*\{\s*flushNow\(\);\s*return;\s*\}/);
+  });
+
+  it('engine-dom.js class fast-skip checks role=tab/option/radio on ancestors and children', () => {
+    const edSrc = fs.readFileSync(path.join(ROOT, 'src/core/engine-dom.js'), 'utf8');
+    assert.match(edSrc, /aRole === 'tab' \|\| aRole === 'option' \|\| aRole === 'radio'/);
+    assert.match(edSrc, /cRole === 'tab' \|\| cRole === 'option' \|\| cRole === 'radio'/);
+  });
 });

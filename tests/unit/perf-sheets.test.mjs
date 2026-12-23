@@ -176,7 +176,10 @@ test('remoteRawCache enforces 2 MB LRU bound and entry.css drops large non-var r
 
   // Large non-var remote sheet clears entry.css when useAdopted === true
   const bigRules = [];
-  for (let i = 0; i < 600; i++) bigRules.push(`.r-${i}{background-color:#ffffff;color:#111111;}`);
+  for (let i = 0; i < 600; i++) {
+    const hex = (0x800000 + i * 257).toString(16).padStart(6, '0');
+    bigRules.push(`.r-${i}{background-color:#${hex};color:#111111;}`);
+  }
   const entryNoVar = {
     id: 1, src: { media: null }, href: 'https://cdn.example.org/big.css',
     css: '', cssBytes: 0, deltaSheet: null, importSheets: [], firstLayer: '',

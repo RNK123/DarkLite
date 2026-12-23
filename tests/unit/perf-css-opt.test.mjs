@@ -131,3 +131,14 @@ test('compileCssText retheme parity & flatPlan >512 unique bodies', () => {
   const rethemed = compileCssText(css, 's1', t2, null, null, '', res.flatPlan);
   assert.ok(rethemed.css.includes('.c0-a,.c0-b{'), 'adjacent identical bodies should coalesce on flatPlan retheme');
 });
+
+test('coalescer refuses Firefox-invalid Chromium pseudo-classes', () => {
+  for (const sel of [':host-context(.dark) a', 'input:-internal-autofill-selected', 'x-el:state(open)', 'dialog:popover-open', 'details:open']) {
+    assert.equal(isUnsafeCoalesceSelector(sel), true, `Expected unsafe selector: ${sel}`);
+  }
+});
+
+test('stripInlineComments strips unclosed /* comment at EOF', () => {
+  assert.equal(stripInlineComments('.a{color:red} /* unclosed'), '.a{color:red} ');
+  assert.equal(stripInlineComments('/* only comment'), '');
+});

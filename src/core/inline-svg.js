@@ -9,6 +9,65 @@ const DIAGRAM_HINT_RE = /(?:mermaid|recharts|highcharts|plotly|echarts|vega|apex
 const NODE_BOX_CLASS_RE = /(?:node|box|card|panel|label|bg|backdrop|container|cluster)/i;
 const MARKER_DOT_CLASS_RE = /(?:dot|point|marker|symbol|node|arrow)/i;
 const BAR_SHAPE_CLASS_RE = /(?:recharts-rectangle|recharts-bar|highcharts-point|bar-rect|chart-bar|plot-bar)/i;
+const PATH_TOKEN_RE = /[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?/g;
+
+function estimateSvgPathBBoxSize(d) {
+  if (!d) return null;
+  const tokens = d.match(PATH_TOKEN_RE);
+  if (!tokens || tokens.length < 2) return null;
+  let i = 0, cmd = '', cx = 0, cy = 0, sx = 0, sy = 0;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const add = (x, y) => {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  };
+  const num = () => (i < tokens.length ? parseFloat(tokens[i++]) : NaN);
+  while (i < tokens.length) {
+    if (/^[a-zA-Z]$/.test(tokens[i])) cmd = tokens[i++];
+    if (!cmd) return null;
+    const rel = cmd === cmd.toLowerCase();
+    const u = cmd.toUpperCase();
+    if (u === 'Z') { cx = sx; cy = sy; continue; }
+    if (u === 'M' || u === 'L' || u === 'T') {
+      const x = num(), y = num();
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      cx = rel ? cx + x : x; cy = rel ? cy + y : y;
+      add(cx, cy);
+      if (u === 'M') { sx = cx; sy = cy; cmd = rel ? 'l' : 'L'; }
+    } else if (u === 'H') {
+      const x = num();
+      if (!Number.isFinite(x)) return null;
+      cx = rel ? cx + x : x; add(cx, cy);
+    } else if (u === 'V') {
+      const y = num();
+      if (!Number.isFinite(y)) return null;
+      cy = rel ? cy + y : y; add(cx, cy);
+    } else if (u === 'C') {
+      const x1 = num(), y1 = num(), x2 = num(), y2 = num(), x = num(), y = num();
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      add(rel ? cx + x1 : x1, rel ? cy + y1 : y1);
+      add(rel ? cx + x2 : x2, rel ? cy + y2 : y2);
+      cx = rel ? cx + x : x; cy = rel ? cy + y : y; add(cx, cy);
+    } else if (u === 'S' || u === 'Q') {
+      const x1 = num(), y1 = num(), x = num(), y = num();
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      add(rel ? cx + x1 : x1, rel ? cy + y1 : y1);
+      cx = rel ? cx + x : x; cy = rel ? cy + y : y; add(cx, cy);
+    } else if (u === 'A') {
+      const rx = num(), ry = num(); num(); num(); num(); const x = num(), y = num();
+      if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+      const nx = rel ? cx + x : x, ny = rel ? cy + y : y;
+      add(cx, cy); add(nx, ny);
+      const r = Math.max(Math.abs(rx), Math.abs(ry));
+      if (r > 12) return { w: r * 2, h: r * 2 };
+      cx = nx; cy = ny;
+    } else {
+      return null;
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  return { w: maxX - minX, h: maxY - minY };
+}
 
 export const inlineSvgMethods = {
   _getSvgRenderedSize(svgRoot) {
@@ -19,13 +78,20 @@ export const inlineSvgMethods = {
     const aw = wAttr && !wAttr.endsWith('%') ? parseFloat(wAttr) : 0;
     const ah = hAttr && !hAttr.endsWith('%') ? parseFloat(hAttr) : 0;
     if (aw > 0 && ah > 0) return { w: aw, h: ah };
+    if (!this.svgSizeCache) this.svgSizeCache = new WeakMap();
+    const key = wAttr + '|' + hAttr;
+    const cached = this.svgSizeCache.get(svgRoot);
+    if (cached && cached.key === key) return cached.size;
     const rect = svgRoot.getBoundingClientRect ? svgRoot.getBoundingClientRect() : null;
+    let size;
     if (rect && rect.width > 0 && rect.height > 0) {
-      return { w: rect.width, h: rect.height };
+      size = { w: rect.width, h: rect.height };
+    } else {
+      const vb = svgRoot.viewBox && svgRoot.viewBox.baseVal;
+      size = (vb && vb.width > 0 && vb.height > 0) ? { w: vb.width, h: vb.height } : { w: 0, h: 0 };
     }
-    const vb = svgRoot.viewBox && svgRoot.viewBox.baseVal;
-    if (vb && vb.width > 0 && vb.height > 0) return { w: vb.width, h: vb.height };
-    return { w: 0, h: 0 };
+    this.svgSizeCache.set(svgRoot, { key, size });
+    return size;
   },
 
   _getSvgCoordSize(svgRoot) {
@@ -319,8 +385,19 @@ export const inlineSvgMethods = {
             if (isMarkerCls) {
               isSmallPath = true;
             } else if ((el.getAttribute('d') || '').length <= 140) {
-              const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-              isSmallPath = !rect || (rect.width <= 24 && rect.height <= 24);
+              const est = estimateSvgPathBBoxSize(el.getAttribute('d') || '');
+              if (est) {
+                let sw = est.w, sh = est.h;
+                const vb = svgRoot && svgRoot.viewBox && svgRoot.viewBox.baseVal;
+                if (vb && vb.width > 0 && vb.height > 0) {
+                  const sz = this._getSvgRenderedSize(svgRoot);
+                  if (sz.w > 0 && sz.h > 0) {
+                    sw *= sz.w / vb.width;
+                    sh *= sz.h / vb.height;
+                  }
+                }
+                isSmallPath = sw <= 24 && sh <= 24;
+              }
             }
           }
         }
@@ -404,6 +481,10 @@ export const inlineSvgMethods = {
       existing.written = out;
     }
     el.setAttribute(attr, out);
+    if ((attr === 'fill' || attr === 'stroke') && this.svgExplicitPaintCache) {
+      const root = el.ownerSVGElement || (el.tagName && el.tagName.toLowerCase() === 'svg' ? el : null);
+      if (root) this.svgExplicitPaintCache.delete(root);
+    }
   },
 
   _hasAncestorSvgFill(el, svgRoot) {
@@ -417,16 +498,23 @@ export const inlineSvgMethods = {
   },
 
   _svgHasExplicitPaint(svgEl) {
+    if (!this.svgExplicitPaintCache) this.svgExplicitPaintCache = new WeakMap();
+    const childCount = svgEl.childElementCount || 0;
+    const cached = this.svgExplicitPaintCache.get(svgEl);
+    if (cached && cached.count === childCount) return cached.value;
     const painted = svgEl.querySelectorAll('[fill],[stroke]');
+    let has = false;
     for (let i = 0; i < painted.length; i++) {
       const n = painted[i];
       if (n.closest && n.closest('clipPath,mask')) continue;
       for (const a of ['fill', 'stroke']) {
         const v = (n.getAttribute(a) || '').trim().toLowerCase();
-        if (v && v !== 'none' && v !== 'transparent' && v !== 'currentcolor') return true;
+        if (v && v !== 'none' && v !== 'transparent' && v !== 'currentcolor') { has = true; break; }
       }
+      if (has) break;
     }
-    return false;
+    this.svgExplicitPaintCache.set(svgEl, { count: childCount, value: has });
+    return has;
   },
 
   _processSvgElement(el) {

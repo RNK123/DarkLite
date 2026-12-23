@@ -313,6 +313,11 @@ export const inlineUiIconMethods = {
     // Give this pass its own bounded budget so heavy UI chrome scans never starve it!
     this._scanDarkIndicatorDots(scope, surfaceCache, writes, performance.now() + 4.5, 0);
 
+    // Flush any layout-dependent legend swatches / thin bars deferred during inline style writes
+    if (typeof this._flushDeferredLayoutCandidates === 'function') {
+      this._flushDeferredLayoutCandidates();
+    }
+
     // Flush batched DOM mutations in one write phase (zero interleaved style recalculations!)
     for (let i = 0; i < writes.length; i++) {
       const w = writes[i];
@@ -349,10 +354,11 @@ export const inlineUiIconMethods = {
     const dots = scope.querySelectorAll(INDICATOR_DOT_SELECTOR);
     if (!dots.length) return;
     let dotChecks = 0;
+    let rectReads = 0;
     let hitBudget = false;
     const maxIter = Math.min(dots.length, 2000);
     for (let i = 0; i < maxIter; i++) {
-      if (dotChecks >= 450 || (deadline > 0 && (i & 31) === 31 && performance.now() >= deadline)) {
+      if (dotChecks >= 450 || rectReads >= 600 || (deadline > 0 && (i & 31) === 31 && performance.now() >= deadline)) {
         hitBudget = true;
         break;
       }
@@ -364,6 +370,7 @@ export const inlineUiIconMethods = {
       const cls = typeof el.className === 'string' ? el.className : '';
       if (cls && (cls.includes('w-full') || cls.includes('h-full') || cls.includes('inset-0') || cls.includes('h-px') || cls.includes('w-px') || cls.includes('blur-'))) continue;
       if (!el.getBoundingClientRect) continue;
+      rectReads++;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) continue;
       if (this.checkedDots) this.checkedDots.add(el);

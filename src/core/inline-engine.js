@@ -11,6 +11,7 @@ import /*@lazy*/ { inlineLogoMethods } from './inline-logos.js';
 import /*@lazy*/ { inlineUiIconMethods } from './inline-ui-icons.js';
 import /*@lazy*/ { inlineControlMethods } from './inline-controls.js';
 import /*@lazy*/ { inlineBackdropMethods } from './inline-backdrops.js';
+import { coalesceUiRoots } from './inline-roots.js';
 
 export const LEGACY_COLOR_TAGS = new Set([
   'BODY', 'TABLE', 'TR', 'TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'FONT', 'HR', 'BASEFONT', 'MARQUEE',
@@ -77,8 +78,6 @@ export class InlineEngine {
     this._invClassCacheGen = -1;
     this._origSurfLumCache = new WeakMap();
     this.extMutatedEls = new WeakSet();
-    this._hasLightZone = false;
-    this._hasExtMutated = false;
     this.hasCssBgUrl = undefined;
     this.hasInlineBgUrl = false;
     this.sheetGen = 0;
@@ -192,80 +191,7 @@ export class InlineEngine {
   scanBrightBackdrops(root) { this._ensurePostPaintMixins(); return this.scanBrightBackdrops(root); }
 
   // Deduplicate and collapse sibling UI scan root bursts into shared parent containers
-  _coalesceUiRoots(rawRoots) {
-    const connected = [];
-    for (let i = 0; i < rawRoots.length; i++) {
-      const el = rawRoots[i];
-      if (!el || !el.isConnected) continue;
-      if (el.tagName === 'BODY') return [el];
-      connected.push(el);
-    }
-    if (connected.length <= 1) return connected;
-
-    const dedup = (list) => {
-      const set = new Set(list);
-      const out = [];
-      for (let i = 0; i < list.length; i++) {
-        const el = list[i];
-        let p = el.parentElement;
-        let covered = false;
-        while (p) {
-          if (set.has(p)) { covered = true; break; }
-          p = p.parentElement;
-        }
-        if (!covered) out.push(el);
-      }
-      return out;
-    };
-
-    let roots = dedup(connected);
-    if (roots.length <= 4) return roots;
-
-    // Collapse sibling bursts (e.g. 200+ mounted/filtered catalog cards) up to shared parent containers
-    for (let pass = 0; pass < 2 && roots.length > 4; pass++) {
-      const counts = new Map();
-      for (let i = 0; i < roots.length; i++) {
-        const p = roots[i].parentElement;
-        if (p && p.isConnected) counts.set(p, (counts.get(p) || 0) + 1);
-      }
-      const next = [];
-      const promoted = new Set();
-      for (let i = 0; i < roots.length; i++) {
-        const p = roots[i].parentElement;
-        if (p && counts.get(p) >= 3) {
-          if (!promoted.has(p)) {
-            promoted.add(p);
-            next.push(p);
-          }
-        } else {
-          next.push(roots[i]);
-        }
-      }
-      if (promoted.size === 0) break;
-      roots = dedup(next);
-    }
-
-    if (roots.length > 8) {
-      // Compute Lowest Common Ancestor (LCA) of the burst so a localized chart/table update
-      // stays scoped to its container instead of rescanning the entire `document.body`!
-      const chain = [];
-      for (let p = roots[0]; p && p.nodeType === 1; p = p.parentElement) chain.push(p);
-      let lcaIdx = 0;
-      for (let i = 1; i < roots.length && lcaIdx < chain.length - 1; i++) {
-        let cur = roots[i];
-        while (cur && cur.nodeType === 1) {
-          const hit = chain.indexOf(cur, lcaIdx);
-          if (hit !== -1) { lcaIdx = hit; break; }
-          cur = cur.parentElement;
-        }
-      }
-      const lca = chain[lcaIdx];
-      if (lca && lca.isConnected) return [lca];
-      const body = roots[0].ownerDocument && roots[0].ownerDocument.body;
-      return body && body.isConnected ? [body] : roots.slice(0, 8);
-    }
-    return roots;
-  }
+  _coalesceUiRoots(rawRoots) { return coalesceUiRoots(rawRoots); }
 
   scheduleUiIconScan(root, skipBackdrops = false) {
     if (!this.transformer) return;
@@ -453,6 +379,8 @@ export class InlineEngine {
     this._applyOpts(opts);
     this._inlineStyleCache.clear();
     this._lastFullBgScanGen = -1;
+    if (this.svgSizeCache) this.svgSizeCache = new WeakMap();
+    if (this.svgExplicitPaintCache) this.svgExplicitPaintCache = new WeakMap();
 
     if (prevSmart && !this.smartIcons) {
       for (const ref of this.invertedImgs) {
@@ -582,6 +510,7 @@ export class InlineEngine {
 
     const deadline = performance.now() + Math.max(0.25, budgetMs);
     const seen = len > 1 ? new Set() : null;
+    const processedRoots = len > 1 ? new Set() : null;
     const parentChromeCache = this.smartIcons && len > 4 ? new Map() : null;
     let lastPar = null;
     let lastParChrome = false;
@@ -647,21 +576,31 @@ export class InlineEngine {
         }
       }
 
-      if (hasKids && typeof el.querySelectorAll === 'function') {
+      let inCoveredRoot = false;
+      if (processedRoots) {
+        let p = el.parentElement;
+        while (p) { if (processedRoots.has(p)) { inCoveredRoot = true; break; } p = p.parentElement; }
+      }
+      if (hasKids && !inCoveredRoot && typeof el.querySelectorAll === 'function') {
+        if (processedRoots) processedRoots.add(el);
         const desc = el.querySelectorAll(INLINE_SELECTOR);
+        let hadSvg = false;
         for (let j = 0; j < desc.length; j++) {
           const d = desc[j];
           if (seen) { if (seen.has(d)) continue; seen.add(d); }
+          if (!hadSvg && (d.tagName === 'svg' || d.tagName === 'SVG')) hadSvg = true;
           if (!timedOut && (j & 31) === 31 && performance.now() >= deadline) timedOut = true;
           if (!timedOut) { this.processElement(d); processed++; }
           else this.enqueue(d);
         }
+        let hadImg = false;
         if (this.smartIcons && !isSvgInternal && typeof el.getElementsByTagName === 'function') {
           const imgs = el.getElementsByTagName('img');
+          hadImg = imgs.length > 0;
           for (let j = 0; j < imgs.length; j++) this.checkImage(imgs[j]);
         }
-        if (!scheduleUi && !isSvgInternal && typeof el.querySelector === 'function') {
-          scheduleUi = !!((this.smartIcons && el.querySelector(UI_CHROME_SELECTOR)) || el.querySelector('img,svg,canvas'));
+        if (!scheduleUi && !isSvgInternal) {
+          scheduleUi = hadImg || hadSvg || (typeof el.querySelector === 'function' && !!((this.smartIcons && el.querySelector(UI_CHROME_SELECTOR)) || (!this.smartIcons && el.querySelector('img,canvas')) || (this.smartIcons && el.querySelector('canvas'))));
         }
       }
       if (scheduleUi) this.scheduleUiIconScan(el);
@@ -787,6 +726,8 @@ export class InlineEngine {
     this._eagerLogoQueue.length = 0;
     this._inlineStyleCache.clear();
     this._lastFullBgScanGen = -1;
+    if (this.svgSizeCache) this.svgSizeCache = new WeakMap();
+    if (this.svgExplicitPaintCache) this.svgExplicitPaintCache = new WeakMap();
     this._invCtrlRefMap = new WeakMap();
     this.pendingUiRoots.clear();
     this.pendingUiControlRoots.clear();

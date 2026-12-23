@@ -54,6 +54,7 @@ import {
   doesBorderMatchBg,
 } from './sheet-decl.js';
 import { extractBgImageValue, resolveCssUrls } from './sheet-url.js';
+import { createRuleCoalescer, isUnsafeCoalesceSelector } from './sheet-coalesce.js';
 
 const NOOP_RESET_RE = /transparent|none|initial|currentcolor/i;
 
@@ -205,8 +206,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     let solidBorderVal = '';
     let hasDoubleBorder = false;
     let hasFullBorderDecl = false;
+    let hasOwnBgOrColor = false;
 
     let bgClipImp = false;
+    let bgImgOpts = undefined;
     for (let i = 0; i < nDecls; i++) {
       const p = decls[i][0];
       const v = decls[i][1];
@@ -228,6 +231,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       } else if (p === 'background' && !ruleBgRaw) {
         const tv = v.trim();
         if (tv && tv.indexOf('url(') === -1 && tv.indexOf('gradient(') === -1) ruleBgRaw = tv.toLowerCase();
+      } else if (p === 'background-color' || p === 'color') {
+        hasOwnBgOrColor = true;
       } else if (BORDER_SIDE_ALL_PROPS.has(p)) {
         if (/\bdouble\b/i.test(v)) hasDoubleBorder = true;
         if (/\btransparent\b/i.test(v)) transpBorderSides++;
@@ -303,7 +308,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         body += `background-color:${transformer.elevatedCss}${imp ? '!important' : ''};`;
         continue;
       }
-      if (prop === 'border-color') {
+      if (prop === 'border-color' && /transparent/i.test(val)) {
         const toks = splitWhitespaceTopLevel(val.trim());
         if (toks.length >= 3) {
           let tCnt = 0;
@@ -344,7 +349,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       const declOpts = (prop === 'box-shadow' || prop === '-webkit-box-shadow')
         ? shadowOpts
-        : (prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && shouldSkipMaterialIconFilter(fullSel, decls.some((x) => x[0] === 'background-color' || x[0] === 'color'))
+        : (prop === 'background-image' || prop === 'background') && opts && opts.smartIcons && !hasOwnBgOrColor
           ? (skipIconOptsCache || (skipIconOptsCache = { ...opts, _skipIconFilter: true }))
           : opts;
       let decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
@@ -389,6 +394,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
 
   function emitNodes(nodes, wrappers, parentSel) {
     const parts = [];
+    const coalescer = createRuleCoalescer(parts);
     for (let i = 0; i < nodes.length; ) {
       const node = nodes[i];
       if (node.t === 'p') {
@@ -400,7 +406,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       if (node.t === 'd') {
         const body = emitDecls(node.d, parentSel, wrappers, 0, node.f ?? 0, onVarUse, parentSel, true);
-        if (body) parts.push(body);
+        if (body) { coalescer.flush(); parts.push(body); }
         i++;
         continue;
       }
@@ -412,8 +418,14 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         const childCss = node.c ? emitNodes(node.c, wrappers, fullSel) : '';
         if (body || childCss || extraOut) {
           stats.rewrittenRules++;
-          if (body || childCss) parts.push(`${node.s}{${body}${childCss}}`);
-          if (extraOut) parts.push(extraOut);
+          if (body && !childCss && !extraOut) {
+            // Simple rule: use coalescer for adjacent identical-body rules
+            coalescer.push(node.s, body);
+          } else {
+            coalescer.flush();
+            if (body || childCss) parts.push(`${node.s}{${body}${childCss}}`);
+            if (extraOut) parts.push(extraOut);
+          }
         } else {
           stats.skippedRules++;
         }
@@ -421,12 +433,14 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         continue;
       }
       if (node.t === 'k') {
+        coalescer.flush();
         const kfCss = emitKeyframesList(node.h, node.c);
         if (kfCss) parts.push(kfCss);
         i++;
         continue;
       }
       if (node.t === 'a') {
+        coalescer.flush();
         if (node.name === 'media' && (isPrefersDarkMedia(node.prelude) || (!(opts && opts.forcedColors) && isForcedColorsOnlyMedia(node.prelude)))) { i++; continue; }
         // Prelude-less implicit `@scope { ... }` scopes to its owning <style>'s parent element;
         // emitting it into document-level adoptedStyleSheets would leak it globally across the page!
@@ -447,6 +461,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       i++;
     }
+    coalescer.flush();
     return parts.join('');
   }
 
@@ -542,12 +557,12 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     }
     const nr = sels.length;
     const out = new Array(nr);
-    let k = 0;
+    const coalescer = createRuleCoalescer(out);
     for (let i = 0; i < nr; i++) {
       const cb = compiled[idx[i]];
-      if (cb) out[k++] = sels[i] + cb;
+      if (cb) coalescer.push(sels[i], cb);
     }
-    if (k < nr) out.length = k;
+    coalescer.flush();
     return { css: out.join(''), scanned: null, layerStatements: [], crossOriginImports: [], stats: { ...pStats } };
   }
 
@@ -564,7 +579,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       if (!planActive) return;
       let bi = planBodyMap.get(rawBody);
       if (bi === undefined) {
-        if (planBodies.length >= 512) { planActive = false; return; }
+        if (planBodies.length >= 4096) { planActive = false; return; }
         bi = planBodies.length;
         const det = detachSlice(rawBody);
         planBodies.push(det);
@@ -622,7 +637,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         const flatRes = scanFlatBodySlice(css, bodyStart, bodyEnd, null, null);
         if (!flatRes) {
-          if (rawBody !== null && sharedBodyCache.size < 2048) sharedBodyCache.set(detachSlice(rawBody), false);
+          if (rawBody !== null && sharedBodyCache.size < 4096) sharedBodyCache.set(detachSlice(rawBody), false);
           return '';
         }
         stats.totalRules++;
@@ -638,7 +653,12 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           (!hasShadowOnly || !isNonCardShadowSelector(sel));
         let body;
         if (canCacheBody) {
-          if (sharedBodyCache.size >= 4096) sharedBodyCache.delete(sharedBodyCache.keys().next().value);
+          if (sharedBodyCache.size >= 8192) {
+            for (let j = 0; j < 512; j++) {
+              const key = sharedBodyCache.keys().next().value;
+              sharedBodyCache.delete(key);
+            }
+          }
           activeCapUses = null;
           body = emitDecls(flatRes.decls, sel, wrappers, 0, flatRes.dFlags, captureVarUse);
           const capUses = activeCapUses;

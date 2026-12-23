@@ -2,12 +2,10 @@
 // Strips comments on the fly, skips @font-face/@keyframes/@property/@page/@media print,
 // preserves @media/@supports/@container/@layer/@scope wrappers and CSS nesting,
 // and computes geometry & special-property bitmasks inline in a single O(1) Map lookup per declaration.
-
 import { PROP_ROLE } from './constants.js';
 import { mightBeColorVarValue } from './css-value.js';
 import { parseDimFlag, isPrefersDarkMedia, isForcedColorsOnlyMedia, MASK_ICON_VAL_RE, PRINT_MEDIA_RE, trimImpEnd } from './sheet-decl.js';
 import { isDarkDestructiveBlend } from './sheet-blend.js';
-
 function skipStrOrComment(css, q, limit) {
   const ch = css.charCodeAt(q);
   if (ch === 92) return q + 2 <= limit ? q + 2 : limit; // CSS escape (\', \", \{, \})
@@ -26,19 +24,15 @@ function skipStrOrComment(css, q, limit) {
   }
   return -1;
 }
-
 const SKIP_AT_BLOCKS = new Set(['font-face', 'page', 'counter-style', 'font-feature-values', 'font-palette-values', 'position-try', 'view-transition']);
 const KEYFRAMES_AT_BLOCKS = new Set(['keyframes', '-webkit-keyframes', '-moz-keyframes']);
 const WRAP_AT_BLOCKS = new Set(['media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'document', '-moz-document']);
-
 // Native Irregexp prefilter (used only for non-flat/nested fallback blocks).
 const DIM_DECL_RE = /(?:^|[;{\s])(width|height)\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?\s*(?:;|!important|\s|$)/gi;
-
 // Declaration feature bitmask shared with sheet-engine.js
 export const DF_BG_CLIP = 1, DF_MASK = 2, DF_SHADOW = 4, DF_PAINT_ORDER = 8, DF_STROKE = 16;
 export const DF_FILL = 32, DF_BORDER_SIDE = 64, DF_BORDER_FULL = 128, DF_BORDER_COLOR = 256, DF_BG = 512, DF_BORDER_SIDE_MULTI = 1024;
 export const DF_COLOR_SCHEME = 2048, DF_URL = 4096, DF_BLEND = 8192;
-
 // Unified O(1) property lookup table for flat scanner:
 // positive = color decl (bits >> 4 = DF_* flag), -1 = width, -2 = height, -3 = meta prop
 const SCAN_PROP = new Map();
@@ -63,7 +57,6 @@ SCAN_PROP.set('height', -2);
 for (const mp of ['background-clip', '-webkit-background-clip', 'background-repeat', 'background-position', 'background-size', 'background-attachment', 'background-origin', 'paint-order', 'color-scheme', 'mix-blend-mode', 'background-blend-mode', 'mask', 'mask-image', '-webkit-mask', '-webkit-mask-image']) {
   SCAN_PROP.set(mp, -3); CANON_PROP.set(mp, mp);
 }
-
 // Fast 0-slice property-name prefilter for ASCII flat declarations:
 // rejects ~80% of layout properties (`display`, `margin`, `padding`, `flex`, `gap`, `font`,
 // `position`, `border-radius`, `opacity`, `overflow`, `transition`, `transform`, ...) before slicing!
@@ -103,7 +96,6 @@ function maybeScanProp(css, ps, pe) {
   if (c0 === 45) return len >= 12; // -webkit-*
   return false;
 }
-
 // Inline charCode prefilter for flat rule bodies (no @, /*, ", ', {): rejects layout-only rules with zero regex/slicing.
 // Checks first 2-3 lowercased charCodes BEFORE calling indexOf(':') so layout properties skip indexOf(':') completely.
 function hasColorPropFast(css, start, end) {
@@ -142,7 +134,6 @@ function hasColorPropFast(css, start, end) {
   }
   return false;
 }
-
 // Detach V8 SlicedString (>= 13 chars) so cached AST nodes never pin a multi-MB source stylesheet in heap.
 export function detachSlice(s) {
   if (s.length < 13) return s;
@@ -150,9 +141,7 @@ export function detachSlice(s) {
   for (let i = 0; i < s.length; i += 12) out += s.slice(i, i + 12);
   return out;
 }
-
 export { parseDimFlag };
-
 function hasDimKeyword(css, start, end) {
   const w = css.indexOf('width', start);
   if (w !== -1 && w < end) return true;
@@ -163,7 +152,6 @@ function hasDimKeyword(css, start, end) {
   const H = css.indexOf('HEIGHT', start);
   return H !== -1 && H < end;
 }
-
 function extractGeometryFlags(rawBody) {
   let flags = 0;
   _dimZeroScratch.w = false;
@@ -177,7 +165,6 @@ function extractGeometryFlags(rawBody) {
   if (_dimZeroScratch.w && _dimZeroScratch.h) flags |= 1;
   return flags;
 }
-
 function isAtIdent(cc) {
   return (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || (cc >= 48 && cc <= 57) || cc === 45 || cc === 95;
 }
@@ -193,7 +180,6 @@ function skipCommentAndWs(css, i, n) {
   }
   return i;
 }
-
 function skipBalancedBlock(css, openBrace, n) {
   let depth = 1, i = openBrace + 1;
   while (i < n && depth > 0) {
@@ -205,7 +191,6 @@ function skipBalancedBlock(css, openBrace, n) {
   }
   return i;
 }
-
 function findSelectorEndSlow(css, start, end) {
   let k = start, paren = 0, bracket = 0;
   while (k < end) {
@@ -219,14 +204,14 @@ function findSelectorEndSlow(css, start, end) {
   }
   return k;
 }
-
 export function stripInlineComments(s) {
   if (s.indexOf('/*') === -1) return s;
-  let out = '', i = 0;
+  let out = '', i = 0, runStart = 0;
   const n = s.length;
   while (i < n) {
     const ch = s.charCodeAt(i);
-    if (ch === 34 || ch === 39) { // " or '
+    if (ch === 34 || ch === 39) {
+      if (i > runStart) out += s.slice(runStart, i);
       const start = i++;
       while (i < n) {
         const c = s.charCodeAt(i);
@@ -235,45 +220,52 @@ export function stripInlineComments(s) {
         if (c === ch) break;
       }
       out += s.slice(start, i);
+      runStart = i;
       continue;
     }
     if ((ch === 117 || ch === 85) && i + 3 < n &&
         (s.charCodeAt(i + 1) === 114 || s.charCodeAt(i + 1) === 82) &&
         (s.charCodeAt(i + 2) === 108 || s.charCodeAt(i + 2) === 76) &&
-        s.charCodeAt(i + 3) === 40 &&
-        (i === 0 || !/[a-zA-Z0-9_-]/.test(s[i - 1]))) {
-      const start = i;
-      i += 4;
-      while (i < n) {
-        const c = s.charCodeAt(i);
-        if (c === 34 || c === 39) {
-          i++;
-          while (i < n) {
-            const q = s.charCodeAt(i);
-            if (q === 92) { i += 2; continue; }
+        s.charCodeAt(i + 3) === 40) {
+      const p = s.charCodeAt(i - 1);
+      if (!((p >= 97 && p <= 122) || (p >= 65 && p <= 90) || (p >= 48 && p <= 57) || p === 95 || p === 45)) {
+        if (i > runStart) out += s.slice(runStart, i);
+        const start = i;
+        i += 4;
+        while (i < n) {
+          const c = s.charCodeAt(i);
+          if (c === 34 || c === 39) {
             i++;
-            if (q === c) break;
+            while (i < n) {
+              const q = s.charCodeAt(i);
+              if (q === 92) { i += 2; continue; }
+              i++;
+              if (q === c) break;
+            }
+            continue;
           }
-          continue;
+          if (c === 92) { i += 2; continue; }
+          i++;
+          if (c === 41) break;
         }
-        if (c === 92) { i += 2; continue; }
-        i++;
-        if (c === 41) break;
+        out += s.slice(start, i);
+        runStart = i;
+        continue;
       }
-      out += s.slice(start, i);
-      continue;
     }
     if (ch === 47 && i + 1 < n && s.charCodeAt(i + 1) === 42) {
+      if (i > runStart) out += s.slice(runStart, i);
       const end = s.indexOf('*/', i + 2);
-      if (end === -1) break;
+      if (end === -1) { runStart = i; break; }
       i = end + 2;
+      runStart = i;
       continue;
     }
-    out += s[i++];
+    i++;
   }
+  if (runStart < n) out += s.slice(runStart);
   return out;
 }
-
 function pushMetaDecl(decls, prop, val, imp) {
   const lv = val.toLowerCase();
   if ((prop === 'background-clip' || prop === '-webkit-background-clip') && lv === 'text') { decls.push([prop, 'text', imp]); return DF_BG_CLIP; }
@@ -288,18 +280,14 @@ function pushMetaDecl(decls, prop, val, imp) {
       MASK_ICON_VAL_RE.test(val) && lv.indexOf('gradient(') === -1) { decls.push(['_mask-icon', '1', false]); return DF_MASK; }
   return 0;
 }
-
 // Fast C++ Irregexp jump scanner for clean flat CSS segments (skips 100% of layout-only rules in native C++!).
 const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color(?:-scheme)?\s*:|background(?:-color|-image|-clip|-blend-mode)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|mix-blend-mode\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
-
 function stripImportant(val) {
   const nve = trimImpEnd(val, 0, val.length);
   return nve !== -1 ? [val.slice(0, nve), true] : [val, false];
 }
-
 // Reusable scratch object for parseDimFlag (zero per-block alloc!)
 const _dimZeroScratch = { w: false, h: false };
-
 function scanToSemi(css, i, end) {
   let depth = 0, quote = 0;
   for (; i < end; i++) {
@@ -315,12 +303,10 @@ function scanToSemi(css, i, end) {
   }
   return end;
 }
-
 // Single-pass zero-slice flat declaration scanner operating directly on `css[start..end]`.
 export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
   let decls = null, dFlags = 0, hasVarDef = false, borderSideCount = 0;
   let wStart = -1, wEnd = -1, hStart = -1, hEnd = -1, extraDims = null, pos = start;
-
   while (pos < end) {
     let ps = pos;
     while (ps < end && css.charCodeAt(ps) <= 32) ps++;
@@ -402,7 +388,6 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
     }
     pos = semi + 1;
   }
-
   if (!decls || decls.length === 0) return null;
   let gFlags = 0;
   if (wStart !== -1 || hStart !== -1) {
@@ -419,7 +404,6 @@ export function scanFlatBodySlice(css, start, end, makeDecl, flatVal) {
   }
   return { decls, dFlags, gFlags, hasVarDef };
 }
-
 export function scanCssText(css, streamHooks = null) {
   const imports = [];
   const layerStatements = [];
@@ -427,7 +411,6 @@ export function scanCssText(css, streamHooks = null) {
   const isLarge = !streamHooks && n >= 16384;
   // Separate value intern table so unique selectors never evict/block repeated declaration values
   const valIntern = isLarge ? new Map() : null;
-
   const flatVal = (s) => {
     if (!isLarge || s.length < 13) return s;
     let d = valIntern.get(s);
@@ -438,20 +421,17 @@ export function scanCssText(css, streamHooks = null) {
     return d;
   };
   const flatSel = (s) => (isLarge && s.length >= 13 ? detachSlice(s) : s);
-
   const makeDecl = (prop, val, imp) => [
     prop.length < 13 ? prop : (CANON_PROP.get(prop) || flatVal(prop)),
     val.length < 13 ? val : flatVal(val),
     imp,
   ];
-
   let nextQ1 = css.indexOf('"'); if (nextQ1 === -1) nextQ1 = n;
   let nextQ2 = css.indexOf("'"); if (nextQ2 === -1) nextQ2 = n;
   let nextCm = css.indexOf('/*'); if (nextCm === -1) nextCm = n;
   let nextAt = css.indexOf('@'); if (nextAt === -1) nextAt = n;
   let nextCol = -1;
   let nextOpenBrace = -1;
-
   function peekColorHit(from) {
     if (nextCol < from) { COLOR_JUMP_RE.lastIndex = from; const m = COLOR_JUMP_RE.exec(css); nextCol = m ? m.index : n; }
     return nextCol;
@@ -471,7 +451,6 @@ export function scanCssText(css, streamHooks = null) {
     if (nextQ2 < limit) return true;
     return hasCommentBefore(from, limit);
   }
-
   function skipBalancedFast(openBrace, limit) {
     let depth = 1;
     let pos = openBrace + 1;
@@ -494,7 +473,6 @@ export function scanCssText(css, streamHooks = null) {
     }
     return pos;
   }
-
   let _lastBlockFlat = false;
   function skipBlockFast(openBrace, end) {
     const firstClose = css.indexOf('}', openBrace + 1);
@@ -510,11 +488,9 @@ export function scanCssText(css, streamHooks = null) {
     _lastBlockFlat = false;
     return skipBalancedBlock(css, openBrace, end);
   }
-
   function sliceClean(a, b) {
     return stripInlineComments(css.slice(a, b)).trim();
   }
-
   function findSelEndFast(start, end) {
     if (nextOpenBrace < start) {
       const b = css.indexOf('{', start);
@@ -536,11 +512,9 @@ export function scanCssText(css, streamHooks = null) {
     }
     return css.charCodeAt(limit - 1) !== 92 && !hasSpecialBefore(start, limit) ? limit : findSelectorEndSlow(css, start, end);
   }
-
   function scanFlatBodyDirect(start, end) {
     return scanFlatBodySlice(css, start, end, makeDecl, flatVal);
   }
-
   function parseKeyframesBlock(start, end) {
     // Fast prefilter: skip ~95%+ of @keyframes that animate only transform/opacity/layout
     if (!hasSpecialBefore(start, end)) {
@@ -603,7 +577,6 @@ export function scanCssText(css, streamHooks = null) {
     }
     return anyColorProp && frames.length > 0 ? frames : null;
   }
-
   function parseBlock(start, end, wrappers = null, out = null) {
     const nodes = streamHooks ? null : [];
     let openAtHdr = '';
@@ -616,7 +589,6 @@ export function scanCssText(css, streamHooks = null) {
       }
     };
     let i = start;
-
     while (i < end) {
       // Fast-segment flat scanner: tight indexOf('{')/indexOf('}') loop + inline charCode prefilter
       // between `i` and the next @, /*, ", or '; nested `{` detected inline with zero extra indexOf('{') calls.
@@ -662,7 +634,6 @@ export function scanCssText(css, streamHooks = null) {
       const c = css.charCodeAt(i);
       if (c === 125) { i++; continue; }
       if (c === 59) { i++; continue; }
-
       if (c === 64) {
         let j = i + 1;
         while (j < end && isAtIdent(css.charCodeAt(j))) j++;
@@ -678,7 +649,6 @@ export function scanCssText(css, streamHooks = null) {
           else if (paren === 0 && (ch === 59 || ch === 123)) break;
           k++;
         }
-
         const prelude = flatVal(stripInlineComments(css.slice(j, k)).trim());
         if (k >= end || css.charCodeAt(k) === 59) {
           if (name === 'import') {
@@ -694,7 +664,6 @@ export function scanCssText(css, streamHooks = null) {
           i = k + 1;
           continue;
         }
-
         const blockEnd = skipBalancedFast(k, end);
         if (name === 'property') {
           if (prelude.startsWith('--')) {
@@ -745,13 +714,11 @@ export function scanCssText(css, streamHooks = null) {
         i = blockEnd;
         continue;
       }
-
       const k = findSelEndFast(i, end);
       if (k >= end || css.charCodeAt(k) !== 123) {
         i = k + 1;
         continue;
       }
-
       const noCmInSel = !hasCommentBefore(i, k);
       const blockEnd = skipBlockFast(k, end);
       const bodyStart = k + 1;
@@ -809,20 +776,17 @@ export function scanCssText(css, streamHooks = null) {
     if (streamHooks) flushAt();
     return nodes;
   }
-
   function parseStyleBody(start, end) {
     const decls = [];
     let children = null;
     let dFlags = 0;
     let borderSideCount = 0;
-
     let i = start;
     while (i < end) {
       i = skipCommentAndWs(css, i, end);
       if (i >= end) break;
       const c = css.charCodeAt(i);
       if (c === 59) { i++; continue; }
-
       if (c === 64) {
         let j = i + 1;
         while (j < end && isAtIdent(css.charCodeAt(j))) j++;
@@ -858,7 +822,6 @@ export function scanCssText(css, streamHooks = null) {
         i = k + 1;
         continue;
       }
-
       let k = i;
       let colon = -1;
       let paren = 0;
@@ -877,7 +840,6 @@ export function scanCssText(css, streamHooks = null) {
         }
         k++;
       }
-
       if (k < end && css.charCodeAt(k) === 123) {
         const subSel = flatSel(stripInlineComments(css.slice(i, k)).trim());
         const blockEnd = skipBalancedFast(k, end);
@@ -894,13 +856,11 @@ export function scanCssText(css, streamHooks = null) {
         }
         i = blockEnd; continue;
       }
-
       if (colon !== -1 && colon > i) {
         const rawProp = stripInlineComments(css.slice(i, colon)).trim();
         const isCustom = rawProp.charCodeAt(0) === 45 && rawProp.charCodeAt(1) === 45;
         const prop = isCustom ? rawProp : rawProp.toLowerCase();
         const kind = isCustom ? 0 : SCAN_PROP.get(prop);
-
         if (isCustom || (kind !== undefined && kind !== -1 && kind !== -2)) {
           let [val, imp] = stripImportant(stripInlineComments(css.slice(colon + 1, k)).trim());
           if (kind === -3) {
@@ -917,11 +877,9 @@ export function scanCssText(css, streamHooks = null) {
       }
       i = k + 1;
     }
-
     const gFlags = (decls.length > 0 && hasDimKeyword(css, start, end)) ? extractGeometryFlags(css.slice(start, end)) : 0;
     return { decls, children, dFlags, gFlags };
   }
-
   if (streamHooks) { const out = []; parseBlock(0, n, [], out); return { imports, layerStatements, css: out.join('') }; }
   return { imports, layerStatements, nodes: parseBlock(0, n) };
 }

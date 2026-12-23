@@ -1,6 +1,5 @@
 // CSS declaration value rewriter: colors, gradients, box/text shadows, shorthands,
 // var() with demand-driven role tracking, light-dark(), color-mix(), and SVG data URIs.
-
 import { ROLE, KEYWORD_PASSTHROUGH, shadowVarName, isShadowVar } from './constants.js';
 import {
   getNamedColors,
@@ -14,11 +13,10 @@ import {
   parseLowAlphaTransparentMix,
 } from './color-parse.js';
 import { formatCssColor, formatTriplet, relativeLuminance } from './color-math.js';
-
+const COLOR_FN_HINT_RE = /(?:hsl|okl|(?:lab|lch|hwb|color|color-mix|light-dark|gradient)\(|data:image\/svg)/;
 const COLOR_FN_SET = new Set([
   'rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color', 'color-mix', 'light-dark',
 ]);
-
 const GRADIENT_FN_SET = new Set([
   'linear-gradient', 'radial-gradient', 'conic-gradient',
   'repeating-linear-gradient', 'repeating-radial-gradient', 'repeating-conic-gradient',
@@ -27,13 +25,11 @@ const GRADIENT_FN_SET = new Set([
   '-o-linear-gradient', '-o-radial-gradient', '-o-repeating-linear-gradient', '-o-repeating-radial-gradient',
   '-ms-linear-gradient', '-ms-radial-gradient', '-ms-repeating-linear-gradient', '-ms-repeating-radial-gradient',
 ]);
-
 const SHADOW_LEN_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|pt|cm|mm|in|vw|vh|%)?$/i;
 const GRAD_DIR_RE = /^(?:to\s+|in\s+|circle\b|ellipse\b|closest-|farthest-|at\s+|from\s+|[+-]?(?:\d+\.?\d*|\.\d+)(?:deg|rad|grad|turn)\b)/i;
 const FROM_REL_RE = /^\s*from\s+/i;
 const NON_COLOR_UNIT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:px|rem|em|vh|vw|dvh|svh|lvh|ch|ex|vmin|vmax|ms|s|fr|%|deg|rad|turn|pt|cm|mm|in)?$/i;
 const NON_TRIPLET_UNIT_RE = /(?:px|rem|em|vh|vw|ch|ex|vmin|vmax|ms|fr)\b/i;
-
 // Lift low-alpha `color-mix(..., transparent)` tints, hairline borders, and translucent var() text
 function rewriteLowAlphaTransparentMix(parts, tokenRole, transformer, onVarUse, opts) {
   if (tokenRole !== ROLE.BG && tokenRole !== ROLE.BORDER && tokenRole !== ROLE.TEXT) return null;
@@ -45,17 +41,14 @@ function rewriteLowAlphaTransparentMix(parts, tokenRole, transformer, onVarUse, 
   const [cOut, tOut] = info.applyPct(rw.value);
   return info.colorIdx === 1 ? `color-mix(${parts[0]}, ${cOut}, ${tOut})` : `color-mix(${parts[0]}, ${tOut}, ${cOut})`;
 }
-
 function isIdentChar(cc) {
   return (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || (cc >= 48 && cc <= 57) || cc === 45 || cc === 95;
 }
-
 function getValCacheBucket(transformer, key) {
   let b = transformer.valCache.get(key);
   if (!b) { b = new Map(); transformer.valCache.set(key, b); }
   return b;
 }
-
 function tripletRoleFor(fn, role) {
   const base =
     role === ROLE.TEXT || role === ROLE.RGB_TEXT || role === ROLE.HSL_TEXT || role === ROLE.OKLCH_TEXT ? 'T' :
@@ -67,7 +60,6 @@ function tripletRoleFor(fn, role) {
   if (fn === 'oklch') return base === 'T' ? ROLE.OKLCH_TEXT : base === 'S' ? ROLE.OKLCH_SHADOW : base === 'R' ? ROLE.OKLCH_BORDER : ROLE.OKLCH_BG;
   return role;
 }
-
 /**
  * Rewrite an inline data:image/svg+xml URI if it is a small monochrome dark icon/arrow/checkmark.
  */
@@ -86,13 +78,11 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
     raw = trimmed.slice(1, -1);
   }
   if (raw.length > 6144 || raw.slice(0, 18).toLowerCase() !== 'data:image/svg+xml') return null;
-
   const comma = raw.indexOf(',');
   if (comma === -1) return null;
   const meta = raw.slice(0, comma);
   const payload = raw.slice(comma + 1);
   const isBase64 = /;base64$/i.test(meta);
-
   let svgText;
   try {
     svgText = isBase64 ? atob(payload) : decodeURIComponent(payload);
@@ -100,18 +90,15 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
     return null;
   }
   if (!/<svg\b/i.test(svgText)) return null;
-
   let changed = false;
   let colorCount = 0;
   const seen = new Set();
-
   let hasLightSvgColor = false;
   const svgColorMatch = svgText.match(/<svg\b[^>]*\bcolor\s*[:=]\s*["']?([^;"'>\s]+)/i);
   if (svgColorMatch) {
     const cp = parseColor(svgColorMatch[1].trim().toLowerCase());
     if (cp && relativeLuminance(cp[0], cp[1], cp[2]) > 0.35) hasLightSvgColor = true;
   }
-
   function rewriteSvgColor(attr, val) {
     const lv = val.trim().toLowerCase();
     if (!lv || lv === 'none' || lv === 'transparent' || lv.startsWith('url(')) return null;
@@ -142,19 +129,16 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
     }
     return null;
   }
-
   let replaced = svgText.replace(/\b(fill|stroke)\s*=\s*(["'])([^"']+)\2/gi, (m, attr, q, val) => {
     const out = rewriteSvgColor(attr, val);
     return out ? `${attr}=${q}${out}${q}` : m;
   });
-
   if (/\b(?:fill|stroke)\s*:/i.test(replaced)) {
     replaced = replaced.replace(/\b(fill|stroke)\s*:\s*([^;}"']+)/gi, (m, attr, val) => {
       const out = rewriteSvgColor(attr, val);
       return out ? `${attr}:${out}` : m;
     });
   }
-
   let finalSvg = replaced;
   if (!changed && colorCount === 0 && /<(?:path|rect|circle|ellipse|polygon|polyline|line|text)\b/i.test(svgText)) {
     const openSvg = svgText.match(/<svg\b[^>]*>/i);
@@ -163,7 +147,6 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
       changed = finalSvg !== svgText;
     }
   }
-
   let result = null;
   if (changed && colorCount < 6) {
     try {
@@ -185,7 +168,6 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
   }
   return result;
 }
-
 /**
  * Rewrite `var(--name[, fallback])` for a given semantic role, recording dependency in onVarUse.
  */
@@ -198,7 +180,6 @@ function rewriteVarCall(body, role, transformer, onVarUse, opts) {
     if (onVarUse) onVarUse(varName, role);
     return `var(${shadowVarName(varName, role)}, var(${varName}))`;
   }
-
   // Single-pass scan for the first top-level comma (zero array/join allocation).
   let depth = 0, firstComma = -1;
   for (let i = 0, bLen = body.length; i < bLen; i++) {
@@ -213,13 +194,10 @@ function rewriteVarCall(body, role, transformer, onVarUse, opts) {
     else if (ch === 41 && depth > 0) depth--;
     else if (ch === 44 && depth === 0) { firstComma = i; break; }
   }
-
   const varName = (firstComma === -1 ? body : body.slice(0, firstComma)).trim();
   if (varName.charCodeAt(0) !== 45 || varName.charCodeAt(1) !== 45 || isShadowVar(varName)) return null;
-
   if (onVarUse) onVarUse(varName, role);
   const shadow = shadowVarName(varName, role);
-
   if (firstComma !== -1) {
     const fallbackRaw = body.slice(firstComma + 1).trim();
     const fallbackRes = rewriteCssValue(fallbackRaw, role, transformer, onVarUse, opts);
@@ -227,7 +205,6 @@ function rewriteVarCall(body, role, transformer, onVarUse, opts) {
   }
   return `var(${shadow}, var(${varName}))`;
 }
-
 /**
  * Rewrite a CSS value string containing colors, gradients, shadows, var(), light-dark(), color-mix().
  * Returns `{ value, changed, isReset }`.
@@ -238,11 +215,9 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   const trimmed = (raw.charCodeAt(0) <= 32 || raw.charCodeAt(rawLen - 1) <= 32) ? raw.trim() : raw;
   const len = trimmed.length;
   if (len === 0) return { value: raw, changed: false, isReset: false };
-
   const first = trimmed.charCodeAt(0);
   const lastChar = trimmed.charCodeAt(len - 1);
   const shadowColorTransform = opts && opts._shadowColorTransform ? opts._shadowColorTransform : null;
-
   // Ultra-fast single-color path FIRST (1 Map lookup instead of 2; covers ~80% of all CSS color declarations!)
   if (role !== ROLE.SHADOW && role !== ROLE.BG_IMG && !shadowColorTransform) {
     if (first === 35 && trimmed.indexOf(' ') === -1) {
@@ -284,7 +259,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
       return { value: trimmed, changed: false, isReset: true };
     }
   }
-
   // Memoized 2-level cache for composite values (zero string-concat key allocation!)
   const isTextShadow = !!(opts && opts._isTextShadow);
   const thinBarShadow = !!(opts && opts._thinBarShadow);
@@ -301,14 +275,12 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
     const hit = memoBucket.get(trimmed);
     if (hit !== undefined) return hit;
   }
-
   // Smart box-shadow layer analyzer
   if (role === ROLE.SHADOW && !isTextShadow && !shadowColorTransform) {
     const bsRes = rewriteBoxShadowInternal(trimmed, transformer, onVarUse, opts, thinBarShadow);
     if (memoBucket) memoStore(memoBucket, trimmed, bsRes);
     return bsRes;
   }
-
   // Single token `var(...)` with fallback fast path
   const varRole = role === ROLE.BG_IMG ? ROLE.BG : role;
   if (
@@ -319,18 +291,15 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
     const rw = rewriteVarCall(trimmed.slice(4, -1), varRole, transformer, onVarUse, opts);
     return rw ? { value: rw, changed: true, isReset: false } : { value: trimmed, changed: false, isReset: false };
   }
-
   // General single-pass scanner over tokens (handles shorthands, gradients, shadows, multiple layers, var())
   let out = '';
   let last = 0;
   let changed = false;
   let hasResetToken = false;
   const tokenRole = role;
-
   let i = 0;
   while (i < len) {
     const c = trimmed.charCodeAt(i);
-
     // Skip quoted strings
     if (c === 34 || c === 39) {
       const q = c;
@@ -342,7 +311,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
       }
       continue;
     }
-
     // Hex color: #rgb / #rgba / #rrggbb / #rrggbbaa
     if (c === 35) {
       let j = i + 1;
@@ -357,7 +325,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
       i = j;
       continue;
     }
-
     // Identifiers and function calls
     if ((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 45 || c === 95) {
       const prev = i > 0 ? trimmed.charCodeAt(i - 1) : 32;
@@ -369,12 +336,10 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
       while (j < len && isIdentChar(trimmed.charCodeAt(j))) j++;
       const ident = trimmed.slice(i, j);
       const lident = ident.toLowerCase();
-
       if (j < len && trimmed.charCodeAt(j) === 40) {
         const close = findMatchingParen(trimmed, j);
         if (close === -1) { i = j + 1; continue; }
         const body = trimmed.slice(j + 1, close);
-
         if (lident === 'var') {
           const rw = rewriteVarCall(body, varRole, transformer, onVarUse, opts);
           if (rw) {
@@ -385,7 +350,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
-
         if (lident === 'url') {
           const rwSvg = rewriteSvgDataUri(body, transformer, smartIcons);
           if (rwSvg) {
@@ -396,7 +360,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
-
         if (lident === 'light-dark') {
           const parts = splitTopLevel(body, ',');
           if (parts.length === 2) {
@@ -430,7 +393,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
-
         if (lident === 'color-mix') {
           let direct = null;
           const lbody = body.toLowerCase();
@@ -457,7 +419,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
-
         if (COLOR_FN_SET.has(lident)) {
           const bodyHasVar = body.indexOf('var(') !== -1;
           if (bodyHasVar) {
@@ -524,7 +485,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
-
         if (GRADIENT_FN_SET.has(lident)) {
           const gradRole = role === ROLE.TEXT ? ROLE.TEXT : ROLE.BG_IMG;
           const rwGrad = rewriteGradientBody(body, gradRole, transformer, onVarUse, opts);
@@ -536,7 +496,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
-
         if (role === ROLE.BG_IMG && (lident === 'from' || lident === 'to' || lident === 'color-stop')) {
           const rwStop = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
           if (rwStop.changed) {
@@ -547,11 +506,9 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
-
         i = close + 1;
         continue;
       }
-
       if (lident === 'none' || lident === 'transparent') {
         hasResetToken = true;
       } else if (getNamedColors().has(lident)) {
@@ -568,10 +525,8 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
       i = j;
       continue;
     }
-
     i++;
   }
-
   const finalRes = changed
     ? { value: out + trimmed.slice(last), changed: true, isReset: false }
     : { value: trimmed, changed: false, isReset: hasResetToken && (role === ROLE.BG || role === ROLE.BG_IMG || role === ROLE.SHADOW) };
@@ -580,7 +535,6 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   }
   return finalRes;
 }
-
 function memoStore(cache, key, val) {
   if (cache.size >= 2048) {
     let drop = 512;
@@ -591,7 +545,6 @@ function memoStore(cache, key, val) {
   }
   cache.set(key, val);
 }
-
 function parseShadowLengthPx(tok) {
   const m = SHADOW_LEN_RE.exec(tok);
   if (!m) return NaN;
@@ -603,7 +556,6 @@ function parseShadowLengthPx(tok) {
   if (u === 'pt') return v * 1.333;
   return v;
 }
-
 function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null) {
   const toks = splitWhitespaceTopLevel(layer);
   let isInset = false;
@@ -634,13 +586,11 @@ function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null)
   // Only genuine non-directional card elevation drop shadows qualify for an outer rim:
   // skip tiny 1-2px button/input shadows and negative-spread directional edge shadows (e.g. sticky headers).
   const isElevatedDropGeo = hasGeo && !isInset && spread >= 0 && (blur >= 4 || (blur >= 3 && (Math.abs(y) >= 1 || spread > 0)));
-
   const isRingSlot = /ring/i.test(layer) ||
     (hasGeo && !isInset && blur === 0 && x === 0 && y === 0 && (spread >= 0 || /(?:transparent|#0000|rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\))/i.test(layer)));
   if (state && (isOuterRing || isInsetRing || isRingSlot)) {
     state.hasRing = true;
   }
-
   return function transformBoxShadowColor(rawColor, transformer, channelsOnly = false) {
     const parsed = parseColor(rawColor);
     if (!parsed) return null;
@@ -648,11 +598,9 @@ function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null)
     if (!channelsOnly && a <= 0.002) return 'transparent';
     const spreadCh = Math.max(r, g, b) - Math.min(r, g, b);
     const lum = relativeLuminance(r, g, b);
-
     if (state && isElevatedDropGeo && lum < 0.55 && spreadCh <= 68 && (channelsOnly || a >= 0.04)) {
       state.hasElevatedDrop = true;
     }
-
     let outRgba;
     if (isBarClone && a >= 0.55 && ((lum < 0.18 && spreadCh <= 40) || (lum < 0.055 && spreadCh <= 92))) {
       outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : a, ROLE.TEXT);
@@ -668,13 +616,11 @@ function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null)
     } else {
       outRgba = transformer.transformRgba(r, g, b, channelsOnly ? 1 : a, ROLE.SHADOW);
     }
-
     return channelsOnly
       ? [outRgba[0], outRgba[1], outRgba[2]]
       : formatCssColor(outRgba[0], outRgba[1], outRgba[2], outRgba[3]);
   };
 }
-
 function rewriteBoxShadowInternal(trimmed, transformer, onVarUse, opts, thinBarShadow = false) {
   const layers = splitTopLevel(trimmed, ',');
   let changed = false;
@@ -700,7 +646,6 @@ function rewriteBoxShadowInternal(trimmed, transformer, onVarUse, opts, thinBarS
     isReset: !changed && hasReset,
   };
 }
-
 function transformTextShadowColor(rawColor, transformer, channelsOnly = false) {
   const parsed = parseColor(rawColor);
   if (!parsed) return null;
@@ -718,7 +663,6 @@ function transformTextShadowColor(rawColor, transformer, channelsOnly = false) {
     ? [outRgba[0], outRgba[1], outRgba[2]]
     : formatCssColor(outRgba[0], outRgba[1], outRgba[2], outRgba[3]);
 }
-
 export function rewriteTextShadow(raw, transformer, onVarUse = null, opts = null) {
   if (!raw) return { value: raw, changed: false, isReset: false };
   const trimmed = raw.trim();
@@ -740,7 +684,6 @@ export function rewriteTextShadow(raw, transformer, onVarUse = null, opts = null
   if (tsBucket) memoStore(tsBucket, trimmed, res);
   return res;
 }
-
 function rewriteGradientBody(body, role, transformer, onVarUse, opts) {
   const args = splitTopLevel(body, ',');
   let changed = false;
@@ -757,7 +700,6 @@ function rewriteGradientBody(body, role, transformer, onVarUse, opts) {
   }
   return { value: out.join(', '), changed };
 }
-
 function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onVarUse, opts) {
   const trimmed = body.trim();
   if (!trimmed.toLowerCase().startsWith('var(')) return null;
@@ -765,11 +707,9 @@ function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onV
   if (close === -1) return null;
   const rest = trimmed.slice(close + 1).trim();
   if (rest && rest[0] !== '/' && rest[0] !== ',') return null;
-
   const parts = splitTopLevel(trimmed.slice(4, close), ',');
   const varName = parts[0].trim();
   if (!varName.startsWith('--') || isShadowVar(varName)) return null;
-
   // Low-alpha static hairline/tint over single-def :root triplet var (e.g. `rgba(var(--grey-1000-rgb), .06)`):
   // transform with the true alpha so dark hairlines lift to light hairlines instead of invisible dark-on-dark.
   if (rest && opts && opts.varGraph && transformer && (role === ROLE.BORDER || role === ROLE.BG || role === ROLE.BG_IMG)) {
@@ -786,7 +726,6 @@ function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onV
       }
     }
   }
-
   if (onVarUse) onVarUse(varName, tripletRole);
   const shadow = shadowVarName(varName, tripletRole);
   let fallback = `var(${varName})`;
@@ -797,7 +736,6 @@ function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onV
   }
   return `var(${shadow}, ${fallback})${rest ? (rest[0] === ',' ? rest : ' ' + rest) : ''}`;
 }
-
 function rewriteStaticChannelsDynamicAlpha(fn, body, role, transformer, shadowColorTransform = null) {
   const resolveBaseRgb = (baseStr) => {
     if (shadowColorTransform) return shadowColorTransform(baseStr, transformer, true);
@@ -823,7 +761,6 @@ function rewriteStaticChannelsDynamicAlpha(fn, body, role, transformer, shadowCo
   }
   return null;
 }
-
 export function rewriteScrollbarColor(raw, transformer, onVarUse, opts) {
   const toks = splitWhitespaceTopLevel(raw.trim());
   if (toks.length !== 2) return { value: raw, changed: false, isReset: false };
@@ -832,15 +769,12 @@ export function rewriteScrollbarColor(raw, transformer, onVarUse, opts) {
   if (!t1.changed && !t2.changed) return { value: raw, changed: false, isReset: false };
   return { value: `${t1.value} ${t2.value}`, changed: true, isReset: false };
 }
-
 const SHADOW_PROP_OPTS = { _hasSolidBorder: true };
 let _lastShadowBaseOpts = null;
 let _lastShadowPropOpts = null;
-
 export function transformCustomPropValue(raw, role, transformer, onVarUse = null, opts = null) {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-
   const isRgb = role === ROLE.RGB_BG || role === ROLE.RGB_TEXT || role === ROLE.RGB_BORDER || role === ROLE.RGB_SHADOW;
   const isHsl = !isRgb && (role === ROLE.HSL_BG || role === ROLE.HSL_TEXT || role === ROLE.HSL_BORDER || role === ROLE.HSL_SHADOW);
   const isOklch = !isRgb && !isHsl && (role === ROLE.OKLCH_BG || role === ROLE.OKLCH_TEXT || role === ROLE.OKLCH_BORDER || role === ROLE.OKLCH_SHADOW);
@@ -859,7 +793,6 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
     const direct = transformer.transformCss(trimmed, role);
     if (direct !== null) return direct;
   }
-
   // Reusable `--shadow-*` custom properties: rewrite shadow colors without baking a 1px synthetic rim.
   let propOpts = opts;
   if (role === ROLE.SHADOW && !(opts && opts._hasSolidBorder)) {
@@ -870,7 +803,6 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
   const res = rewriteCssValue(trimmed, role, transformer, onVarUse, propOpts);
   return res.changed ? res.value : null;
 }
-
 /**
  * Fast heuristic check whether a custom property declaration could possibly contain a color,
  * triplet, gradient, or var() reference (skips ~85% of spacing/font/z-index tokens immediately).
@@ -889,9 +821,7 @@ export function mightBeColorVarValue(val) {
   if (s.indexOf('#') !== -1) return true;
   if (hasParen) {
     const sl = s.toLowerCase();
-    if (sl.includes('var(') || sl.includes('rgb') || sl.includes('hsl') || sl.includes('okl') ||
-        sl.includes('lab(') || sl.includes('lch(') || sl.includes('hwb(') || sl.includes('color(') ||
-        sl.includes('color-mix(') || sl.includes('light-dark(') || sl.includes('gradient(') || sl.includes('data:image/svg')) return true;
+    if (sl.includes('var(') || sl.includes('rgb') || COLOR_FN_HINT_RE.test(sl)) return true;
   }
   if (((c0 >= 48 && c0 <= 57) || c0 === 46) && !hasParen && !NON_TRIPLET_UNIT_RE.test(s) &&
       (s.indexOf(' ') !== -1 || s.indexOf(',') !== -1) &&

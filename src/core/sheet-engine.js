@@ -1,6 +1,5 @@
 // CSSOM delta stylesheet compiler & cross-origin/inline CSS text compiler.
-// Walks browser-parsed CSSStyleSheet objects or scanned CSS text and emits ONLY color-bearing
-// delta rules, preserving @media/@supports/@container/@layer/@scope & CSS nesting.
+// Walks CSSStyleSheet objects or scanned CSS text, emitting ONLY color-bearing delta rules.
 
 import { ROLE, PROP_ROLE, isShadowVar } from './constants.js';
 import { parseColor } from './color-parse.js';
@@ -20,6 +19,7 @@ import {
 import { extractBgImageValue } from './sheet-url.js';
 import { appendMediaBlendReset } from './sheet-blend.js';
 import { buildBaseCss } from './sheet-base-css.js';
+import { createRuleCoalescer } from './sheet-coalesce.js';
 
 export { buildBaseCss };
 
@@ -37,6 +37,9 @@ const _bgOverrideLonghands = [
   'background-repeat', 'background-position', 'background-size',
   'background-attachment', 'background-origin', 'background-clip',
 ];
+const BORDER_HIDDEN_RE = /\b(?:none|hidden)\b/i;
+const BORDER_STYLE_RE = /\b(?:solid|dashed|dotted|double|groove|ridge|inset|outset)\b/i;
+const BORDER_DECL_STYLE_RE = /\bborder(?:-(?:top|right|bottom|left))?\s*:[^;]*(?:solid|dashed|dotted|double|groove|ridge|inset|outset)\b/i;
 
 const F_BG_COLOR = 1;
 const F_BG_IMG = 2;
@@ -85,11 +88,7 @@ CSSOM_PROP_CODE.set('-webkit-mask', -F_MASK);
 CSSOM_PROP_CODE.set('-webkit-mask-image', -F_MASK);
 CSSOM_PROP_CODE.set('paint-order', -F_PAINT_ORDER);
 
-/**
- * Extract the last top-level declaration value for `propName` from `style.cssText`.
- * Used ONLY when Blink/Gecko CSSOM returns `""` for a pending-substitution shorthand
- * (e.g. `background: linear-gradient(..., var(--x)); background-repeat: no-repeat;`).
- */
+// Extract last top-level decl value for `propName` from `style.cssText` (ONLY for Blink/Gecko pending-substitution shorthands).
 function extractDeclFromCssText(cssText, propName) {
   if (!cssText) return null;
   const target = propName.toLowerCase();
@@ -167,8 +166,7 @@ function isInvisibleSideColor(prop, style) {
   return false;
 }
 
-// Known non-color Tailwind v3/v4 utility custom properties (always numeric/length/angle/keyword, never colors).
-// Skipping them in `collectCssomMatchedProps` avoids thousands of wasted `selectorText` + `getPropertyValue` C++ crossings!
+// Known non-color Tailwind v3/v4 utility custom properties (numeric/length/angle/keyword, never colors).
 const NON_COLOR_TW_VARS = new Set([
   '--tw-bg-opacity', '--tw-text-opacity', '--tw-border-opacity', '--tw-divide-opacity',
   '--tw-placeholder-opacity', '--tw-ring-opacity', '--tw-ring-offset-width',
@@ -206,7 +204,6 @@ function collectCssomMatchedProps(style) {
 function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, baseHref = '', rawSel = selector, isNested = false) {
   const swatchKind = COLOR_SWATCH_HINT_RE.test(selector) ? classifyColorSwatchSelector(selector) : 0;
   // Fast path (~80% of matching rules): no shadows, gradients/bg-images, SVG, borders, masks, bg-clip, or bg+dim!
-  // Kept tiny so V8/SpiderMonkey JIT-compile it immediately on cold page load.
   if (swatchKind === 0 && (flags & F_COMPLEX_MASK) === 0 && !((flags & F_DIM) && (flags & F_BG_COLOR))) {
     let body = '';
     let sawBgColorInitial = false;
@@ -340,9 +337,8 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
         } else if (solidSides === 0 && transpSides === 0) {
           // Pending-substitution shorthand (e.g. `border: 1px solid var(--border)`): Blink/Gecko return "" for longhands and sometimes `border`.
           const rawBorder = style.getPropertyValue('border') || '';
-          if (rawBorder
-            ? (!/\b(?:none|hidden)\b/i.test(rawBorder) && /\b(?:solid|dashed|dotted|double|groove|ridge|inset|outset)\b/i.test(rawBorder))
-            : (!!style.cssText && /\bborder(?:-(?:top|right|bottom|left))?\s*:[^;]*(?:solid|dashed|dotted|double|groove|ridge|inset|outset)\b/i.test(style.cssText))) {
+          if (rawBorder ? (!BORDER_HIDDEN_RE.test(rawBorder) && BORDER_STYLE_RE.test(rawBorder))
+            : (!!style.cssText && BORDER_DECL_STYLE_RE.test(style.cssText))) {
             hasAnySolidBorder = true;
           }
         }
@@ -397,8 +393,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   if (hasBgImgProp && opts && opts.smartIcons) {
     let hasOwnBgOrColor = hasTextColorProp;
     if (!hasOwnBgOrColor && hasBgColorProp) {
-      if (preBgColor === null) preBgColor = style.getPropertyValue('background-color');
-      const bgc = (preBgColor || '').trim().toLowerCase();
+      const bgc = preBgColor !== null ? ruleBgRaw : ((preBgColor = style.getPropertyValue('background-color')) || '').trim().toLowerCase();
       if (bgc && bgc !== 'initial' && bgc !== 'transparent' && bgc !== 'rgba(0, 0, 0, 0)') hasOwnBgOrColor = true;
     }
     skipIconFilter = shouldSkipMaterialIconFilter(selector, hasOwnBgOrColor);
@@ -437,7 +432,6 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
     if (prop === 'mix-blend-mode') { body += appendMediaBlendReset(style.getPropertyValue(prop), style.getPropertyPriority(prop) === 'important', selector, rawSel, isNested, _cssomExtraRules); continue; }
     if (swatchKind === 1 && (prop === 'background-color' || prop === 'background' || prop === 'background-image')) continue;
 
-    // Reuse pre-scanned property values without crossing back into C++/Xray CSSOM!
     let val;
     if (prop === 'background-color' && preBgColor !== null) val = preBgColor;
     else if (prop === 'border-top-color' && preBtc !== null) val = preBtc;
@@ -685,9 +679,7 @@ function compileCssomKeyframesRule(rule, transformer, onVarUse, opts, seen, stat
   return `@keyframes ${name}{${frameParts.join('')}}`;
 }
 
-/**
- * Compile a live accessible CSSStyleSheet via direct CSSOM traversal.
- */
+// Compile a live accessible CSSStyleSheet via direct CSSOM traversal.
 export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = null, startRuleIdx = 0) {
   const rules = sheet.cssRules;
   const crossOriginImports = [];
@@ -768,6 +760,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
   }
 
   function walkList(ruleList, wrappers, parentSel, fromIdx = 0, curBaseHref = rootBaseHref, targetOut = out) {
+    const coalescer = createRuleCoalescer(targetOut);
     for (let i = fromIdx, n = ruleList.length; i < n; i++) {
       const rule = ruleList[i];
       const t = rule.type;
@@ -809,8 +802,12 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         if (body || nestedOut || extraOut) {
           if (sel === null) sel = rule.selectorText || '';
           stats.rewrittenRules++;
-          if (body || nestedOut) targetOut.push(`${sel}{${body}${nestedOut}}`);
-          if (extraOut) targetOut.push(extraOut);
+          if (body && !nestedOut && !extraOut) coalescer.push(sel, body);
+          else {
+            coalescer.flush();
+            if (body || nestedOut) targetOut.push(`${sel}{${body}${nestedOut}}`);
+            if (extraOut) targetOut.push(extraOut);
+          }
         } else {
           stats.skippedRules++;
         }
@@ -819,16 +816,16 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
 
       if (t === 7 || (t !== 1 && rule.constructor && rule.constructor.name === 'CSSKeyframesRule')) {
         const kfCss = compileCssomKeyframesRule(rule, transformer, onVarUse, opts, seen, stats);
-        if (kfCss) targetOut.push(kfCss);
+        if (kfCss) { coalescer.flush(); targetOut.push(kfCss); }
         continue;
       }
 
       if (t === 5 || t === 6 || t === 8 || t === 10 || t === 11) continue;
 
       const ctor = rule.constructor ? rule.constructor.name : '';
-      if (t === 4 || ctor === 'CSSMediaRule') { walkMediaRule(rule, wrappers, parentSel, curBaseHref, targetOut); continue; }
-      if (t === 12 || ctor === 'CSSSupportsRule') { walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel, curBaseHref, targetOut); continue; }
-      if (t === 3 || ctor === 'CSSImportRule') { walkImportRule(rule, wrappers, parentSel, curBaseHref, targetOut); continue; }
+      if (t === 4 || ctor === 'CSSMediaRule') { coalescer.flush(); walkMediaRule(rule, wrappers, parentSel, curBaseHref, targetOut); continue; }
+      if (t === 12 || ctor === 'CSSSupportsRule') { coalescer.flush(); walkWrapped(rule.cssRules, `@supports ${rule.conditionText}`, wrappers, parentSel, curBaseHref, targetOut); continue; }
+      if (t === 3 || ctor === 'CSSImportRule') { coalescer.flush(); walkImportRule(rule, wrappers, parentSel, curBaseHref, targetOut); continue; }
 
       if (ctor === 'CSSPropertyRule') {
         if (varGraph && rule.name && rule.name.startsWith('--') && !isShadowVar(rule.name) && rule.initialValue) {
@@ -843,21 +840,14 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
           ctor === 'CSSFontFeatureValuesRule' || ctor === 'CSSPositionTryRule') continue;
 
       if (ctor === 'CSSLayerStatementRule' || Array.isArray(rule.nameList)) {
-        if (rule.nameList && rule.nameList.length > 0) {
-          layerStatements.push(`@layer ${rule.nameList.join(', ')};`);
-        }
+        if (rule.nameList && rule.nameList.length > 0) { coalescer.flush(); layerStatements.push(`@layer ${rule.nameList.join(', ')};`); }
         continue;
       }
-
-      if (ctor === 'CSSLayerBlockRule') {
-        walkWrapped(rule.cssRules, rule.name ? `@layer ${rule.name}` : '@layer', wrappers, parentSel, curBaseHref, targetOut);
-        continue;
-      }
-
+      if (ctor === 'CSSLayerBlockRule') { coalescer.flush(); walkWrapped(rule.cssRules, rule.name ? `@layer ${rule.name}` : '@layer', wrappers, parentSel, curBaseHref, targetOut); continue; }
       if (ctor === 'CSSContainerRule') {
-        const cond = rule.conditionText || '';
-        const cname = rule.containerName || '';
+        const cond = rule.conditionText || '', cname = rule.containerName || '';
         const hdr = cname && !cond.startsWith(cname) ? `@container ${cname} ${cond}` : `@container ${cond}`;
+        coalescer.flush();
         walkWrapped(rule.cssRules, hdr, wrappers, parentSel, curBaseHref, targetOut);
         continue;
       }
@@ -866,11 +856,13 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         if (!rule.start && !rule.end) continue; // Prelude-less implicit @scope would leak globally in adoptedStyleSheets
         const start = rule.start ? `(${rule.start})` : '';
         const end = rule.end ? ` to (${rule.end})` : '';
+        coalescer.flush();
         walkWrapped(rule.cssRules, `@scope ${start}${end}`.trim(), wrappers, parentSel, curBaseHref, targetOut);
         continue;
       }
 
       if (ctor === 'CSSStartingStyleRule' && rule.cssRules) {
+        coalescer.flush();
         walkWrapped(rule.cssRules, '@starting-style', wrappers, parentSel, curBaseHref, targetOut);
         continue;
       }
@@ -880,10 +872,11 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         const { n: nm, f: fl } = collectCssomMatchedProps(st);
         if (nm > 0) {
           const body = compileCssomStyleDecl(st, parentSel, getWrappersSnap(wrappers), sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nm, fl, curBaseHref, parentSel, true);
-          if (body) targetOut.push(body);
+          if (body) { coalescer.flush(); targetOut.push(body); }
         }
       }
     }
+    coalescer.flush();
   }
 
   const sheetMedia = sheet.media ? sheet.media.mediaText : '';

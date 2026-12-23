@@ -158,8 +158,10 @@ export class VarGraph {
       this._propagated = true;
       return;
     }
-    const queue = [];
-    const inQueue = new Set();
+    const queue = this._propQueue || (this._propQueue = []);
+    const inQueue = this._propInQueue || (this._propInQueue = new Set());
+    queue.length = 0;
+    inQueue.clear();
     for (const [name, mask] of this.roles) {
       if (mask && this.deps.has(name)) {
         queue.push(name);
@@ -232,6 +234,8 @@ export class VarGraph {
         }
       }
     }
+    queue.length = 0;
+    inQueue.clear();
     this._propagated = true;
   }
 

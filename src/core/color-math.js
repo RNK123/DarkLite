@@ -530,30 +530,25 @@ export class ThemeTransformer {
 
     if (this._cacheSize >= MAX_CACHE) {
       let drop = MAX_CACHE >> 2;
-      for (const k of rMap.keys()) {
-        rMap.delete(k);
-        this._cacheSize--;
-        if (--drop <= 0) break;
+      // Drain rare/other roles first so inserting a rare role never wipes hot BG/TEXT entries.
+      if (this._cOther.size > 0) {
+        for (const pm of this._cOther.values()) {
+          for (const k of pm.keys()) {
+            pm.delete(k);
+            this._cacheSize--;
+            if (--drop <= 0) break;
+          }
+          if (drop <= 0) break;
+        }
       }
       if (drop > 0) {
-        const pools = [this._cBg, this._cText, this._cBorder, this._cShadow];
+        const pools = this._evictPools || (this._evictPools = [this._cShadow, this._cBorder, this._cText, this._cBg]);
         for (let p = 0; p < pools.length && drop > 0; p++) {
           const pm = pools[p];
           for (const k of pm.keys()) {
             pm.delete(k);
             this._cacheSize--;
             if (--drop <= 0) break;
-          }
-        }
-        if (drop > 0 && this._cOther.size > 0) {
-          for (const pm of this._cOther.values()) {
-            if (pm === rMap) continue;
-            for (const k of pm.keys()) {
-              pm.delete(k);
-              this._cacheSize--;
-              if (--drop <= 0) break;
-            }
-            if (drop <= 0) break;
           }
         }
       }

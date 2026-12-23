@@ -826,7 +826,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       } else if (isSingleGradient(tv)) {
         emitProp = 'background-image';
         const ltv = tv.toLowerCase();
-        if (capturedUses || roleOverride !== 0 || ltv.indexOf('transparent') !== -1 || ltv.indexOf('rgba(') !== -1 || ltv.indexOf('hsla(') !== -1 || ltv.indexOf('/') !== -1 || ltv.indexOf('var(') !== -1) {
+        if (capturedUses || roleOverride !== 0 || ltv.indexOf('transparent') !== -1 || ltv.indexOf('rgba(') !== -1 || ltv.indexOf('hsla(') !== -1 || ltv.indexOf('/') !== -1 || ltv.indexOf('var(') !== -1 || ltv.indexOf('color-mix(') !== -1 || /#(?:[0-9a-f]{4}|[0-9a-f]{8})(?![0-9a-f])/i.test(ltv)) {
           cacheTag = 4;
         }
       }

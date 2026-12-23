@@ -60,7 +60,7 @@ SCAN_PROP.set('text-emphasis', 1);
 CANON_PROP.set('text-emphasis', 'text-emphasis');
 SCAN_PROP.set('width', -1);
 SCAN_PROP.set('height', -2);
-for (const mp of ['background-clip', '-webkit-background-clip', 'paint-order', 'color-scheme', 'mix-blend-mode', 'mask', 'mask-image', '-webkit-mask', '-webkit-mask-image']) {
+for (const mp of ['background-clip', '-webkit-background-clip', 'background-repeat', 'background-position', 'background-size', 'background-attachment', 'background-origin', 'paint-order', 'color-scheme', 'mix-blend-mode', 'background-blend-mode', 'mask', 'mask-image', '-webkit-mask', '-webkit-mask-image']) {
   SCAN_PROP.set(mp, -3); CANON_PROP.set(mp, mp);
 }
 
@@ -83,7 +83,7 @@ function maybeScanProp(css, ps, pe) {
       if (len === 14 && (css.charCodeAt(ps + 7) | 32) === 115) return false; // border-spacing
       return (css.charCodeAt(ps + 2) | 32) === 114; // 'bor...'
     }
-    return c1 === 97 && len >= 10 && len <= 16; // 'ba': background*
+    return c1 === 97 && len >= 10 && len <= 21; // 'ba': background*
   }
   if (c0 === 99) { // 'c': color(5), color-scheme(12), caret-color(11), column-rule(11), column-rule-color(17)
     if (len !== 5 && len !== 11 && len !== 12 && len !== 17) return false;
@@ -225,12 +225,50 @@ export function stripInlineComments(s) {
   let out = '', i = 0;
   const n = s.length;
   while (i < n) {
-    const idx = s.indexOf('/*', i);
-    if (idx === -1) { out += s.slice(i); break; }
-    out += s.slice(i, idx);
-    const end = s.indexOf('*/', idx + 2);
-    if (end === -1) break;
-    i = end + 2;
+    const ch = s.charCodeAt(i);
+    if (ch === 34 || ch === 39) { // " or '
+      const start = i++;
+      while (i < n) {
+        const c = s.charCodeAt(i);
+        if (c === 92) { i += 2; continue; }
+        i++;
+        if (c === ch) break;
+      }
+      out += s.slice(start, i);
+      continue;
+    }
+    if ((ch === 117 || ch === 85) && i + 3 < n &&
+        (s.charCodeAt(i + 1) === 114 || s.charCodeAt(i + 1) === 82) &&
+        (s.charCodeAt(i + 2) === 108 || s.charCodeAt(i + 2) === 76) &&
+        s.charCodeAt(i + 3) === 40 &&
+        (i === 0 || !/[a-zA-Z0-9_-]/.test(s[i - 1]))) {
+      const start = i;
+      i += 4;
+      while (i < n) {
+        const c = s.charCodeAt(i);
+        if (c === 34 || c === 39) {
+          i++;
+          while (i < n) {
+            const q = s.charCodeAt(i);
+            if (q === 92) { i += 2; continue; }
+            i++;
+            if (q === c) break;
+          }
+          continue;
+        }
+        i++;
+        if (c === 41) break;
+      }
+      out += s.slice(start, i);
+      continue;
+    }
+    if (ch === 47 && i + 1 < n && s.charCodeAt(i + 1) === 42) {
+      const end = s.indexOf('*/', i + 2);
+      if (end === -1) break;
+      i = end + 2;
+      continue;
+    }
+    out += s[i++];
   }
   return out;
 }
@@ -238,16 +276,20 @@ export function stripInlineComments(s) {
 function pushMetaDecl(decls, prop, val, imp) {
   const lv = val.toLowerCase();
   if ((prop === 'background-clip' || prop === '-webkit-background-clip') && lv === 'text') { decls.push([prop, 'text', imp]); return DF_BG_CLIP; }
+  if (prop === 'background-repeat' || prop === 'background-position' || prop === 'background-size' || prop === 'background-attachment' || prop === 'background-origin') {
+    if (lv && lv !== 'initial') decls.push([prop, val, imp]);
+    return 0;
+  }
   if (prop === 'paint-order' && lv.indexOf('stroke') !== -1) { decls.push([prop, lv, imp]); return DF_PAINT_ORDER; }
   if (prop === 'color-scheme') { if (lv.indexOf('light') !== -1) decls.push([prop, lv, imp]); return DF_COLOR_SCHEME; }
-  if (prop === 'mix-blend-mode') { if (isDarkDestructiveBlend(lv)) decls.push([prop, lv, imp]); return DF_BLEND; }
+  if (prop === 'mix-blend-mode' || prop === 'background-blend-mode') { if (isDarkDestructiveBlend(lv)) decls.push([prop, lv, imp]); return DF_BLEND; }
   if ((prop === 'mask' || prop === 'mask-image' || prop === '-webkit-mask' || prop === '-webkit-mask-image') &&
       MASK_ICON_VAL_RE.test(val) && lv.indexOf('gradient(') === -1) { decls.push(['_mask-icon', '1', false]); return DF_MASK; }
   return 0;
 }
 
 // Fast C++ Irregexp jump scanner for clean flat CSS segments (skips 100% of layout-only rules in native C++!).
-const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color\s*:|background(?:-color|-image|-clip)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|mix-blend-mode\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
+const COLOR_JUMP_RE = /(?:[{;]\s*)(?:color(?:-scheme)?\s*:|background(?:-color|-image|-clip|-blend-mode)?\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\s*:|border(?:-color|-image-source)?\s*:|box-shadow\s*:|text-shadow\s*:|outline(?:-color)?\s*:|fill\s*:|stroke\s*:|paint-order\s*:|column-rule(?:-color)?\s*:|text-decoration(?:-color)?\s*:|text-emphasis(?:-color)?\s*:|scrollbar-color\s*:|caret-color\s*:|accent-color\s*:|stop-color\s*:|flood-color\s*:|lighting-color\s*:|mask(?:-image)?\s*:|mix-blend-mode\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\s*:|--)/gi;
 
 function stripImportant(val) {
   const nve = trimImpEnd(val, 0, val.length);

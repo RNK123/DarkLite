@@ -36,8 +36,9 @@ export function isDirectMediaSelector(sel) {
  * `img`/`picture` (or is nested inside a parent rule), or pushes a scoped sibling rule
  * `:is(<rawSel>):is(img,picture){mix-blend-mode:normal[!important];}` onto `extraRules`.
  */
-export function appendMediaBlendReset(val, imp, fullSel, rawSel, isNested, extraRules) {
+export function appendMediaBlendReset(val, imp, fullSel, rawSel, isNested, extraRules, prop = 'mix-blend-mode') {
   if (!isDarkDestructiveBlend(val)) return '';
+  if (prop === 'background-blend-mode') return `background-blend-mode:normal${imp ? '!important' : ''};`;
   const decl = `mix-blend-mode:normal${imp ? '!important' : ''};`;
   if (isDirectMediaSelector(fullSel)) return decl;
   const sel = (rawSel || fullSel || '').trim();

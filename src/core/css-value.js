@@ -402,14 +402,26 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           if (parts.length === 2) {
             const lightBranch = parts[0].trim();
             const darkBranch = parts[1].trim();
+            const lDark = darkBranch.toLowerCase();
             let resolved = darkBranch;
-            // If dark branch references var(...) (which may point to light-mode/inline vars like MDN's
-            // `light-dark(var(--side-color-light), var(--side-color-dark))`) OR is identical to light branch,
-            // rewrite it with `tokenRole` so its shadow var chain resolves in dark mode!
-            if (darkBranch.indexOf('var(') !== -1 || darkBranch.indexOf('VAR(') !== -1 ||
-                lightBranch.toLowerCase() === darkBranch.toLowerCase()) {
+            let needsRewrite = lDark.indexOf('var(') !== -1 || lDark.indexOf('light-dark(') !== -1 ||
+              lightBranch.toLowerCase() === lDark;
+            let parsedDark = null;
+            if (!needsRewrite) {
+              parsedDark = parseColor(darkBranch);
+              if (parsedDark) {
+                const lum = relativeLuminance(parsedDark[0], parsedDark[1], parsedDark[2]);
+                const isTextLike = tokenRole === ROLE.TEXT || tokenRole === ROLE.LINK || tokenRole === ROLE.SVG_STROKE;
+                if (isTextLike ? lum < 0.15 : lum > 0.35) needsRewrite = true;
+              }
+            }
+            if (needsRewrite) {
               const rwDark = rewriteCssValue(darkBranch, tokenRole, transformer, onVarUse, opts);
               if (rwDark.changed) resolved = rwDark.value;
+              else if (parsedDark) {
+                const directDark = transformer.transformCss(darkBranch, tokenRole);
+                if (directDark !== null) resolved = directDark;
+              }
             }
             out += trimmed.slice(last, i) + resolved;
             last = close + 1;
@@ -421,8 +433,8 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
 
         if (lident === 'color-mix') {
           let direct = null;
-          if (body.indexOf('var(') === -1 && body.indexOf('VAR(') === -1 &&
-              body.indexOf('light-dark(') === -1 && body.indexOf('LIGHT-DARK(') === -1) {
+          const lbody = body.toLowerCase();
+          if (lbody.indexOf('var(') === -1 && lbody.indexOf('light-dark(') === -1) {
             const whole = trimmed.slice(i, close + 1);
             direct = shadowColorTransform ? shadowColorTransform(whole, transformer) : transformer.transformCss(whole, tokenRole);
           }
@@ -460,11 +472,13 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
             }
           }
           if (FROM_REL_RE.test(body)) {
-            const rwRel = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
-            if (rwRel.changed) {
-              out += trimmed.slice(last, i) + `${ident}(${rwRel.value})`;
-              last = close + 1;
-              changed = true;
+            if (!/\bcalc\s*\(\s*(?:1(?:\.0+)?|100%)\s*-\s*l\b/i.test(body)) {
+              const rwRel = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
+              if (rwRel.changed) {
+                out += trimmed.slice(last, i) + `${ident}(${rwRel.value})`;
+                last = close + 1;
+                changed = true;
+              }
             }
             i = close + 1;
             continue;

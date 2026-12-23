@@ -3,6 +3,7 @@
 
 import { ROLE } from './constants.js';
 import { normalizeHost } from './config.js';
+import { parseColor, contrastRatio } from './color-parse.js';
 
 const SITE_FIXES = [
   {
@@ -18,7 +19,7 @@ const SITE_FIXES = [
   },
   {
     hosts: ['news.ycombinator.com'],
-    css: 'table#hnmain>tbody>tr:first-child td[bgcolor]{background-color:#a84400!important}table#hnmain>tbody>tr:first-child a{color:#f5ede6!important}',
+    css: 'table#hnmain>tbody>tr:first-child td[bgcolor]{background-color:#a84400!important}table#hnmain>tbody>tr:first-child a,table#hnmain>tbody>tr:first-child .pagetop{color:#f5ede6!important}',
   },
   {
     hosts: ['google.com', 'google.fr', 'google.de', 'google.co.uk', 'google.ca', 'google.es', 'google.it', 'google.co.jp'],
@@ -177,7 +178,10 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   const htmlBodyDecls = isSubframe
     ? `color:${text};`
     : `color-scheme:dark;background-color:${bg};color:${text};`;
+  const selBgRgb = parseColor(selBg);
+  const selFg = selBgRgb && contrastRatio([17, 19, 21], selBgRgb) > contrastRatio([240, 244, 248], selBgRgb) ? '#111315' : '#f0f4f8';
   const whereRules =
+    `:where(:root){scrollbar-color:${border} ${bg};accent-color:${link};}` +
     `:where(html,body){${htmlBodyDecls}}` +
     (isSubframe ? '' : `:where(iframe){color-scheme:normal;}`) +
     `:where(a:any-link){color:${link};}` +
@@ -186,7 +190,7 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
     `:where(input:not([type="range"]):not([type="file"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),textarea,select,button){background-color:${surface};border-color:${border};}` +
     `:where(input:disabled,textarea:disabled,select:disabled,button:disabled){color:${muted};opacity:0.72;}` +
     `:where(input::placeholder,textarea::placeholder){color:${placeholder};}` +
-    `:where(input:-webkit-autofill,textarea:-webkit-autofill,select:-webkit-autofill,input:autofill,textarea:autofill,select:autofill){box-shadow:0 0 0 1000px ${surface} inset!important;-webkit-text-fill-color:${text}!important;caret-color:${text}!important;}` +
+    `:where(input:-webkit-autofill,textarea:-webkit-autofill,select:-webkit-autofill,input:autofill,textarea:autofill,select:autofill){box-shadow:0 0 0 1000px ${surface} inset;-webkit-text-fill-color:${text}!important;caret-color:${text}!important;}` +
     `:where(option,optgroup){color-scheme:dark;background-color:${elevated};color:${text};}` +
     `:where(hr,fieldset,blockquote,table,thead,tbody,tfoot,tr,th,td,kbd){border-color:${border};}` +
     `:where(hr){color:${border};}` +
@@ -195,7 +199,7 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
     `:where(dialog,[popover]){background-color:${elevated};color:${text};border-color:${border};}` +
     `:where([role="menu"],[role="listbox"],[role="dialog"]){color:${text};border-color:${border};}` +
     `:where(dialog::backdrop,[popover]::backdrop){background-color:rgba(0,0,0,0.62);}` +
-    `:where(::selection){background-color:${selBg};color:#f0f4f8;}` +
+    `:where(::selection){background-color:${selBg};color:${selFg};}` +
     `:where(svg:not([fill]),mjx-container svg,.MathJax_SVG svg){color:inherit;}` +
     `:where(.highcharts-text-outline){fill:${bg};stroke:${bg};}` +
     `:where(.highcharts-background,.highcharts-plot-background){fill:${bg};}`;

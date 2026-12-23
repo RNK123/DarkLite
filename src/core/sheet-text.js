@@ -126,6 +126,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         : opts;
       let body = '';
       let bgImgOpts = undefined;
+      let emittedBgShorthand = false;
+      let bgLonghands = null;
       for (let i = 0; i < nDecls; i++) {
         const d = decls[i];
         const prop = d[0];
@@ -133,12 +135,17 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           if (varGraph && !isShadowVar(prop)) varGraph.addDef(sheetId, fullSel, wrappers, prop, d[1], d[2]);
           continue;
         }
+        if (prop === 'background-repeat' || prop === 'background-position' || prop === 'background-size' || prop === 'background-attachment' || prop === 'background-origin') {
+          if (!bgLonghands) bgLonghands = new Map();
+          bgLonghands.set(prop, `${d[1]}${d[2] ? '!important' : ''}`);
+          continue;
+        }
         if (prop === 'color-scheme') {
           if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(d[1])) body += `color-scheme:dark${d[2] ? '!important' : ''};`;
           continue;
         }
-        if (prop === 'mix-blend-mode') {
-          body += appendMediaBlendReset(d[1], d[2], fullSel, rawSel, isNested, extraRules);
+        if (prop === 'mix-blend-mode' || prop === 'background-blend-mode') {
+          body += appendMediaBlendReset(d[1], d[2], fullSel, rawSel, isNested, extraRules, prop);
           continue;
         }
         if (elevateWhite && (prop === 'background-color' || prop === 'background') && isPureWhiteBg(d[1])) {
@@ -172,7 +179,16 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             decl = resolveCssUrls(decl, baseHref);
           }
         }
-        if (decl) body += decl;
+        if (decl) {
+          if (prop === 'background' && decl.startsWith('background:')) {
+            emittedBgShorthand = true;
+            if (bgLonghands) bgLonghands.clear();
+          }
+          body += decl;
+        }
+      }
+      if (emittedBgShorthand && bgLonghands && bgLonghands.size > 0) {
+        for (const [lp, lv] of bgLonghands) body += `${lp}:${lv};`;
       }
       return body;
     }
@@ -259,16 +275,22 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
 
     let body = '';
     let emittedBgShorthand = false;
+    let bgLonghands = null;
     const b = [null, null, null, null];
     for (let i = 0; i < nDecls; i++) {
       const [prop, val, imp] = decls[i];
       if (prop === 'background-clip' || prop === '-webkit-background-clip' || prop === 'paint-order' || prop === '_mask-icon') continue;
+      if (prop === 'background-repeat' || prop === 'background-position' || prop === 'background-size' || prop === 'background-attachment' || prop === 'background-origin') {
+        if (!bgLonghands) bgLonghands = new Map();
+        bgLonghands.set(prop, `${val}${imp ? '!important' : ''}`);
+        continue;
+      }
       if (prop === 'color-scheme') {
         if (!(opts && opts.isSubframe) && isLightOnlyColorScheme(val)) body += `color-scheme:dark${imp ? '!important' : ''};`;
         continue;
       }
-      if (prop === 'mix-blend-mode') {
-        body += appendMediaBlendReset(val, imp, fullSel, rawSel, isNested, extraRules);
+      if (prop === 'mix-blend-mode' || prop === 'background-blend-mode') {
+        body += appendMediaBlendReset(val, imp, fullSel, rawSel, isNested, extraRules, prop);
         continue;
       }
       if (prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45) {
@@ -340,6 +362,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       if (!decl) continue;
       if (prop === 'background' && decl.startsWith('background:')) {
         emittedBgShorthand = true;
+        if (bgLonghands) bgLonghands.clear();
         if (imp) bgClipImp = true;
       }
       const si = BORDER_SIDE_IDX[prop];
@@ -353,6 +376,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         body += decl;
       }
+    }
+    if (emittedBgShorthand && bgLonghands && bgLonghands.size > 0) {
+      for (const [lp, lv] of bgLonghands) body += `${lp}:${lv};`;
     }
     if (isTextClip && emittedBgShorthand) {
       const cImp = bgClipImp ? '!important' : '';

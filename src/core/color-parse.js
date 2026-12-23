@@ -38,7 +38,9 @@ const PACKED_COLORS =
   'threedlightshadow:e3e3e3 appworkspace:ababab menu:f0f0f0 menutext:000000 ' +
   'activeborder:b4b4b4 inactiveborder:f4f7fc scrollbar:c8c8c8 ' +
   'linktext:0000ee visitedtext:551a8b activetext:ff0000 graytext:6d6d6d ' +
-  'mark:ffff00 marktext:000000 highlight:0078d7 highlighttext:ffffff';
+  'mark:ffff00 marktext:000000 highlight:0078d7 highlighttext:ffffff ' +
+  'canvas:ffffff canvastext:000000 accentcolor:0078d7 accentcolortext:ffffff ' +
+  'selecteditem:0078d7 selecteditemtext:ffffff';
 
 let _namedColors = null;
 export function getNamedColors() {
@@ -496,6 +498,35 @@ function parseColorMixPart(part) {
   return null;
 }
 
+function rgb255ToOklabLocal(r, g, b) {
+  const lr = srgb255ToLinear(r), lg = srgb255ToLinear(g), lb = srgb255ToLinear(b);
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ];
+}
+
+function interpHue(h1, h2, k2, mode) {
+  let a = ((h1 % 360) + 360) % 360, b = ((h2 % 360) + 360) % 360;
+  const d = b - a;
+  if (mode === 'longer') {
+    if (d > 0 && d < 180) a += 360;
+    else if (d >= -180 && d <= 0) b += 360;
+  } else if (mode === 'increasing') {
+    if (b < a) b += 360;
+  } else if (mode === 'decreasing') {
+    if (a < b) a += 360;
+  } else {
+    if (d > 180) a += 360;
+    else if (d < -180) b += 360;
+  }
+  return (((a + (b - a) * k2) % 360) + 360) % 360;
+}
+
 function parseColorMix(body) {
   const args = splitTopLevel(body, ',');
   if (args.length !== 3 || !IN_RE.test(args[0])) return null;
@@ -515,21 +546,70 @@ function parseColorMix(body) {
 
   const c1 = p1[0], c2 = p2[0];
   const a1 = c1[3], a2 = c2[3];
-  const space = args[0].slice(2).trim().split(WS_RE)[0].toLowerCase();
+  const spaceToks = args[0].slice(2).trim().toLowerCase().split(WS_RE);
+  const space = spaceToks[0];
+  const hueMode = (spaceToks[1] && spaceToks[2] === 'hue') ? spaceToks[1] : 'shorter';
   const denom = a1 * f1 + a2 * f2;
   const outA = denom * alphaMul;
   if (outA <= 0.0001) return [0, 0, 0, 0];
 
   const k1 = a1 * f1 / denom;
   const k2 = a2 * f2 / denom;
+  const clampedA = clamp(outA, 0, 1);
   if (space === 'srgb') {
-    return [c1[0] * k1 + c2[0] * k2, c1[1] * k1 + c2[1] * k2, c1[2] * k1 + c2[2] * k2, clamp(outA, 0, 1)];
+    return [c1[0] * k1 + c2[0] * k2, c1[1] * k1 + c2[1] * k2, c1[2] * k1 + c2[2] * k2, clampedA];
+  }
+  if (space === 'oklab' || space === 'oklch') {
+    const o1 = rgb255ToOklabLocal(c1[0], c1[1], c1[2]);
+    const o2 = rgb255ToOklabLocal(c2[0], c2[1], c2[2]);
+    let rgb;
+    if (space === 'oklab') {
+      rgb = oklabToRgb255(o1[0] * k1 + o2[0] * k2, o1[1] * k1 + o2[1] * k2, o1[2] * k1 + o2[2] * k2);
+    } else {
+      const C1 = Math.hypot(o1[1], o1[2]), C2 = Math.hypot(o2[1], o2[2]);
+      let h1 = Math.atan2(o1[2], o1[1]) * 180 / Math.PI;
+      let h2 = Math.atan2(o2[2], o2[1]) * 180 / Math.PI;
+      if (C1 < 1e-4) h1 = h2;
+      else if (C2 < 1e-4) h2 = h1;
+      const L = o1[0] * k1 + o2[0] * k2;
+      const C = C1 * k1 + C2 * k2;
+      const rad = interpHue(h1, h2, k2, hueMode) * Math.PI / 180;
+      rgb = oklabToRgb255(L, C * Math.cos(rad), C * Math.sin(rad));
+    }
+    return [rgb[0], rgb[1], rgb[2], clampedA];
+  }
+  if (space === 'hsl') {
+    const h1 = rgb255ToHsl(c1[0], c1[1], c1[2]);
+    const h2 = rgb255ToHsl(c2[0], c2[1], c2[2]);
+    const hue1 = h1[1] < 1e-3 ? h2[0] : h1[0];
+    const hue2 = h2[1] < 1e-3 ? h1[0] : h2[0];
+    const rgb = hslToRgb255(interpHue(hue1, hue2, k2, hueMode), (h1[1] * k1 + h2[1] * k2) / 100, (h1[2] * k1 + h2[2] * k2) / 100);
+    return [rgb[0], rgb[1], rgb[2], clampedA];
+  }
+  if (space === 'display-p3') {
+    const r1 = srgb255ToLinear(c1[0]), g1 = srgb255ToLinear(c1[1]), b1 = srgb255ToLinear(c1[2]);
+    const r2 = srgb255ToLinear(c2[0]), g2 = srgb255ToLinear(c2[1]), b2 = srgb255ToLinear(c2[2]);
+    const p1r = linearToSrgb255(0.8224621 * r1 + 0.1775380 * g1);
+    const p1g = linearToSrgb255(0.0331941 * r1 + 0.9668058 * g1);
+    const p1b = linearToSrgb255(0.0170827 * r1 + 0.0723974 * g1 + 0.9105199 * b1);
+    const p2r = linearToSrgb255(0.8224621 * r2 + 0.1775380 * g2);
+    const p2g = linearToSrgb255(0.0331941 * r2 + 0.9668058 * g2);
+    const p2b = linearToSrgb255(0.0170827 * r2 + 0.0723974 * g2 + 0.9105199 * b2);
+    const pr = srgb255ToLinear(p1r * k1 + p2r * k2);
+    const pg = srgb255ToLinear(p1g * k1 + p2g * k2);
+    const pb = srgb255ToLinear(p1b * k1 + p2b * k2);
+    return [
+      linearToSrgb255(1.2249401 * pr - 0.2249404 * pg),
+      linearToSrgb255(-0.0420569 * pr + 1.0420571 * pg),
+      linearToSrgb255(-0.0196376 * pr - 0.0786361 * pg + 1.0982735 * pb),
+      clampedA,
+    ];
   }
   return [
     linearToSrgb255(srgb255ToLinear(c1[0]) * k1 + srgb255ToLinear(c2[0]) * k2),
     linearToSrgb255(srgb255ToLinear(c1[1]) * k1 + srgb255ToLinear(c2[1]) * k2),
     linearToSrgb255(srgb255ToLinear(c1[2]) * k1 + srgb255ToLinear(c2[2]) * k2),
-    clamp(outA, 0, 1),
+    clampedA,
   ];
 }
 

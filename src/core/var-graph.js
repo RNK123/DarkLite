@@ -7,7 +7,7 @@ import { ROLE, shadowVarName, isShadowVar } from './constants.js';
 import { transformCustomPropValue } from './css-value.js';
 
 const VAR_DEP_RE = /var\(\s*(--[a-zA-Z0-9_-]+)/gi;
-const WRAPPED_VAR_RE = /\b(rgba?|hsla?|oklch)\(\s*var\(\s*(--[a-zA-Z0-9_-]+)/gi;
+const WRAPPED_VAR_RE = /\b(rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\(\s*var\(\s*(--[a-zA-Z0-9_-]+)/gi;
 const ROOT_SEL_RE = /^(?::root|html|body|:host)(?:\s*,\s*(?::root|html|body|:host))*$/i;
 const WRAPPED_ROLES = [
   null,
@@ -239,7 +239,7 @@ export class VarGraph {
     const list = this.defs.get(name);
     if (!list || list.length !== 1) return null;
     const d = list[0];
-    if (d.wrappers && d.wrappers.length > 0) return null;
+    if (d.wrappers && d.wrappers.length > 0 && !d.wrappers.every((w) => /^\s*@layer\b/i.test(w))) return null;
     const sel = d.selector ? d.selector.trim() : '';
     if (!sel || !ROOT_SEL_RE.test(sel)) return null;
     return d.raw;

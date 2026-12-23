@@ -17,6 +17,16 @@ export function isLoopbackHost(h) {
   return !h || h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1' || h === '0.0.0.0';
 }
 
+export function isActiveStyleLink(link, failedLinks, win) {
+  if (link.disabled || (failedLinks && failedLinks.has(link))) return false;
+  const media = (link.getAttribute('media') || '').trim().toLowerCase();
+  if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',') && !link.hasAttribute('onload')) return false;
+  if (media && media !== 'all' && media !== 'screen' && win && win.matchMedia) {
+    try { if (!win.matchMedia(media).matches) return false; } catch {}
+  }
+  return true;
+}
+
 export const OWNED_SHEETS = new WeakSet();
 export const CURTAIN_SHEETS = new WeakSet();
 

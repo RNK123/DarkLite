@@ -272,8 +272,8 @@ const STRINGS = {
 
 export function pickLang(cfgLang) {
   if (cfgLang === 'fr' || cfgLang === 'en') return cfgLang;
-  const nav = (typeof navigator !== 'undefined' && navigator.language) ? navigator.language.toLowerCase() : 'fr';
-  return nav.startsWith('en') ? 'en' : 'fr';
+  const nav = (typeof navigator !== 'undefined' && navigator.language) || 'en';
+  return nav.toLowerCase().startsWith('fr') ? 'fr' : 'en';
 }
 
 export function applyI18n(root, lang) {

@@ -8,6 +8,7 @@ import {
   FONT_ONLY_CSS_RE,
   SKIP_PROBE_WAIT_RE,
   buildVeilCss,
+  isActiveStyleLink,
   updateStyleSheet,
 } from './engine-sheet-utils.js';
 
@@ -208,13 +209,7 @@ export const remoteMethods = {
   },
 
   _isActiveStyleLink(link) {
-    if (link.disabled || this.failedLinks.has(link)) return false;
-    const media = (link.getAttribute('media') || '').trim().toLowerCase();
-    if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',') && !link.hasAttribute('onload')) return false;
-    if (media && media !== 'all' && media !== 'screen' && this.win.matchMedia) {
-      try { if (!this.win.matchMedia(media).matches) return false; } catch {}
-    }
-    return true;
+    return isActiveStyleLink(link, this.failedLinks, this.win);
   },
 
   _prefetchPendingLinks() {

@@ -8,6 +8,8 @@ export const MAX_RECENT_VISITS = 120;
 export const MAX_RECENT_ERRORS = 50;
 export const MAX_SITES = 150;
 
+const siteCounts = new WeakMap();
+
 const ANOMALY_THRESHOLDS = Object.freeze({
   slowInitMs: 50,
   slowInlineMs: 30,
@@ -259,6 +261,7 @@ export function normalizeSample(raw, now = Date.now()) {
 
 function getOrCreateSite(state, host) {
   let site = state.sites[host];
+  const isNewHost = !site;
   if (!site) {
     site = {
       visits: 0,
@@ -299,11 +302,22 @@ function getOrCreateSite(state, host) {
     delete state.sites[host];
   }
   state.sites[host] = site;
-  const hostKeys = Object.keys(state.sites);
-  if (hostKeys.length > MAX_SITES) {
-    for (let i = 0; i < hostKeys.length - MAX_SITES; i++) {
-      delete state.sites[hostKeys[i]];
+  if (isNewHost) {
+    let count = siteCounts.get(state);
+    if (count === undefined) {
+      count = Object.keys(state.sites).length;
+    } else {
+      count += 1;
     }
+    if (count > MAX_SITES) {
+      const hostKeys = Object.keys(state.sites);
+      const excess = Math.min(count - MAX_SITES, hostKeys.length);
+      for (let i = 0; i < excess; i++) {
+        delete state.sites[hostKeys[i]];
+      }
+      count = hostKeys.length - excess;
+    }
+    siteCounts.set(state, count);
   }
   return site;
 }

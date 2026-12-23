@@ -376,7 +376,7 @@ async function init() {
   renderControls();
   const tabStatePromise = refreshTabState();
   checkHostPermission();
-  checkUpdateBanner();
+  setTimeout(() => { checkUpdateBanner(); }, 0);
 
   window.addEventListener('pagehide', flushPendingSave);
   document.addEventListener('visibilitychange', () => {
@@ -385,13 +385,15 @@ async function init() {
 
   // Wire listeners before awaiting tab state so controls respond immediately
   if ($('btnCaptureBug')) {
-    sendRuntimeMessage({ type: 'GET_BUG_INBOX' }).then((inbox) => {
-      const n = inbox && Array.isArray(inbox.items) ? inbox.items.length : 0;
-      if (n > 0) {
-        $('btnCaptureBug').classList.add('has-bugs');
-        $('btnCaptureBug').setAttribute('data-bug-count', n > 9 ? '9+' : String(n));
-      }
-    }).catch(() => {});
+    setTimeout(() => {
+      sendRuntimeMessage({ type: 'GET_BUG_INBOX' }).then((inbox) => {
+        const n = inbox && Array.isArray(inbox.items) ? inbox.items.length : 0;
+        if (n > 0) {
+          $('btnCaptureBug').classList.add('has-bugs');
+          $('btnCaptureBug').setAttribute('data-bug-count', n > 9 ? '9+' : String(n));
+        }
+      }).catch(() => {});
+    }, 0);
     $('btnCaptureBug').addEventListener('click', async () => {
       if (!activeTab || !activeTab.id || !currentHost) return;
       await sendRuntimeMessage({ type: 'START_BUG_CAPTURE', tabId: activeTab.id });

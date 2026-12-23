@@ -8,7 +8,7 @@ import {
   recordUserSignal,
   buildTelemetryReport,
 } from '../core/telemetry.js';
-import { api, storageGetKeys, storageSetObj } from './storage.js';
+import { api, getExtVersion, storageGetKeys, storageSetObj } from './storage.js';
 
 const FLUSH_DELAY_MS = 5000;
 const FLUSH_BATCH_SIZE = 8;
@@ -17,18 +17,10 @@ let state = null;
 let loadPromise = null;
 let flushTimer = 0;
 let dirty = false;
+const URGENT_FLUSH_DELAY_MS = 750;
 let pendingNormalWrites = 0;
+let urgentFlushPending = false;
 let inFlightFlush = null;
-
-function getExtVersion() {
-  try {
-    return (api && api.runtime && typeof api.runtime.getManifest === 'function')
-      ? String(api.runtime.getManifest().version || '')
-      : '';
-  } catch {
-    return '';
-  }
-}
 
 function isUrgentSample(sample) {
   if (!sample || typeof sample !== 'object') return false;
@@ -55,6 +47,7 @@ async function ensureLoaded() {
 async function flushNow() {
   clearTimeout(flushTimer);
   flushTimer = 0;
+  urgentFlushPending = false;
   if (inFlightFlush) {
     await inFlightFlush;
   }
@@ -79,6 +72,14 @@ async function flushNow() {
     )
     .finally(() => {
       if (inFlightFlush === p) inFlightFlush = null;
+      if (dirty && !flushTimer) {
+        flushTimer = setTimeout(() => {
+          flushTimer = 0;
+          urgentFlushPending = false;
+          flushNow();
+        }, URGENT_FLUSH_DELAY_MS);
+        urgentFlushPending = true;
+      }
     });
   inFlightFlush = p;
   await p;
@@ -87,7 +88,17 @@ async function flushNow() {
 function scheduleFlush(urgent = false) {
   dirty = true;
   if (urgent) {
-    flushNow();
+    if (flushTimer && urgentFlushPending) return;
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = 0;
+    }
+    urgentFlushPending = true;
+    flushTimer = setTimeout(() => {
+      flushTimer = 0;
+      urgentFlushPending = false;
+      flushNow();
+    }, URGENT_FLUSH_DELAY_MS);
     return;
   }
   pendingNormalWrites++;
@@ -155,13 +166,15 @@ export function trackConfigUserSignals(prev, next) {
 
 export async function recordBackgroundError(phase, err) {
   const msg = String((err && err.message) || err || 'Unknown background error').slice(0, 160);
-  return ingestTelemetryEvent({
+  const ok = await ingestTelemetryEvent({
     host: '_background',
     v: getExtVersion(),
     status: 'error',
     reason: String(phase || 'bg-error').slice(0, 48),
     errors: [{ phase: String(phase || 'background').slice(0, 32), msg }],
   });
+  if (ok) await flushNow();
+  return ok;
 }
 
 export async function getTelemetryReport() {

@@ -399,15 +399,48 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
   // Check primary SPA shell (e.g. YouTube ytd-app, Reddit shreddit-app, Discord #app-mount, React #root, deep Next.js wrappers)
   let spaShellDark = false;
   const shell = doc.querySelector('main, [role="main"], ' + SPA_SHELL_SEL);
+  let surf = null;
+  let sLum = -1;
   if (shell) {
-    const surf = (shell === cachedShellEl && cachedShellSurf) ? cachedShellSurf : findPrimaryShellSurface(shell, win, effBody);
-    const sLum = relativeLuminance(surf.bg[0], surf.bg[1], surf.bg[2]);
-    if (sLum < 0.13) {
-      const rect = surf.el.getBoundingClientRect();
-      if (rect.width >= (win.innerWidth || 800) * 0.65 && rect.height >= 200) spaShellDark = true;
-    } else if (sLum > 0.42 && bodyLum < 0.14) {
+    surf = (shell === cachedShellEl && cachedShellSurf) ? cachedShellSurf : findPrimaryShellSurface(shell, win, effBody);
+    sLum = relativeLuminance(surf.bg[0], surf.bg[1], surf.bg[2]);
+    if (sLum > 0.42 && bodyLum < 0.14) {
       return { isDark: false, reason: 'light-main-in-dark-body' };
     }
+  }
+
+  // Fast zero-layout path for unambiguous native-dark pages:
+  // Avoid getBoundingClientRect() and elementFromPoint() when root/body are opaque dark
+  // with strong dark intent and no light content shell sits inside the dark body.
+  const rootLum = relativeLuminance(effRoot[0], effRoot[1], effRoot[2]);
+  const hasUnambiguousDarkCanvas =
+    bodyLum < 0.14 &&
+    ((hasExplicitBodyBg && hasExplicitRootBg && rootLum < 0.14) ||
+      (hasExplicitBodyBg && !hasExplicitRootBg) ||
+      (hasExplicitRootBg && rootLum < 0.14 && !hasExplicitBodyBg));
+  if (hasUnambiguousDarkCanvas && (explicitAttr || browserCanvasDark || (shell && sLum < 0.13))) {
+    let hasLightInner = false;
+    const innerSels = ['article', '#content', '.content', '#main'];
+    for (let i = 0; i < innerSels.length; i++) {
+      const el = doc.querySelector(innerSels[i]);
+      if (!el || el === body || el === shell) continue;
+      const ib = getEffectiveBg(el, win, viewportCanvas);
+      if (relativeLuminance(ib[0], ib[1], ib[2]) > 0.42) {
+        hasLightInner = true;
+        break;
+      }
+    }
+    if (!hasLightInner) {
+      return {
+        isDark: true,
+        reason: explicitAttr ? 'native-dark-attr' : (browserCanvasDark ? 'meta-color-scheme' : 'native-dark-surface'),
+      };
+    }
+  }
+
+  if (shell && sLum < 0.13) {
+    const rect = surf.el.getBoundingClientRect();
+    if (rect.width >= (win.innerWidth || 800) * 0.65 && rect.height >= 200) spaShellDark = true;
   }
 
   // Sample structural content regions (avoid being fooled by a dark top navbar or hero banner alone!)

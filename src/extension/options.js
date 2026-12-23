@@ -380,9 +380,11 @@ async function init() {
   config = await storageGet();
   render();
   refreshShortcuts();
-  refreshCacheStats();
-  refreshTelemetry();
-  refreshUpdateState();
+  setTimeout(() => {
+    refreshCacheStats();
+    refreshTelemetry();
+    refreshUpdateState();
+  }, 0);
 
   window.addEventListener('pagehide', flushPendingSave);
   document.addEventListener('visibilitychange', () => {

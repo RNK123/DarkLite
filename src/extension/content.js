@@ -3,6 +3,7 @@ import { DEFAULT_CONFIG, mergeConfig, normalizeHost } from '../core/config.js';
 import { resolveSiteState } from '../core/site-rules.js';
 import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
 import { api, STORAGE_KEY, ND_STORE_KEY, storageGet, storageGetKeys, storageSet, storageSetObj, sendRuntimeMessage } from './storage.js';
+import { sameSheet } from '../core/engine-sheet-utils.js';
 
 const ND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ND_MAX_ENTRIES = 250;
@@ -11,6 +12,13 @@ const IS_TOP = window.self === window.top;
 let ndCache = {};
 let lastContextTarget = null;
 let lastSyncCacheRaw = '';
+let storageWriteChain = Promise.resolve();
+
+function queueStorageWrite(fn) {
+  const next = storageWriteChain.then(fn, fn);
+  storageWriteChain = next.catch(() => {});
+  return next;
+}
 
 async function loadConfig() {
   const data = await storageGetKeys(IS_TOP ? [STORAGE_KEY, ND_STORE_KEY] : [STORAGE_KEY]);
@@ -35,21 +43,22 @@ function setHostDarkHint(key, val) {
   if (keys.length > ND_MAX_ENTRIES) {
     for (let i = 0; i < keys.length - ND_MAX_ENTRIES; i++) delete ndCache[keys[i]];
   }
-  storageGetKeys(ND_STORE_KEY)
-    .then((data) => {
-      const fresh = (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object')
-        ? { ...data[ND_STORE_KEY] }
-        : { ...ndCache };
-      delete fresh[key];
-      fresh[key] = [val, now];
-      const freshKeys = Object.keys(fresh);
-      if (freshKeys.length > ND_MAX_ENTRIES) {
-        for (let i = 0; i < freshKeys.length - ND_MAX_ENTRIES; i++) delete fresh[freshKeys[i]];
-      }
-      ndCache = fresh;
-      return storageSetObj({ [ND_STORE_KEY]: fresh });
-    })
-    .catch(() => {});
+  queueStorageWrite(() =>
+    storageGetKeys(ND_STORE_KEY)
+      .then((data) => {
+        const fresh = (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object')
+          ? { ...data[ND_STORE_KEY] }
+          : { ...ndCache };
+        delete fresh[key];
+        fresh[key] = [val, now];
+        const freshKeys = Object.keys(fresh);
+        if (freshKeys.length > ND_MAX_ENTRIES) {
+          for (let i = 0; i < freshKeys.length - ND_MAX_ENTRIES; i++) delete fresh[freshKeys[i]];
+        }
+        ndCache = fresh;
+        return storageSetObj({ [ND_STORE_KEY]: fresh });
+      })
+  ).catch(() => {});
 }
 
 // Lightweight same-tab sessionStorage hint ONLY (zero writes to page localStorage!)
@@ -173,34 +182,36 @@ async function toggleContextElementRule(srcUrl) {
   const sel = buildElementSelector(el, srcUrl);
   if (!sel) return false;
 
-  const cfg = await storageGet();
-  const prevCss = (cfg.customCss && cfg.customCss[host]) || '';
-  const markerStart = `/* dl-el:${sel} */`;
-  const blockRe = new RegExp(`(?:^|\\n)${escapeRegExp(markerStart)}\\n[^\\n]*\\n?`, 'g');
+  return queueStorageWrite(async () => {
+    const cfg = await storageGet();
+    const prevCss = (cfg.customCss && cfg.customCss[host]) || '';
+    const markerStart = `/* dl-el:${sel} */`;
+    const blockRe = new RegExp(`(?:^|\\n)${escapeRegExp(markerStart)}\\n[^\\n]*\\n?`, 'g');
 
-  let nextCss;
-  if (blockRe.test(prevCss)) {
-    // Already customized -> remove rule to restore default behavior
-    nextCss = prevCss.replace(blockRe, '\n').trim();
-  } else {
-    // Determine whether to restore (remove filter) or invert
-    let hasFilter = el.getAttribute('data-dl-inv') === '1' || el.getAttribute('data-dl-dim') === '1';
-    if (!hasFilter) {
-      try {
-        const f = getComputedStyle(el).filter;
-        if (f && f !== 'none') hasFilter = true;
-      } catch {}
+    let nextCss;
+    if (blockRe.test(prevCss)) {
+      // Already customized -> remove rule to restore default behavior
+      nextCss = prevCss.replace(blockRe, '\n').trim();
+    } else {
+      // Determine whether to restore (remove filter) or invert
+      let hasFilter = el.getAttribute('data-dl-inv') === '1' || el.getAttribute('data-dl-dim') === '1';
+      if (!hasFilter) {
+        try {
+          const f = getComputedStyle(el).filter;
+          if (f && f !== 'none') hasFilter = true;
+        } catch {}
+      }
+      const rule = hasFilter
+        ? `${sel}{filter:none!important}`
+        : `${sel}{filter:invert(0.9) hue-rotate(180deg)!important}`;
+      nextCss = (prevCss ? prevCss.trim() + '\n' : '') + `${markerStart}\n${rule}`;
     }
-    const rule = hasFilter
-      ? `${sel}{filter:none!important}`
-      : `${sel}{filter:invert(0.9) hue-rotate(180deg)!important}`;
-    nextCss = (prevCss ? prevCss.trim() + '\n' : '') + `${markerStart}\n${rule}`;
-  }
 
-  if (nextCss) cfg.customCss[host] = nextCss;
-  else delete cfg.customCss[host];
-  await storageSet(cfg);
-  return true;
+    if (nextCss) cfg.customCss[host] = nextCss;
+    else delete cfg.customCss[host];
+    await storageSet(cfg);
+    return true;
+  });
 }
 
 // Guard against running on non-HTML XML/SVG documents (e.g. raw RSS feeds or standalone SVG files)
@@ -219,8 +230,17 @@ function clearBootCurtain() {
       window.__dlSettingAdopted = true;
       const cur = document.adoptedStyleSheets;
       const next = [];
-      if (cur) for (let i = 0; i < cur.length; i++) if (cur[i] !== b) next.push(cur[i]);
-      document.adoptedStyleSheets = next;
+      if (cur) for (let i = 0; i < cur.length; i++) if (!sameSheet(cur[i], b)) next.push(cur[i]);
+      try {
+        document.adoptedStyleSheets = next;
+      } catch {
+        const uw = document.defaultView || window.wrappedJSObject || null;
+        if (uw && typeof uw.Array === 'function') {
+          const pa = new uw.Array();
+          for (let i = 0; i < next.length; i++) pa.push(next[i]);
+          document.adoptedStyleSheets = pa;
+        }
+      }
     } catch {} finally {
       window.__dlSettingAdopted = false;
     }
@@ -367,7 +387,8 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     // Apply lightweight anti-flash curtain on fresh HTTP(S) visits without instantiating
     // full DarkLiteEngine / contextmenu listener until loadConfig() confirms the site is active.
     const isWebProto = location.protocol === 'http:' || location.protocol === 'https:';
-    if ((IS_TOP || isWebProto) && document.readyState !== 'complete' && !resolveSkipState(DEFAULT_CONFIG)) {
+    const bootSkip = !!(window.__dlBootState && window.__dlBootState.skip);
+    if ((IS_TOP || isWebProto) && !bootSkip && document.readyState !== 'complete' && !resolveSkipState(DEFAULT_CONFIG)) {
       const root = document.documentElement;
       if (root) {
         const bg = DEFAULT_CONFIG.bgColor;
@@ -450,6 +471,8 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       clearBootCurtain();
       if (typeof eng._recordError === 'function') eng._recordError('start', err);
     }
+  }).catch(() => {
+    clearBootCurtain();
   });
 
   // 2b. Zero-overhead automatic telemetry reporter (top-level web pages only, strictly off critical path)

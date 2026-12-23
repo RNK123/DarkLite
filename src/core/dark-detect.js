@@ -95,6 +95,25 @@ function findPrimaryShellSurface(shell, win, baseBg) {
     }
     if (cur.childElementCount === 1) {
       cur = cur.firstElementChild;
+    } else if (cur.childElementCount > 1) {
+      let best = null;
+      let bestArea = 0;
+      let kid = cur.firstElementChild;
+      while (kid) {
+        if (typeof kid.getBoundingClientRect === 'function') {
+          try {
+            const r = kid.getBoundingClientRect();
+            const area = r.width > 0 && r.height > 0 ? r.width * r.height : 0;
+            if (area > bestArea) {
+              bestArea = area;
+              best = kid;
+            }
+          } catch {}
+        }
+        kid = kid.nextElementSibling;
+      }
+      if (!best) break;
+      cur = best;
     } else {
       break;
     }
@@ -408,9 +427,25 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
     const vh = win.innerHeight || 0;
     if (vw > 100 && vh > 100 && typeof doc.elementFromPoint === 'function') {
       const pts = [[0.5, 0.40], [0.25, 0.58], [0.75, 0.58], [0.5, 0.78], [0.25, 0.86], [0.75, 0.86]];
+      const isFixedOverlay = (el) => {
+        let cur = el;
+        for (let d = 0; cur && cur.nodeType === 1 && cur !== body && cur !== root && d < 4; d++) {
+          try {
+            if (cur.getAttribute && (cur.getAttribute('role') === 'dialog' || cur.getAttribute('aria-modal') === 'true')) return true;
+            const cs = win.getComputedStyle(cur);
+            if (cs && cs.position === 'fixed') {
+              const r = typeof cur.getBoundingClientRect === 'function' ? cur.getBoundingClientRect() : null;
+              if (!r || (r.width >= vw * 0.5 && r.height >= vh * 0.5)) return true;
+            }
+          } catch {}
+          cur = cur.parentElement;
+        }
+        return false;
+      };
       for (let i = 0; i < pts.length; i++) {
         const hit = doc.elementFromPoint(vw * pts[i][0], vh * pts[i][1]);
         if (hit && hit !== root && hit.tagName !== 'IMG' && hit.tagName !== 'VIDEO' && hit.tagName !== 'CANVAS' && hit.tagName !== 'IFRAME' && hit.tagName !== 'OBJECT' && hit.tagName !== 'EMBED') {
+          if (hit !== body && isFixedOverlay(hit)) continue;
           if (hit !== body) {
             viewportHitCount++;
             let hbg = bgCache.get(hit);

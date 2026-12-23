@@ -124,9 +124,13 @@ export function makeStyleSheet(doc, css, tag = '', useAdopted = SUPPORTS_ADOPTED
 
 export function updateStyleSheet(sheetObj, css) {
   if (!sheetObj) return;
+  const text = css || '';
   if (typeof sheetObj.replaceSync === 'function') {
-    sheetObj.replaceSync(css || '');
+    try { sheetObj.replaceSync(text); } catch {}
+    if (sheetObj.__dlFallbackEl) {
+      try { sheetObj.__dlFallbackEl.textContent = text; } catch {}
+    }
   } else {
-    sheetObj.textContent = css || '';
+    sheetObj.textContent = text;
   }
 }

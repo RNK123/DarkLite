@@ -146,9 +146,11 @@ export const sheetMethods = {
           const rs = item.cssRules;
           for (let r = 0; r < rs.length; r++) cssText += rs[r].cssText + '\n';
         } catch {}
-        if (cssText && !item.__dlFallbackEl) {
+        if (!item.__dlFallbackEl && cssText) {
           const el = makeStyleSheet(this.doc, cssText, item.__dlTag || 'delta', false, this.win);
           item.__dlFallbackEl = el;
+        } else if (item.__dlFallbackEl && item.__dlFallbackEl.textContent !== cssText) {
+          item.__dlFallbackEl.textContent = cssText;
         }
         if (item.__dlFallbackEl && item.__dlFallbackEl.parentNode !== host) {
           host.appendChild(item.__dlFallbackEl);
@@ -230,6 +232,20 @@ export const sheetMethods = {
     // Prune removed stylesheets cleanly
     for (const [src, entry] of this.sheetEntries) {
       if (!seen.has(src)) {
+        if (entry.sheet) {
+          const fb = entry.sheet.__dlFallbackEl;
+          if (fb && fb.parentNode) { try { fb.parentNode.removeChild(fb); } catch {} }
+          if (entry.sheet.parentNode) { try { entry.sheet.parentNode.removeChild(entry.sheet); } catch {} }
+        }
+        if (entry.importSheets) {
+          for (let j = 0; j < entry.importSheets.length; j++) {
+            const imp = entry.importSheets[j].sheet;
+            if (!imp) continue;
+            const fb = imp.__dlFallbackEl;
+            if (fb && fb.parentNode) { try { fb.parentNode.removeChild(fb); } catch {} }
+            if (imp.parentNode) { try { imp.parentNode.removeChild(imp); } catch {} }
+          }
+        }
         this.varGraph.clearSheet(entry.id);
         this.sheetEntries.delete(src);
         anyChanged = true;

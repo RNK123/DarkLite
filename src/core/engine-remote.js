@@ -210,7 +210,7 @@ export const remoteMethods = {
   _isActiveStyleLink(link) {
     if (link.disabled || this.failedLinks.has(link)) return false;
     const media = (link.getAttribute('media') || '').trim().toLowerCase();
-    if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',')) return false;
+    if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',') && !link.hasAttribute('onload')) return false;
     if (media && media !== 'all' && media !== 'screen' && this.win.matchMedia) {
       try { if (!this.win.matchMedia(media).matches) return false; } catch {}
     }
@@ -328,14 +328,12 @@ export const remoteMethods = {
       const keys = Object.keys(store);
       for (let i = 0; i < keys.length; i++) {
         delete store[keys[i]];
-        if (i === keys.length - 1) break;
         try {
           this.win.sessionStorage.setItem(SESSION_XCSS_KEY, JSON.stringify(store));
           this._sessionDeltaRaw = true;
           return;
         } catch {}
       }
-      this._sessionDeltaStore = null;
     }
   },
 

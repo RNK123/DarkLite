@@ -192,6 +192,23 @@ export const domMethods = {
     if (mo) { try { mo.disconnect(); } catch {} this.pendingIframeObservers.delete(iframe); }
   },
 
+  _isIframeDocWiped(child, curDoc) {
+    if (!child || !curDoc) return false;
+    if (child._lastDocEl && curDoc.documentElement && child._lastDocEl !== curDoc.documentElement) return true;
+    if (child.active && child.mode === 'dynamic') {
+      const primary = child.filterSheet || child.baseSheet;
+      if (primary) {
+        if (typeof primary.replaceSync === 'function' && child.useAdopted) {
+          const cur = curDoc.adoptedStyleSheets;
+          if (!cur || cur.length === 0) return true;
+        } else if (primary.nodeType === 1 && !primary.isConnected) {
+          return true;
+        }
+      }
+    }
+    return false;
+  },
+
   _pruneDetachedIframes() {
     for (const [f, obs] of this.pendingIframeObservers || []) {
       if (!f.isConnected || this.childEngines.has(f)) { try { obs.disconnect(); } catch {} this.pendingIframeObservers.delete(f); }
@@ -201,7 +218,7 @@ export const domMethods = {
       if (frame.isConnected) {
         try {
           const curDoc = frame.contentDocument;
-          if (curDoc && curDoc !== child.doc) staleDoc = true;
+          if (curDoc && (curDoc !== child.doc || this._isIframeDocWiped(child, curDoc))) staleDoc = true;
         } catch {}
       }
       if (!frame.isConnected || staleDoc) {
@@ -241,8 +258,8 @@ export const domMethods = {
     if (existing) {
       let curDoc = null;
       try { curDoc = iframe.contentDocument; } catch { return; }
-      if (curDoc && existing.doc === curDoc && existing.win && existing.win.__darkliteStarted) return;
-      // Reused iframe swapped contentDocument (e.g. Proton Mail switching messages): tear down stale child engine
+      if (curDoc && existing.doc === curDoc && existing.win && existing.win.__darkliteStarted && !this._isIframeDocWiped(existing, curDoc)) return;
+      // Reused iframe swapped contentDocument or wiped via document.open()/write(): tear down stale child engine
       try { const cw = existing.win; existing.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
       this.childEngines.delete(iframe);
     }
@@ -279,6 +296,7 @@ export const domMethods = {
       this.childEngines.set(iframe, child);
       child.applyEarlyCurtain(this.config);
       child.start(this.config);
+      child._lastDocEl = idoc.documentElement;
     } catch {
       // Cross-origin iframe -> ignore silently
     }
@@ -450,7 +468,7 @@ export const domMethods = {
     if (this.domObserver) return;
     // Observe `Document` (not `documentElement`) so mutations survive `document.open()` + `document.write()`
     // replacing `<html>` in-place (e.g. Proton Mail `about:blank` email iframes)!
-    const target = this.doc || (this.doc && this.doc.documentElement);
+    const target = this.doc;
     if (!target) return;
 
     this.domObserver = new MutationObserver((muts) => {

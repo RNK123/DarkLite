@@ -179,7 +179,7 @@ export class DarkLiteEngine {
     this._onHookEvent = (e) => this._handleHookEvent(e);
     this._onDomReady = () => this._handleDomReady();
     this._onWindowLoad = () => this._handleWindowLoad();
-    this._onPageShow = (e) => { if (e && e.persisted) this.applyConfig(this.config); };
+    this._onPageShow = (e) => { if (e && e.persisted && !this._destroyed && this.status !== 'disabled') this.applyConfig(this.config); };
     this._onSystemThemeChange = () => this.applyConfig(this.config);
     this._mediaQuery = null;
   }
@@ -758,6 +758,7 @@ export class DarkLiteEngine {
   }
 
   destroy() {
+    this._destroyed = true;
     clearTimeout(this.pendingDarkRecheck);
     this.disable('disabled', 'destroyed', false);
     this.win.removeEventListener(HOOK_EVENT, this._onHookEvent, true);
@@ -818,7 +819,7 @@ export class DarkLiteEngine {
   _isActiveStyleLink(link) {
     if (link.disabled || this.failedLinks.has(link)) return false;
     const media = (link.getAttribute('media') || '').trim().toLowerCase();
-    if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',')) return false;
+    if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',') && !link.hasAttribute('onload')) return false;
     if (media && media !== 'all' && media !== 'screen' && this.win.matchMedia) {
       try { if (!this.win.matchMedia(media).matches) return false; } catch {}
     }
@@ -848,7 +849,7 @@ export class DarkLiteEngine {
   }
 
   _emitState() {
-    if (this.onStateChange) {
+    if (this.onStateChange && !(this.doc && this.doc.prerendering)) {
       try { this.onStateChange(this.getState()); } catch {}
     }
   }

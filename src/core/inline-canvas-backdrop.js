@@ -4,7 +4,7 @@
 
 import { parseColor } from './color-parse.js';
 
-const EXCLUDED_CANVAS_RE = /(?:^|[\s_-])(?:map|mapbox|mapboxgl|leaflet|gm-style|ol-viewport|cesium|deckgl|widget-scene-canvas|echarts|highcharts|plotly|recharts|chartjs|canvasjs|chart)(?:$|[\s_-])/i;
+const EXCLUDED_CANVAS_RE = /(?:^|[\s_-])(?:map|mapbox|mapboxgl|leaflet|gm-style|ol-viewport|cesium|deckgl|widget-scene-canvas|echarts|highcharts|plotly|recharts|chartjs|canvasjs|chart|webgl|three|pixi|phaser|unity|godot|babylon|konva|fabric|game|arcade|emulator|whiteboard|excalidraw|figma|tldraw|signature|pdf-viewer|pdfviewer)(?:$|[\s_-])/i;
 export const CANVAS_DARK_FILTER = 'invert(0.88) hue-rotate(180deg) brightness(0.85)';
 const CANVAS_RETRY_DELAYS = [120, 260, 450, 750, 1100, 1500];
 
@@ -14,7 +14,10 @@ export function isExcludedCanvasBackdrop(el) {
     el.getAttribute('role') === 'application' ||
     el.hasAttribute('tabindex') ||
     el.isContentEditable ||
-    el.getAttribute('contenteditable') === 'true'
+    el.getAttribute('contenteditable') === 'true' ||
+    el.hasAttribute('data-engine') ||
+    el.hasAttribute('data-zr-dom-id') ||
+    el.hasAttribute('data-highcharts-chart')
   ) {
     return true;
   }
@@ -24,8 +27,18 @@ export function isExcludedCanvasBackdrop(el) {
     (typeof el.className === 'string' ? el.className : '');
   if (label.trim() && EXCLUDED_CANVAS_RE.test(label)) return true;
   let cur = el.parentElement;
-  for (let d = 0; d < 3 && cur && cur.nodeType === 1 && cur.tagName !== 'BODY'; d++) {
-    const pSig = (cur.id || '') + ' ' + (typeof cur.className === 'string' ? cur.className : '');
+  for (let d = 0; d < 8 && cur && cur.nodeType === 1 && cur.tagName !== 'BODY'; d++) {
+    if (
+      cur.getAttribute('role') === 'application' ||
+      cur.hasAttribute('data-highcharts-chart') ||
+      cur.hasAttribute('data-zr-dom-id')
+    ) {
+      return true;
+    }
+    const pSig =
+      (cur.getAttribute('aria-label') || '') + ' ' +
+      (cur.id || '') + ' ' +
+      (typeof cur.className === 'string' ? cur.className : '');
     if (pSig.trim() && EXCLUDED_CANVAS_RE.test(pSig)) return true;
     cur = cur.parentElement;
   }
@@ -51,6 +64,28 @@ export function observeCanvasResize(engine, el) {
   try { engine.canvasObserver.observe(el); } catch {}
 }
 
+export function observeCanvasIntersection(engine, el) {
+  if (!el || !el.isConnected || el.getAttribute('data-dl-dim') === '1') return;
+  if (typeof IntersectionObserver !== 'function') return;
+  if (!engine.observedIntersectCanvases) engine.observedIntersectCanvases = new WeakSet();
+  if (engine.observedIntersectCanvases.has(el)) return;
+  engine.observedIntersectCanvases.add(el);
+  if (!engine.canvasIntersectObserver) {
+    engine.canvasIntersectObserver = new IntersectionObserver((entries) => {
+      if (!engine.transformer) return;
+      for (let i = 0; i < entries.length; i++) {
+        if (!entries[i].isIntersecting) continue;
+        const t = entries[i].target;
+        try { engine.canvasIntersectObserver.unobserve(t); } catch {}
+        if (!t || !t.isConnected || t.getAttribute('data-dl-dim') === '1') continue;
+        engine.checkedBackdropSig.delete(t);
+        engine.scheduleUiIconScan(t.parentElement || t);
+      }
+    }, { threshold: 0.05 });
+  }
+  try { engine.canvasIntersectObserver.observe(el); } catch {}
+}
+
 export function watchPendingCanvasBackdrop(engine, el, container) {
   if (!el || !el.isConnected || el.getAttribute('data-dl-dim') === '1') return;
   observeCanvasResize(engine, el);
@@ -58,6 +93,7 @@ export function watchPendingCanvasBackdrop(engine, el, container) {
   const prev = engine.canvasRetryCount.get(el) || 0;
   if (prev >= CANVAS_RETRY_DELAYS.length) {
     engine.checkedBackdropSig.set(el, `${el.width}x${el.height}`);
+    observeCanvasIntersection(engine, el);
     return;
   }
   const delay = CANVAS_RETRY_DELAYS[prev];
@@ -86,6 +122,15 @@ export function applyBackdropFilterClause(engine, el, clause) {
     if (inlineF && inlineF !== 'none') existing = inlineF;
     else if (compF && compF !== 'none') existing = compF;
   } catch {}
+  if (existing) {
+    const stripped = existing
+      .replace(clause, '')
+      .replace(CANVAS_DARK_FILTER, '')
+      .replace(/invert\(\s*0\.88\s*\)\s*hue-rotate\(\s*180deg\s*\)\s*brightness\(\s*0\.85\s*\)/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    existing = stripped === 'none' ? '' : stripped;
+  }
   const fullFilter = existing ? `${existing} ${clause}` : clause;
   engine._writeInlineProp(el, 'filter', fullFilter, 'important');
   engine._markDimmed(el);

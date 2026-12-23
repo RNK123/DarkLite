@@ -13,6 +13,7 @@ const MAX_UI_ICON_CHECKS = 650;
 const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
 const INDICATOR_DOT_SELECTOR =
   '[class*="rounded-full"],[class*="rounded-circle"],[class*="dot" i],[class*="bullet" i],' +
+  '[class*="radio__icon"],[class*="checkbox__icon"],' +
   'div:empty[class*="bg-"],span:empty[class*="bg-"],' +
   'div:empty[style*="background"],span:empty[style*="background"]';
 const REPEATING_PATTERN_GRAD_RE = /repeating-(?:conic|linear)-gradient\(/i;
@@ -351,7 +352,7 @@ export const inlineUiIconMethods = {
     let hitBudget = false;
     const maxIter = Math.min(dots.length, 2000);
     for (let i = 0; i < maxIter; i++) {
-      if (dotChecks >= 300 || (deadline > 0 && (i & 31) === 31 && performance.now() >= deadline)) {
+      if (dotChecks >= 450 || (deadline > 0 && (i & 31) === 31 && performance.now() >= deadline)) {
         hitBudget = true;
         break;
       }
@@ -399,7 +400,7 @@ export const inlineUiIconMethods = {
         writeUiProp(this, writes, el, 'background-color', targetBg);
       }
     }
-    if (hitBudget && _slice < 4 && scope.isConnected && typeof setTimeout === 'function') {
+    if (hitBudget && _slice < 6 && scope.isConnected && typeof setTimeout === 'function') {
       const gen = this._gen;
       const sheetGen = this.sheetGen;
       if (!this._dotScanTimers) this._dotScanTimers = new Set();
@@ -585,28 +586,37 @@ export const inlineUiIconMethods = {
 
     // (d) External CSS `background-image: url(".../burger.svg")` on small empty icon element
     const bgImg = cs.backgroundImage || '';
-    if (bgImg && bgImg !== 'none' && el.getAttribute('data-dl-inv') !== '1' && !this.probedBgSvgs.has(el)) {
+    const isCurrentlyInv = el.getAttribute('data-dl-inv') === '1';
+    if (isCurrentlyInv && !this._isOnDarkSurface(el, false, surfaceCache)) {
+      el.removeAttribute('data-dl-inv');
+      this.probedBgSvgs.delete(el);
+    }
+    if (bgImg && bgImg !== 'none') {
       const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
       if (urlMatch && urlMatch[1]) {
         const rawUrl = urlMatch[1].trim();
-        if (/^data:image\/svg\+xml/i.test(rawUrl)) {
-          this.probedBgSvgs.add(el);
-          if (this._isDarkMonochromeSvgDataUri(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
-            if (writes) writes.push([2, el]);
-            else this._markInverted(el);
-          }
-        } else if (/\.svg(?:[?#]|$)/i.test(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
-          this.probedBgSvgs.add(el);
-          this._inspectExternalSvgAndInvert(el, rawUrl, '');
-        } else if (w <= 40 && h <= 40 && /\.(?:png|webp)(?:[?#]|$)/i.test(rawUrl) && this.probeImage && this._isOnDarkSurface(el, false, surfaceCache)) {
-          this.probedBgSvgs.add(el);
-          const absUrl = this._resolveHttpUrl(rawUrl);
-          if (absUrl) {
-            const gen = this._gen;
-            Promise.resolve(this.probeImage({ url: absUrl, kind: 'logo', isSmallIcon: true, isSvgImg: false })).then((res) => {
-              if (gen !== this._gen || !this.transformer || !el.isConnected) return;
-              if (res && res.invert === true) this._markInverted(el);
-            }).catch(() => {});
+        const prevSig = this.probedBgSvgs.get(el);
+        if (prevSig !== rawUrl) {
+          if (el.getAttribute('data-dl-inv') === '1') el.removeAttribute('data-dl-inv');
+          if (/^data:image\/svg\+xml/i.test(rawUrl)) {
+            this.probedBgSvgs.set(el, rawUrl);
+            if (this._isDarkMonochromeSvgDataUri(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
+              if (writes) writes.push([2, el]);
+              else this._markInverted(el);
+            }
+          } else if (/\.svg(?:[?#]|$)/i.test(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
+            this.probedBgSvgs.set(el, rawUrl);
+            this._inspectExternalSvgAndInvert(el, rawUrl, '');
+          } else if (w <= 40 && h <= 40 && /\.(?:png|webp)(?:[?#]|$)/i.test(rawUrl) && this.probeImage && this._isOnDarkSurface(el, false, surfaceCache)) {
+            this.probedBgSvgs.set(el, rawUrl);
+            const absUrl = this._resolveHttpUrl(rawUrl);
+            if (absUrl) {
+              const gen = this._gen;
+              Promise.resolve(this.probeImage({ url: absUrl, kind: 'logo', isSmallIcon: true, isSvgImg: false })).then((res) => {
+                if (gen !== this._gen || !this.transformer || !el.isConnected) return;
+                if (res && res.invert === true) this._markInverted(el);
+              }).catch(() => {});
+            }
           }
         }
       }
@@ -614,7 +624,13 @@ export const inlineUiIconMethods = {
   },
 
   _inspectUiSvgIcon(svg, surfaceCache, writes) {
-    if (!svg || !svg.getBoundingClientRect || svg.getAttribute('data-dl-inv') === '1') return;
+    if (!svg || !svg.getBoundingClientRect) return;
+    const isCurrentlyInv = svg.getAttribute('data-dl-inv') === '1';
+    if (isCurrentlyInv && !this._isOnDarkSurface(svg, false, surfaceCache)) {
+      svg.removeAttribute('data-dl-inv');
+      this.probedBgSvgs.delete(svg);
+      return;
+    }
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0 || rect.width > 48 || rect.height > 48) return;
 
@@ -622,17 +638,23 @@ export const inlineUiIconMethods = {
     const uses = svg.querySelectorAll('use');
     for (let i = 0; i < uses.length; i++) {
       const href = (uses[i].getAttribute('href') || uses[i].getAttribute('xlink:href') || '').trim();
-      if (href && !href.startsWith('#') && !this.probedBgSvgs.has(svg)) {
-        const hashIdx = href.indexOf('#');
-        const baseUrl = hashIdx !== -1 ? href.slice(0, hashIdx) : href;
-        const fragId = hashIdx !== -1 ? href.slice(hashIdx + 1) : '';
-        if (baseUrl && this._isOnDarkSurface(svg, false, surfaceCache)) {
-          this.probedBgSvgs.add(svg);
-          this._inspectExternalSvgAndInvert(svg, baseUrl, fragId);
+      if (href && !href.startsWith('#')) {
+        if (this.probedBgSvgs.get(svg) !== href) {
+          if (svg.getAttribute('data-dl-inv') === '1') svg.removeAttribute('data-dl-inv');
+          const hashIdx = href.indexOf('#');
+          const baseUrl = hashIdx !== -1 ? href.slice(0, hashIdx) : href;
+          const fragId = hashIdx !== -1 ? href.slice(hashIdx + 1) : '';
+          if (baseUrl && this._isOnDarkSurface(svg, false, surfaceCache)) {
+            this.probedBgSvgs.set(svg, href);
+            this._inspectExternalSvgAndInvert(svg, baseUrl, fragId);
+            return;
+          }
+        } else if (isCurrentlyInv) {
           return;
         }
       }
     }
+    if (svg.getAttribute('data-dl-inv') === '1') return;
 
     // (f) Computed-paint safety net for small inline `<svg>` shapes (CSS rules, internal `<style>`, Tailwind `.fill-black`)
     if (!this._isOnDarkSurface(svg, false, surfaceCache)) return;

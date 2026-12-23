@@ -434,22 +434,23 @@ export const inlineStyleMethods = {
     if (mutated) {
       const outAttr = el.getAttribute('style') || '';
       this.lastStyleAttr.set(el, outAttr);
-      if (cacheKey && !hasBgClip && !hasMask && !isThinBar && this._inlineStyleCache.size < 256) {
+      const cacheSafe = cacheKey && !hasBgClip && !hasMask && !isThinBar && !isSmallSwatch && !isMaskIcon && !isTextClip && !inLightZone && !isSvg;
+      if (cacheSafe && this._inlineStyleCache.size < 256) {
         const elMap = this.origStyles.get(el);
         if (elMap) {
           elMap._shared = true;
           elMap._rawAttr = cacheKey;
-          // `barSafe = true` when original inline bg isn't dark neutral & no stacked dark shadow,
-          // so future identical elements skip `firstChild`/`childElementCount` checks completely!
+          // `barSafe = true` when original inline bg isn't dark neutral/swatch (< 0.35 lum) & no stacked dark shadow,
+          // so future identical elements skip `firstChild`/`childElementCount` checks safely!
           const barSafe = !hasBgOrShadow || (
-            (!inlineBgRgb || relativeLuminance(inlineBgRgb[0], inlineBgRgb[1], inlineBgRgb[2]) >= 0.22) &&
+            (!inlineBgRgb || relativeLuminance(inlineBgRgb[0], inlineBgRgb[1], inlineBgRgb[2]) >= 0.35) &&
             !elMap.has('box-shadow') && !elMap.has('-webkit-box-shadow')
           );
           const writes = buildCachedInlineWrites(elMap);
           this._inlineStyleCache.set(cacheKey, { outAttr, origMap: elMap, barSafe, writes });
         }
       }
-    } else if (cacheKey && !hasBgClip && !hasMask && !isThinBar && this._inlineStyleCache.size < 256) {
+    } else if (cacheKey && !hasBgClip && !hasMask && !isThinBar && !isSmallSwatch && !isMaskIcon && !isTextClip && !inLightZone && !isSvg && this._inlineStyleCache.size < 256) {
       this._inlineStyleCache.set(cacheKey, null);
     }
   },

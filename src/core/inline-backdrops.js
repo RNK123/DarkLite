@@ -797,10 +797,18 @@ export const inlineBackdropMethods = {
 
       const container = this._findBackdropContainer(el, bRect);
       if (!container || container.tagName === 'HTML') continue;
-      if (container.tagName === 'BODY' && tag !== 'CANVAS' && bRect.width > (window.innerWidth || 1280) * 0.95 && bRect.height > (window.innerHeight || 900) * 0.95) continue;
+      const isFullBodyNonCanvas =
+        container.tagName === 'BODY' &&
+        tag !== 'CANVAS' &&
+        bRect.width > (window.innerWidth || 1280) * 0.95 &&
+        bRect.height > (window.innerHeight || 900) * 0.95;
 
       const overlaid = this._findOverlaidLightText(el, bRect, container, true);
       if (!overlaid) { if (tag !== 'CANVAS') this.checkedBackdropSig.set(el, curSrc); continue; }
+      if (isFullBodyNonCanvas && (!overlaid.textEls || overlaid.textEls.length === 0)) {
+        this.checkedBackdropSig.set(el, curSrc);
+        continue;
+      }
       if (this._isOccludedNegativeZ(el)) { this.checkedBackdropSig.set(el, curSrc); continue; }
 
       if (tag === 'IMG' || tag === 'CANVAS') {
@@ -872,7 +880,14 @@ export const inlineBackdropMethods = {
           let cs;
           try { cs = window.getComputedStyle(el); } catch { continue; }
           const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
-          if (!bgImg || bgImg === 'none' || !bgImg.includes('url(')) {
+          const hasBgUrl = bgImg && bgImg !== 'none' && bgImg.includes('url(');
+          const isGradientOverlay =
+            !hasBgUrl &&
+            bgImg &&
+            bgImg !== 'none' &&
+            bgImg.includes('gradient(') &&
+            (cs.position === 'absolute' || cs.position === 'fixed');
+          if (!hasBgUrl && !isGradientOverlay) {
             this.checkedBgGen.set(el, curGen);
             continue;
           }

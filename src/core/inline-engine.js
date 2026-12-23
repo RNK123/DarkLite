@@ -62,7 +62,7 @@ export class InlineEngine {
     this.blendNormEls = new Set();
     this._lastFullBgScanGen = -1;
     this.probedImgs = new WeakSet();
-    this.probedBgSvgs = new WeakSet();
+    this.probedBgSvgs = new WeakMap();
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
@@ -108,7 +108,9 @@ export class InlineEngine {
     this._inlineStyleCache = new Map();
     this.imgObserver = null;
     this.canvasObserver = null;
+    this.canvasIntersectObserver = null;
     this.observedCanvases = new WeakSet();
+    this.observedIntersectCanvases = new WeakSet();
     this.pendingCanvases = new WeakSet();
     this.canvasRetryCount = new WeakMap();
     this.canvasTimers = new Set();
@@ -791,9 +793,11 @@ export class InlineEngine {
     this.queue.length = 0;
     if (this.imgObserver) { this.imgObserver.disconnect(); this.imgObserver = null; }
     if (this.canvasObserver) { this.canvasObserver.disconnect(); this.canvasObserver = null; }
+    if (this.canvasIntersectObserver) { this.canvasIntersectObserver.disconnect(); this.canvasIntersectObserver = null; }
     for (const tid of this.canvasTimers) clearTimeout(tid);
     this.canvasTimers.clear();
     this.observedCanvases = new WeakSet();
+    this.observedIntersectCanvases = new WeakSet();
     this.pendingCanvases = new WeakSet();
     this.canvasRetryCount = new WeakMap();
 
@@ -843,7 +847,7 @@ export class InlineEngine {
     clearAttrRefs(this.blendNormEls, 'data-dl-blend-norm');
 
     this.probedImgs = new WeakSet();
-    this.probedBgSvgs = new WeakSet();
+    this.probedBgSvgs = new WeakMap();
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();

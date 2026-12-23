@@ -17,9 +17,11 @@ export { relativeLuminance, contrastRatio, formatCssColor };
 
 function compRatio(fg, alpha, bgc, blum) {
   const inv = 1 - alpha;
-  const clum = 0.2126 * (srgb255ToLinear(fg[0]) * alpha + srgb255ToLinear(bgc[0]) * inv)
-    + 0.7152 * (srgb255ToLinear(fg[1]) * alpha + srgb255ToLinear(bgc[1]) * inv)
-    + 0.0722 * (srgb255ToLinear(fg[2]) * alpha + srgb255ToLinear(bgc[2]) * inv);
+  const clum = relativeLuminance(
+    fg[0] * alpha + bgc[0] * inv,
+    fg[1] * alpha + bgc[1] * inv,
+    fg[2] * alpha + bgc[2] * inv
+  );
   return clum > blum ? (clum + 0.05) / (blum + 0.05) : (blum + 0.05) / (clum + 0.05);
 }
 
@@ -453,7 +455,7 @@ export class ThemeTransformer {
         outB = ob * 0.88;
       } else if (L >= 0.72) {
         const t = Math.pow((1 - L) / 0.28, this.isOled ? 0.58 : 0.72);
-        const lo = this.bgL + 0.07;
+        const lo = this.bgL;
         const hi = Math.max(0.355, this.bgL + 0.15);
         outL = lo + t * (hi - lo);
         outA = oa * 0.7 + this.bgA * 0.85;

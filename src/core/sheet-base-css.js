@@ -190,7 +190,7 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
     `:where(input:not([type="range"]):not([type="file"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),textarea,select,button){background-color:${surface};border-color:${border};}` +
     `:where(input:disabled,textarea:disabled,select:disabled,button:disabled){color:${muted};opacity:0.72;}` +
     `:where(input::placeholder,textarea::placeholder){color:${placeholder};}` +
-    `:where(input:-webkit-autofill,textarea:-webkit-autofill,select:-webkit-autofill,input:autofill,textarea:autofill,select:autofill){box-shadow:0 0 0 1000px ${surface} inset;-webkit-text-fill-color:${text}!important;caret-color:${text}!important;}` +
+    `:where(input:-webkit-autofill,textarea:-webkit-autofill,select:-webkit-autofill,input:autofill,textarea:autofill,select:autofill){box-shadow:0 0 0 1000px ${surface} inset!important;-webkit-text-fill-color:${text}!important;caret-color:${text}!important;}` +
     `:where(option,optgroup){color-scheme:dark;background-color:${elevated};color:${text};}` +
     `:where(hr,fieldset,blockquote,table,thead,tbody,tfoot,tr,th,td,kbd){border-color:${border};}` +
     `:where(hr){color:${border};}` +

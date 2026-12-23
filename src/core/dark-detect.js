@@ -99,7 +99,9 @@ function findPrimaryShellSurface(shell, win, baseBg) {
       let best = null;
       let bestArea = 0;
       let kid = cur.firstElementChild;
-      while (kid) {
+      let checked = 0;
+      while (kid && checked < 24) {
+        checked++;
         if (typeof kid.getBoundingClientRect === 'function') {
           try {
             const r = kid.getBoundingClientRect();

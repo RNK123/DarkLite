@@ -140,7 +140,7 @@ export const inlineStyleMethods = {
       const hit = this._inlineStyleCache.get(rawAttr);
       if (hit !== undefined) {
         if (hit === null) return;
-        if (hit.barSafe || this._hasElementContent(el)) {
+        if (hit.barSafe ? !this._isSmallLegendSwatch(el, el.style) : this._hasElementContent(el)) {
           applyCachedInlineWrites(el, hit.writes);
           this.origStyles.set(el, hit.origMap);
           if (!skipTrackedAdd && !this._inRetheme) {

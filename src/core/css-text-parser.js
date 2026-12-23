@@ -256,6 +256,7 @@ export function stripInlineComments(s) {
           }
           continue;
         }
+        if (c === 92) { i += 2; continue; }
         i++;
         if (c === 41) break;
       }

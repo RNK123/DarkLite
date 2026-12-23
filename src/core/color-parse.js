@@ -567,13 +567,16 @@ function parseColorMix(body) {
       rgb = oklabToRgb255(o1[0] * k1 + o2[0] * k2, o1[1] * k1 + o2[1] * k2, o1[2] * k1 + o2[2] * k2);
     } else {
       const C1 = Math.hypot(o1[1], o1[2]), C2 = Math.hypot(o2[1], o2[2]);
-      let h1 = Math.atan2(o1[2], o1[1]) * 180 / Math.PI;
-      let h2 = Math.atan2(o2[2], o2[1]) * 180 / Math.PI;
-      if (C1 < 1e-4) h1 = h2;
-      else if (C2 < 1e-4) h2 = h1;
+      let rad;
+      if (C1 < 1e-4) rad = Math.atan2(o2[2], o2[1]);
+      else if (C2 < 1e-4) rad = Math.atan2(o1[2], o1[1]);
+      else {
+        const h1 = Math.atan2(o1[2], o1[1]) * 180 / Math.PI;
+        const h2 = Math.atan2(o2[2], o2[1]) * 180 / Math.PI;
+        rad = interpHue(h1, h2, k2, hueMode) * Math.PI / 180;
+      }
       const L = o1[0] * k1 + o2[0] * k2;
       const C = C1 * k1 + C2 * k2;
-      const rad = interpHue(h1, h2, k2, hueMode) * Math.PI / 180;
       rgb = oklabToRgb255(L, C * Math.cos(rad), C * Math.sin(rad));
     }
     return [rgb[0], rgb[1], rgb[2], clampedA];
@@ -581,9 +584,8 @@ function parseColorMix(body) {
   if (space === 'hsl') {
     const h1 = rgb255ToHsl(c1[0], c1[1], c1[2]);
     const h2 = rgb255ToHsl(c2[0], c2[1], c2[2]);
-    const hue1 = h1[1] < 1e-3 ? h2[0] : h1[0];
-    const hue2 = h2[1] < 1e-3 ? h1[0] : h2[0];
-    const rgb = hslToRgb255(interpHue(hue1, hue2, k2, hueMode), (h1[1] * k1 + h2[1] * k2) / 100, (h1[2] * k1 + h2[2] * k2) / 100);
+    const hue = h1[1] < 1e-3 ? h2[0] : (h2[1] < 1e-3 ? h1[0] : interpHue(h1[0], h2[0], k2, hueMode));
+    const rgb = hslToRgb255(hue, (h1[1] * k1 + h2[1] * k2) / 100, (h1[2] * k1 + h2[2] * k2) / 100);
     return [rgb[0], rgb[1], rgb[2], clampedA];
   }
   if (space === 'display-p3') {

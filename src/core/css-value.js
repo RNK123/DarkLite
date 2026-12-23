@@ -473,9 +473,30 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           }
           if (FROM_REL_RE.test(body)) {
             if (!/\bcalc\s*\(\s*(?:1(?:\.0+)?|100%)\s*-\s*l\b/i.test(body)) {
+              let nextBody = body;
               const rwRel = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
-              if (rwRel.changed) {
-                out += trimmed.slice(last, i) + `${ident}(${rwRel.value})`;
+              if (rwRel.changed) nextBody = rwRel.value;
+              if (lident === 'oklch' || lident === 'oklab') {
+                const mFrom = nextBody.match(/^(\s*from\s+(?:var\((?:[^()]|\([^()]*\))*\)|[a-z0-9#.-]+|\([^()]*\))\s+)(-?\d*\.?\d+(%?))(\s+)/i);
+                if (mFrom) {
+                  const rawLit = parseFloat(mFrom[2]);
+                  const isPct = mFrom[3] === '%';
+                  const L = isPct ? rawLit / 100 : rawLit;
+                  const isTextLike = tokenRole === ROLE.TEXT || tokenRole === ROLE.LINK || tokenRole === ROLE.SVG_STROKE;
+                  let mapped = null;
+                  if (!isTextLike && L >= 0.55 && L <= 1.0) {
+                    mapped = Math.min(0.42, (transformer.bgL || 0.217) + Math.max(0.03, (1 - L) * 0.55));
+                  } else if (isTextLike && L >= 0 && L <= 0.45) {
+                    mapped = Math.max(0.72, Math.min(0.93, 0.92 - L * 0.35));
+                  }
+                  if (mapped !== null) {
+                    const fmt = isPct ? `${(mapped * 100).toFixed(1)}%` : mapped.toFixed(3);
+                    nextBody = mFrom[1] + fmt + mFrom[4] + nextBody.slice(mFrom[0].length);
+                  }
+                }
+              }
+              if (nextBody !== body) {
+                out += trimmed.slice(last, i) + `${ident}(${nextBody})`;
                 last = close + 1;
                 changed = true;
               }

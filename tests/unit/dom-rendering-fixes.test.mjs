@@ -476,3 +476,41 @@ test('10 [Live] inline-ui-icons: lifts dark wikipedia cdx-radio__icon and lemond
     globalThis.window = origWin;
   }
 });
+
+test('inline-backdrops: positioned bright gradient overlay gets scrimmed even when probeImage is set', () => {
+  const origWin = globalThis.window;
+  const gradEl = makeFakeEl('div', { className: 'hero-grad-scrim', rect: { width: 400, height: 240 } });
+  const textEl = makeFakeEl('span', { textContent: 'Hero Title', rect: { width: 120, height: 24 } });
+  const gradStyles = new Map([
+    [gradEl, { position: 'absolute', backgroundImage: 'linear-gradient(180deg, rgba(255,255,255,0.9), rgba(240,240,240,0.85))', backgroundSize: 'auto', backgroundRepeat: 'repeat', color: 'rgb(20, 20, 20)', visibility: 'visible', opacity: '1' }],
+    [textEl, { color: 'rgb(20, 20, 20)', visibility: 'visible', opacity: '1' }],
+  ]);
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    getComputedStyle: (el) => gradStyles.get(el) || { color: 'rgb(20, 20, 20)', backgroundImage: 'none', position: 'static', backgroundRepeat: 'repeat', backgroundSize: 'auto', visibility: 'visible', opacity: '1' },
+  };
+  try {
+    const engine = new InlineEngine(new ThemeTransformer(DEFAULT_CONFIG));
+    engine.withoutOwnSheets = (fn) => fn();
+    engine.probeImage = async () => null;
+    engine._ensurePostPaintMixins();
+    const scrimApplied = [];
+    engine._applyBgImageScrim = (el, bgImg, alpha) => { scrimApplied.push({ el, bgImg, alpha }); };
+    engine._markOnLight = () => {};
+    engine._evaluateOrigTextAndDim([{
+      kind: 'bg',
+      el: gradEl,
+      textEls: [textEl],
+      bgImg: 'linear-gradient(180deg, rgba(255,255,255,0.9), rgba(240,240,240,0.85))',
+      bgUrl: '',
+      region: null,
+      isCoverBg: false,
+      isGradientOverlay: true,
+    }]);
+    assert.equal(scrimApplied.length, 1, 'gradient overlay must hit scrim path even when probeImage is set');
+    assert.equal(scrimApplied[0].el, gradEl);
+  } finally {
+    globalThis.window = origWin;
+  }
+});

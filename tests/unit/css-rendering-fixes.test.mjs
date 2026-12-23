@@ -38,6 +38,14 @@ describe('Phase-2 CSS/color rendering fixes', () => {
     assert.notDeepEqual(oklchShort.slice(0, 3).map(Math.round), oklchLong.slice(0, 3).map(Math.round));
     assert.notDeepEqual(hslInc.slice(0, 3).map(Math.round), hslDec.slice(0, 3).map(Math.round));
 
+    // Achromatic + longer hue must keep the chromatic hue (never spin 180°)
+    const oklchAchShort = parseColor('color-mix(in oklch shorter hue, #ff0000, #ffffff)');
+    const oklchAchLong = parseColor('color-mix(in oklch longer hue, #ff0000, #ffffff)');
+    assert.deepEqual(oklchAchLong.slice(0, 3).map(Math.round), oklchAchShort.slice(0, 3).map(Math.round));
+    const hslAchShort = parseColor('color-mix(in hsl shorter hue, #ff0000, #808080)');
+    const hslAchLong = parseColor('color-mix(in hsl longer hue, #ff0000, #808080)');
+    assert.deepEqual(hslAchLong.slice(0, 3).map(Math.round), hslAchShort.slice(0, 3).map(Math.round));
+
     const used = [];
     const rw = rewriteCssValue('color-mix(in oklab, Var(--bg), Light-Dark(#fff, #eee))', ROLE.BG, tr, (v) => used.push(v));
     assert.equal(rw.changed, true);
@@ -49,18 +57,24 @@ describe('Phase-2 CSS/color rendering fixes', () => {
     assert.equal(invOklch.changed, false);
     const invHsl = rewriteCssValue('hsl(from #ffffff h s calc(100% - l))', ROLE.BG, tr);
     assert.equal(invHsl.changed, false);
+    const relOklchLit = rewriteCssValue('oklch(from var(--ds-gray-200) 0.94 c h)', ROLE.BG, tr);
+    assert.equal(relOklchLit.changed, true);
+    assert.ok(!relOklchLit.value.includes('0.94'), `expected literal 0.94 lightness to be darkened, got: ${relOklchLit.value}`);
+    const relOklchText = rewriteCssValue('oklch(from var(--ds-gray-900) 0.15 c h)', ROLE.TEXT, tr);
+    assert.equal(relOklchText.changed, true);
+    assert.ok(!relOklchText.value.includes('0.15'), `expected literal 0.15 text lightness to be lifted, got: ${relOklchText.value}`);
     const normalRel = rewriteCssValue('rgb(from #ffffff r g b / 0.5)', ROLE.BG, tr);
     assert.equal(normalRel.changed, true);
     assert.ok(!normalRel.value.includes('#ffffff'));
   });
 
-  it('4. prevents neutral light borders (#fff, #f5f5f5) from collapsing into bgL', () => {
+  it('4. keeps invisible #fff borders at bgL while keeping visible light borders (#e5e5e5) separated above bgL', () => {
     const w = tr.transformRgba(255, 255, 255, 1, ROLE.BORDER);
-    const g = tr.transformRgba(245, 245, 245, 1, ROLE.BORDER);
+    const g = tr.transformRgba(229, 229, 229, 1, ROLE.BORDER);
     const [wL] = rgb255ToOklab(w[0], w[1], w[2]);
     const [gL] = rgb255ToOklab(g[0], g[1], g[2]);
-    assert.ok(wL >= tr.bgL + 0.05, `expected #fff border L (${wL}) >= bgL + 0.05 (${tr.bgL + 0.05})`);
-    assert.ok(gL >= tr.bgL + 0.05, `expected #f5f5f5 border L (${gL}) >= bgL + 0.05 (${tr.bgL + 0.05})`);
+    assert.ok(Math.abs(wL - tr.bgL) < 0.01, `expected invisible #fff border L (${wL}) ~= bgL (${tr.bgL})`);
+    assert.ok(gL >= tr.bgL + 0.05, `expected visible #e5e5e5 border L (${gL}) >= bgL + 0.05 (${tr.bgL + 0.05})`);
   });
 
   it('5. sheet-text.js preserves overriding background-* longhands after rewritten background: shorthand', () => {
@@ -82,6 +96,10 @@ describe('Phase-2 CSS/color rendering fixes', () => {
     assert.equal(
       stripInlineComments('background-image: url(data:image/svg+xml,/*keep*/) /* drop */'),
       'background-image: url(data:image/svg+xml,/*keep*/) '
+    );
+    assert.equal(
+      stripInlineComments('background-image: url(foo\\)/*keep*/) /* drop */'),
+      'background-image: url(foo\\)/*keep*/) '
     );
   });
 
@@ -127,7 +145,7 @@ describe('Phase-2 CSS/color rendering fixes', () => {
     const baseCss = buildBaseCss(tr, THEME);
     assert.ok(baseCss.includes(':where(:root){scrollbar-color:'), 'expected :where(:root) scrollbar-color');
     assert.ok(baseCss.includes('accent-color:'), 'expected accent-color');
-    assert.ok(!baseCss.includes('0 0 0 1000px ' + tr.surfaceCss + ' inset!important'), 'autofill box-shadow should not use !important');
+    assert.ok(baseCss.includes('0 0 0 1000px ' + tr.surfaceCss + ' inset!important'), 'autofill box-shadow must keep !important to prevent unreadable pale-blue autofill bg');
 
     const hnCss = getSiteFixCss('news.ycombinator.com');
     assert.ok(hnCss && hnCss.includes('.pagetop'), 'HN site fix should include .pagetop for contrast');

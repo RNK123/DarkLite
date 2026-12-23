@@ -670,7 +670,7 @@ export const inlineBackdropMethods = {
         if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
           if (this.probeImage && c.bgUrl && /^https?:\/\//i.test(c.bgUrl)) {
             pendingWrites.push({ op: 'probeBg', c, els: eligibleEls });
-          } else if (!this.probeImage && c.isCoverBg && !/data:image\/svg|\.svg(?:[?#")']|$)/i.test(c.bgImg)) {
+          } else if ((c.isGradientOverlay || (!this.probeImage && c.isCoverBg)) && !/data:image\/svg|\.svg(?:[?#")']|$)/i.test(c.bgImg)) {
             pendingWrites.push({ op: 'scrim', c, els: eligibleEls });
           }
         }
@@ -900,7 +900,7 @@ export const inlineBackdropMethods = {
             this.checkedBgGen.set(el, curGen);
             continue;
           }
-          if ((cs.backgroundRepeat === 'repeat' && !isCoverBg) || (/(?:data:image\/svg|\.svg(?:[?#")']|$))/i.test(bgImg) && !isCoverBg)) {
+          if ((!isGradientOverlay && cs.backgroundRepeat === 'repeat' && !isCoverBg) || (/(?:data:image\/svg|\.svg(?:[?#")']|$))/i.test(bgImg) && !isCoverBg)) {
             this.checkedBgGen.set(el, curGen);
             continue;
           }
@@ -927,7 +927,7 @@ export const inlineBackdropMethods = {
           const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
           const bgUrl = urlMatch && urlMatch[1] ? urlMatch[1].trim() : '';
           this.checkedBackdropSig.set(el, bgImg);
-          needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg, bgUrl, region, isCoverBg });
+          needsOrigTextCheck.push({ kind: 'bg', el, textEls: overlaid.textEls, bgImg, bgUrl, region, isCoverBg, isGradientOverlay });
         }
         if (isFullBody && !hitBudget) this._lastFullBgScanGen = curGen;
       }

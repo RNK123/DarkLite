@@ -111,15 +111,17 @@ export const shadowMethods = {
             } else {
               const root = m.target.getRootNode ? m.target.getRootNode() : null;
               const srec = root && this.shadowMap.get(root);
-              const hasNestedStyle = n.firstElementChild && typeof n.querySelector === 'function' && !!n.querySelector('style, link[rel~="stylesheet" i]');
-              if (srec && hasNestedStyle) {
-                srec.settled = false;
-                this.pendingShadowRoots.push(root);
-              }
-              if (srec && !srec.hasForms && nodeHasFormControl(n)) {
-                srec.hasForms = true;
-                srec.settled = false;
-                this.pendingShadowRoots.push(root);
+              if (srec) {
+                const hasNestedStyle = n.firstElementChild && typeof n.querySelector === 'function' && !!n.querySelector('style, link[rel~="stylesheet" i]');
+                if (hasNestedStyle) {
+                  srec.settled = false;
+                  this.pendingShadowRoots.push(root);
+                }
+                if (!srec.hasForms && nodeHasFormControl(n)) {
+                  srec.hasForms = true;
+                  srec.settled = false;
+                  this.pendingShadowRoots.push(root);
+                }
               }
               this.pendingInlineNodes.push(n);
               if (n.shadowRoot) this.pendingShadowRoots.push(n.shadowRoot);

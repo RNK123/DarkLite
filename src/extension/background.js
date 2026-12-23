@@ -37,7 +37,8 @@ const PERSIST_IMG_MAX_ENTRIES = 200;
 
 const SCRIPT_ID_EARLY = 'dl-early-curtain';
 const SCRIPT_ID_HOOK = 'dl-page-hook';
-const SCRIPT_ID_CONTENT = 'dl-content';
+const SCRIPT_ID_CONTENT = 'dl-z-content';
+const LEGACY_SCRIPT_ID_CONTENT = 'dl-content';
 const MENU_TOGGLE_SITE = 'darklite-toggle-site';
 const MENU_TOGGLE_ELEMENT = 'darklite-toggle-element';
 const MENU_CAPTURE_BUG = 'darklite-capture-bug';
@@ -490,14 +491,22 @@ function syncContentScripts(cfg, force = false) {
 
     let existing = [];
     try {
-      existing = await api.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID_EARLY, SCRIPT_ID_HOOK, SCRIPT_ID_CONTENT] });
+      existing = await api.scripting.getRegisteredContentScripts({
+        ids: [SCRIPT_ID_EARLY, SCRIPT_ID_HOOK, SCRIPT_ID_CONTENT, LEGACY_SCRIPT_ID_CONTENT],
+      });
     } catch {
       existing = [];
     }
 
+    const existingIds = new Set(existing.map((s) => s.id));
+    const hasExactScripts = existing.length === 3
+      && existingIds.has(SCRIPT_ID_EARLY)
+      && existingIds.has(SCRIPT_ID_HOOK)
+      && existingIds.has(SCRIPT_ID_CONTENT);
+
     if (!force && specJson === lastScriptSpecJson) {
       if (!spec.register && existing.length === 0) return;
-      if (spec.register && existing.length === 3) return;
+      if (spec.register && hasExactScripts) return;
     }
 
     if (!spec.register) {
@@ -519,13 +528,14 @@ function syncContentScripts(cfg, force = false) {
     };
     if (spec.excludeMatches.length > 0) {
       baseOpts.excludeMatches = spec.excludeMatches;
-    } else if (existing.length === 3) {
+    } else if (hasExactScripts) {
       // Explicitly clear any previous excludeMatches when updating atomically
       baseOpts.excludeMatches = [];
     }
 
     // Register the tiny ~4 KB early-curtain.js separately from the 314 KB content.js bundle
-    // so Chromium & Firefox inject the anti-flash curtain at document_start with minimal latency.
+    // with IDs sorted alphabetically (`dl-early-curtain` < `dl-page-hook` < `dl-z-content`)
+    // so Chromium & Firefox always execute the anti-flash curtain before content.js at document_start.
     const scripts = [
       { id: SCRIPT_ID_EARLY, js: ['early-curtain.js'], world: 'ISOLATED', ...baseOpts },
       { id: SCRIPT_ID_HOOK, js: ['page-hook.js'], world: 'MAIN', ...baseOpts },
@@ -533,7 +543,7 @@ function syncContentScripts(cfg, force = false) {
     ];
 
     const applyScripts = async (list) => {
-      if (existing.length === 3 && typeof api.scripting.updateContentScripts === 'function') {
+      if (hasExactScripts && typeof api.scripting.updateContentScripts === 'function') {
         await api.scripting.updateContentScripts(list);
       } else {
         if (existing.length > 0) {

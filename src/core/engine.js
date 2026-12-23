@@ -211,7 +211,7 @@ export class DarkLiteEngine {
       if (boot) {
         if (SUPPORTS_ADOPTED && typeof boot.replaceSync === 'function') this.curtainSheet = boot;
         else if (boot.nodeType === 1) this.curtainEl = boot;
-        this.curtainRemoved = false;
+        this._armCurtainTimer();
       }
     }
 
@@ -234,7 +234,7 @@ export class DarkLiteEngine {
     if (shouldAutoDetect && !skipProbeGate && !(this.active && this.nativeDarkChecked)) {
       if (this.doc.readyState === 'loading') {
         const cachedHint = this._readHostHint();
-        if (cachedHint === 'd') {
+        if (cachedHint === 'e') {
           this.removeEarlyCurtain();
           this.active = false;
           this.status = 'paused-native-dark';
@@ -245,11 +245,16 @@ export class DarkLiteEngine {
         }
         const early = this._probeEarlyDarkHint();
         if (early.isDark) {
-          this._writeHostHint('d');
-          this.nativeDarkChecked = true;
-          this.disable('paused-native-dark', early.reason, true);
-          this.metrics.initMs = Math.round((performance.now() - t0) * 100) / 100;
-          return;
+          const pendingHead = this._hasPendingHeadStylesheets();
+          if (!(pendingHead && (this.curtainSheet || this.curtainEl) && early.reason === 'early-dark-attr')) {
+            const isEarlySsr = !!(this.win.__dlBootState && this.win.__dlBootState.reason === 'native-dark')
+              || (!this.doc.body && !pendingHead);
+            this._writeHostHint(isEarlySsr ? 'e' : 'd');
+            this.nativeDarkChecked = true;
+            this.disable('paused-native-dark', early.reason, true);
+            this.metrics.initMs = Math.round((performance.now() - t0) * 100) / 100;
+            return;
+          }
         }
         if (cachedHint !== 'l') {
           this.active = false;
@@ -554,7 +559,7 @@ export class DarkLiteEngine {
       this._refreshCachedRemoteVars();
       if (sheetsChanged) this._scheduleUiIconScan(this.doc.body);
     } else if (this.status === 'paused-native-dark' && resolved.active && this.doc.body) {
-      if (!this._applyNativeDarkRecheck(true)) this._writeHostHint('d');
+      if (!this._applyNativeDarkRecheck(true) && this._readHostHint() !== 'e') this._writeHostHint('d');
     }
     this.removeEarlyCurtain();
   }

@@ -424,7 +424,7 @@ if(autoDetect&&!forced){
     const hk=(pDark?'1:':'0:')+h;
     try{
       const sr=window.sessionStorage&&sessionStorage.getItem('__dl_nd_v2__');
-      if(sr&&(sr===hk+'|d'||sr.startsWith(hk+'|d|'))){skip('native-dark-cache');return;}
+      if(sr&&(sr===hk+'|e'||sr.startsWith(hk+'|e|'))){skip('native-dark-cache');return;}
     }catch{}
   }
   const rt=d.documentElement;
@@ -468,7 +468,7 @@ const setAd=(arr)=>{
     return true;
   }catch{
     try{
-      const uw=d.defaultView||null;
+      const uw=d.defaultView||window.wrappedJSObject||null;
       if(uw&&typeof uw.Array==='function'){
         const pa=new uw.Array();
         for(let i=0;i<arr.length;i++)pa.push(arr[i]);
@@ -482,6 +482,7 @@ const setAd=(arr)=>{
 };
 let boot=null;
 const SC=(d.defaultView&&typeof d.defaultView.CSSStyleSheet==='function'&&d.defaultView.CSSStyleSheet)
+  ||(window.wrappedJSObject&&typeof window.wrappedJSObject.CSSStyleSheet==='function'&&window.wrappedJSObject.CSSStyleSheet)
   ||(typeof CSSStyleSheet==='function'&&CSSStyleSheet);
 if(SC&&'adoptedStyleSheets' in d){
   try{

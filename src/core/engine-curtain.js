@@ -31,7 +31,7 @@ export const curtainMethods = {
     if (this.getHostDarkHint) {
       try {
         const v = this.getHostDarkHint(key);
-        if (v === 'd' || v === 'l') return v;
+        if (v === 'e' || v === 'd' || v === 'l') return v;
       } catch {}
     }
     const readFrom = (storage) => {
@@ -40,7 +40,7 @@ export const curtainMethods = {
         if (!raw) return null;
         const parts = raw.split('|');
         if (parts[0] !== key) return null;
-        return parts[1] === 'd' || parts[1] === 'l' ? parts[1] : null;
+        return parts[1] === 'e' || parts[1] === 'd' || parts[1] === 'l' ? parts[1] : null;
       } catch {
         return null;
       }
@@ -49,7 +49,7 @@ export const curtainMethods = {
   },
 
   _writeHostHint(val) {
-    if (this.isSubframe || !this.host || isLoopbackHost(this.host) || (val !== 'd' && val !== 'l')) return;
+    if (this.isSubframe || !this.host || isLoopbackHost(this.host) || (val !== 'e' && val !== 'd' && val !== 'l')) return;
     const key = (this._prefersDark() ? '1:' : '0:') + this.host;
     const payload = key + '|' + val + '|' + Date.now();
     try {
@@ -90,7 +90,13 @@ export const curtainMethods = {
     // Fuse early dark hint + explicit bg check + full native-dark probe into ONE single `_withoutOwnSheets()` call!
     const verdict = this._withoutOwnSheets(() => {
       const early = hasEarlyDarkHint(this.doc, this.win);
-      if (early.isDark) return { kind: 'dark', reason: early.reason };
+      if (early.isDark) {
+        const pendingHead = !force && this._hasPendingHeadStylesheets();
+        if (pendingHead && (this.curtainSheet || this.curtainEl) && early.reason === 'early-dark-attr') {
+          return { kind: 'wait' };
+        }
+        return { kind: 'dark', reason: early.reason, early: !this.doc.body && !pendingHead };
+      }
 
       let preRootCs = null;
       let preBodyCs = null;
@@ -132,7 +138,7 @@ export const curtainMethods = {
     this.probeTimer = 0;
 
     if (verdict.kind === 'dark') {
-      this._writeHostHint('d');
+      this._writeHostHint(verdict.early ? 'e' : 'd');
       this.nativeDarkChecked = true;
       this.disable('paused-native-dark', verdict.reason, true);
       return;
@@ -269,7 +275,7 @@ export const curtainMethods = {
     const sameBootColors = !!(boot && bootState && bootState.bg === resolved.theme.bgColor && bootState.fg === resolved.theme.textColor);
     const autoDetect = resolved.theme.autoDetectDark && resolved.reason !== 'site-forced';
     if (autoDetect) {
-      if (this._readHostHint() === 'd') {
+      if (this._readHostHint() === 'e') {
         this._dropBootCurtain(boot);
         return;
       }

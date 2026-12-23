@@ -22,7 +22,7 @@ function getHostDarkHint(key) {
   const rec = ndCache[key];
   if (!Array.isArray(rec) || rec.length < 2) return null;
   if (Date.now() - rec[1] > ND_TTL_MS) return null;
-  return rec[0] === 'd' || rec[0] === 'l' ? rec[0] : null;
+  return rec[0] === 'e' || rec[0] === 'd' || rec[0] === 'l' ? rec[0] : null;
 }
 
 function setHostDarkHint(key, val) {
@@ -370,13 +370,56 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     if ((IS_TOP || isWebProto) && document.readyState !== 'complete' && !resolveSkipState(DEFAULT_CONFIG)) {
       const root = document.documentElement;
       if (root) {
-        try {
-          const st = document.createElement('style');
-          st.id = '__dl-boot-curtain';
-          st.textContent = ':root{color-scheme:dark!important;background-color:#15181c!important;background-image:none!important}body{background-color:#15181c!important;color:#e6eaf0!important}';
-          root.appendChild(st);
-          window.__dlBootCurtain = st;
-        } catch {}
+        const bg = DEFAULT_CONFIG.bgColor;
+        const fg = DEFAULT_CONFIG.textColor;
+        const sel = 'body *:not(img):not(video):not(picture):not(canvas):not(svg *)';
+        const veilCss =
+          `html,body{background-color:${bg}!important;color:${fg}!important;color-scheme:dark!important;transition:none!important;animation-duration:0s!important;}` +
+          `iframe{color-scheme:dark!important;}` +
+          `${sel},${sel}::before,${sel}::after{background-color:${bg}!important;background-image:none!important;color:${fg}!important;border-color:rgba(128,128,128,.25)!important;box-shadow:none!important;transition:none!important;animation-duration:0s!important;}`;
+        let boot = null;
+        const SC = (document.defaultView && typeof document.defaultView.CSSStyleSheet === 'function' && document.defaultView.CSSStyleSheet)
+          || (window.wrappedJSObject && typeof window.wrappedJSObject.CSSStyleSheet === 'function' && window.wrappedJSObject.CSSStyleSheet)
+          || (typeof CSSStyleSheet === 'function' && CSSStyleSheet);
+        if (SC && 'adoptedStyleSheets' in document) {
+          try {
+            const s = new SC();
+            s.replaceSync(veilCss);
+            try { s.__dlOwned = true; s.__dlCurtain = true; } catch {}
+            const cur = document.adoptedStyleSheets;
+            const next = [];
+            if (cur) for (let i = 0; i < cur.length; i++) next.push(cur[i]);
+            next.push(s);
+            window.__dlSettingAdopted = true;
+            try {
+              try {
+                document.adoptedStyleSheets = next;
+                if (document.adoptedStyleSheets && document.adoptedStyleSheets.length >= next.length) boot = s;
+              } catch {
+                const uw = document.defaultView || window.wrappedJSObject || null;
+                if (uw && typeof uw.Array === 'function') {
+                  const pa = new uw.Array();
+                  for (let i = 0; i < next.length; i++) pa.push(next[i]);
+                  document.adoptedStyleSheets = pa;
+                  if (document.adoptedStyleSheets && document.adoptedStyleSheets.length >= next.length) boot = s;
+                }
+              }
+            } finally { window.__dlSettingAdopted = false; }
+          } catch {}
+        }
+        if (!boot) {
+          try {
+            const st = document.createElement('style');
+            st.id = '__dl-boot-curtain';
+            st.textContent = veilCss;
+            root.appendChild(st);
+            boot = st;
+          } catch {}
+        }
+        if (boot) {
+          window.__dlBootCurtain = boot;
+          window.__dlBootTimer = setTimeout(clearBootCurtain, 2200);
+        }
       }
     }
   }

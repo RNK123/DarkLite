@@ -1,16 +1,6 @@
 // Background MV3 visual bug capture inbox store (lazy-loaded).
 import { BUG_INBOX_KEY, hydrateBugInbox, appendBugCapture } from '../core/bug-capture-model.js';
-import { api, storageGetKeys, storageSetObj } from './storage.js';
-
-function getExtVersion() {
-  try {
-    return (api && api.runtime && typeof api.runtime.getManifest === 'function')
-      ? String(api.runtime.getManifest().version || '')
-      : '';
-  } catch {
-    return '';
-  }
-}
+import { getExtVersion, storageGetKeys, storageSetObj } from './storage.js';
 
 export async function getBugInbox() {
   try {

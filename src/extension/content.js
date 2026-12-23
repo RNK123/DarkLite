@@ -33,6 +33,50 @@ function getHostDarkHint(key) {
   return rec[0] === 'e' || rec[0] === 'd' || rec[0] === 'l' ? rec[0] : null;
 }
 
+const pendingNdUpdates = new Map();
+let ndFlushTimer = 0;
+
+function flushPendingNdHints() {
+  if (ndFlushTimer) {
+    clearTimeout(ndFlushTimer);
+    ndFlushTimer = 0;
+  }
+  if (pendingNdUpdates.size === 0) return;
+  const pending = [...pendingNdUpdates.entries()];
+  pendingNdUpdates.clear();
+  queueStorageWrite(() =>
+    storageGetKeys(ND_STORE_KEY)
+      .then((data) => {
+        const fresh = (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object')
+          ? { ...data[ND_STORE_KEY] }
+          : { ...ndCache };
+        for (const [pKey, pVal] of pending) {
+          delete fresh[pKey];
+          fresh[pKey] = pVal;
+        }
+        const freshKeys = Object.keys(fresh);
+        if (freshKeys.length > ND_MAX_ENTRIES) {
+          for (let i = 0; i < freshKeys.length - ND_MAX_ENTRIES; i++) delete fresh[freshKeys[i]];
+        }
+        ndCache = fresh;
+        return storageSetObj({ [ND_STORE_KEY]: fresh });
+      })
+  ).catch(() => {});
+}
+
+window.addEventListener('pagehide', () => { flushPendingNdHints(); }, { passive: true });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPendingNdHints(); }, { passive: true });
+
+function clearDlSkipAndInstallHook() {
+  try {
+    const rt = document.documentElement;
+    if (rt && rt.hasAttribute && rt.hasAttribute('data-dl-skip')) {
+      rt.removeAttribute('data-dl-skip');
+      window.dispatchEvent(new CustomEvent('__dl_hook_install__'));
+    }
+  } catch {}
+}
+
 function setHostDarkHint(key, val) {
   const now = Date.now();
   const prev = ndCache[key];
@@ -43,22 +87,12 @@ function setHostDarkHint(key, val) {
   if (keys.length > ND_MAX_ENTRIES) {
     for (let i = 0; i < keys.length - ND_MAX_ENTRIES; i++) delete ndCache[keys[i]];
   }
-  queueStorageWrite(() =>
-    storageGetKeys(ND_STORE_KEY)
-      .then((data) => {
-        const fresh = (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object')
-          ? { ...data[ND_STORE_KEY] }
-          : { ...ndCache };
-        delete fresh[key];
-        fresh[key] = [val, now];
-        const freshKeys = Object.keys(fresh);
-        if (freshKeys.length > ND_MAX_ENTRIES) {
-          for (let i = 0; i < freshKeys.length - ND_MAX_ENTRIES; i++) delete fresh[freshKeys[i]];
-        }
-        ndCache = fresh;
-        return storageSetObj({ [ND_STORE_KEY]: fresh });
-      })
-  ).catch(() => {});
+  pendingNdUpdates.set(key, [val, now]);
+  if (ndFlushTimer) clearTimeout(ndFlushTimer);
+  ndFlushTimer = setTimeout(() => {
+    ndFlushTimer = 0;
+    flushPendingNdHints();
+  }, 400);
 }
 
 // Lightweight same-tab sessionStorage hint ONLY (zero writes to page localStorage!)
@@ -459,6 +493,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       }
     }
     skipState = null;
+    clearDlSkipAndInstallHook();
     const eng = getEngine();
     try {
       if (!startedFromCache) {
@@ -605,6 +640,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
         reportTabState({ active: false, status: skip.status, reason: skip.reason });
       } else {
         skipState = null;
+        clearDlSkipAndInstallHook();
         getEngine().start(next);
       }
     }
@@ -624,6 +660,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
         const skip = resolveSkipState(latestConfig);
         if (!skip) {
           skipState = null;
+          clearDlSkipAndInstallHook();
           getEngine().start(latestConfig);
         } else {
           skipState = skip;
@@ -636,6 +673,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       const next = mergeConfig(msg.config);
       latestConfig = next;
       const hadEngine = !!engine;
+      clearDlSkipAndInstallHook();
       const eng = getEngine();
       if (hadEngine) eng.applyConfig(next);
       else eng.start(next);

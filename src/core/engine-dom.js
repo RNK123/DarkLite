@@ -525,6 +525,29 @@ export const domMethods = {
           ) {
             const isSelAttr = SELECTION_WATCH_ATTRS.has(m.attributeName);
             const isVisAttr = VISIBILITY_WATCH_ATTRS.has(m.attributeName);
+            if (m.attributeName === 'class' && !isSelAttr && !isVisAttr) {
+              // Fast-skip unrelated SPA class toggles: keep the scan only when the
+              // target itself is an interactive/inverted control (data-dl-inv-ctrl
+              // included via isInteractiveEl) or a dark pill, or when a nearby
+              // interactive-tag ancestor/child could scope it (the original
+              // ancestor walk below then runs unchanged). The tag-only probe
+              // avoids getAttribute('role'/'data-dl-inv-ctrl') churn up the tree.
+              const fastCls = typeof el.className === 'string' ? el.className : '';
+              const fastPill = fastCls !== '' && fastCls.indexOf('bg-') !== -1 && DARK_PILL_CLASS_RE.test(fastCls);
+              if (!fastPill && !isInteractiveEl(el, true)) {
+                let nearInteractive = false;
+                let anc = el.parentElement;
+                for (let d = 0; anc && d < 4; d++, anc = anc.parentElement) {
+                  if (INTERACTIVE_CONTROL_TAGS.has(anc.tagName)) { nearInteractive = true; break; }
+                }
+                if (!nearInteractive && el.childElementCount > 0 && el.childElementCount <= 4 && el.children) {
+                  for (let k = 0; k < el.children.length; k++) {
+                    if (INTERACTIVE_CONTROL_TAGS.has(el.children[k].tagName)) { nearInteractive = true; break; }
+                  }
+                }
+                if (!nearInteractive) continue;
+              }
+            }
             if (m.attributeName === 'data-state') {
               const ds = (el.getAttribute('data-state') || '').trim().toLowerCase();
               // Radix Tooltip hover states (`delayed-open`, `instant-open`) never toggle selected dark pills

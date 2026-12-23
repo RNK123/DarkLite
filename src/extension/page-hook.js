@@ -1,220 +1,238 @@
 // Tiny MAIN-world hook (~40 lines, zero allocations per rule) for open Shadow DOM & CSS-in-JS.
 // Uses primitive string CustomEvent.detail for 100% Xray safety in both Chromium and Firefox.
 (() => {
-  if (window.__darkliteHooked) return;
-  if (window.__dlBootState && window.__dlBootState.skip) return;
-  window.__darkliteHooked = true;
+  const isSkipped = () => {
+    try {
+      const rt = (typeof document !== 'undefined' && document) ? document.documentElement : null;
+      return !!(rt && rt.hasAttribute && rt.hasAttribute('data-dl-skip'));
+    } catch { return false; }
+  };
 
-  const EVT = '__dl_hook__';
-  let queued = false;
-  let forceDirty = false;
-  let lastAppendSheet = null;
-  let lastAppendLen = -1;
+  function install() {
+    if (window.__darkliteHooked) return;
+    window.__darkliteHooked = true;
 
-  function notifyCssom(force) {
-    if (window.__dlBootState && window.__dlBootState.skip) return;
-    if (force) forceDirty = true;
-    if (queued) return;
-    queued = true;
-    queueMicrotask(() => {
-      const f = forceDirty;
-      queued = false;
-      forceDirty = false;
-      lastAppendSheet = null;
-      lastAppendLen = -1;
-      window.dispatchEvent(new CustomEvent(EVT, { detail: f ? 'cssom:force' : 'cssom' }));
-    });
-  }
+    const EVT = '__dl_hook__';
+    let queued = false;
+    let forceDirty = false;
+    let lastAppendSheet = null;
+    let lastAppendLen = -1;
 
-  // 1. Intercept open attachShadow calls (batched macrotask for detached SPA hydration!)
-  const origAttachShadow = Element.prototype.attachShadow;
-  if (typeof origAttachShadow === 'function') {
-    let detachedHosts = null;
-    let detachedTimer = 0;
-    Element.prototype.attachShadow = function (init) {
-      const root = origAttachShadow.call(this, init);
-      if (init && init.mode === 'open') {
-        const host = this;
-        queueMicrotask(() => {
-          if (host.isConnected) {
-            host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
-          } else {
-            if (!detachedHosts) detachedHosts = [];
-            detachedHosts.push(host);
-            if (!detachedTimer) {
-              detachedTimer = setTimeout(() => {
-                detachedTimer = 0;
-                const list = detachedHosts;
-                detachedHosts = null;
-                if (!list) return;
-                for (let i = 0; i < list.length; i++) {
-                  if (list[i].isConnected) {
-                    list[i].dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
+    function notifyCssom(force) {
+      if (isSkipped()) return;
+      if (force) forceDirty = true;
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        const f = forceDirty;
+        queued = false;
+        forceDirty = false;
+        lastAppendSheet = null;
+        lastAppendLen = -1;
+        window.dispatchEvent(new CustomEvent(EVT, { detail: f ? 'cssom:force' : 'cssom' }));
+      });
+    }
+
+    // 1. Intercept open attachShadow calls (batched macrotask for detached SPA hydration!)
+    const origAttachShadow = Element.prototype.attachShadow;
+    if (typeof origAttachShadow === 'function') {
+      let detachedHosts = null;
+      let detachedTimer = 0;
+      Element.prototype.attachShadow = function (init) {
+        const root = origAttachShadow.call(this, init);
+        if (init && init.mode === 'open') {
+          const host = this;
+          queueMicrotask(() => {
+            if (isSkipped()) return;
+            if (host.isConnected) {
+              host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
+            } else {
+              if (!detachedHosts) detachedHosts = [];
+              detachedHosts.push(host);
+              if (!detachedTimer) {
+                detachedTimer = setTimeout(() => {
+                  detachedTimer = 0;
+                  const list = detachedHosts;
+                  detachedHosts = null;
+                  if (!list) return;
+                  for (let i = 0; i < list.length; i++) {
+                    if (list[i].isConnected) {
+                      list[i].dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
+                    }
                   }
-                }
-              }, 0);
+                }, 0);
+              }
+            }
+          });
+        }
+        return root;
+      };
+    }
+
+    // 2. Intercept CSS-in-JS mutations (Emotion, styled-components, MUI, JSS, Lit replaceSync)
+    const proto = typeof CSSStyleSheet !== 'undefined' && CSSStyleSheet.prototype;
+    if (proto) {
+      const origInsert = proto.insertRule;
+      if (typeof origInsert === 'function') {
+        proto.insertRule = function (rule, index) {
+          if (this.__dlOwned) return origInsert.call(this, rule, index);
+          const needCheck = !(queued && forceDirty);
+          let len = 0;
+          if (needCheck) {
+            if (this === lastAppendSheet && index === lastAppendLen) {
+              len = lastAppendLen;
+            } else {
+              len = this.cssRules ? this.cssRules.length : 0;
             }
           }
-        });
-      }
-      return root;
-    };
-  }
-
-  // 2. Intercept CSS-in-JS mutations (Emotion, styled-components, MUI, JSS, Lit replaceSync)
-  const proto = typeof CSSStyleSheet !== 'undefined' && CSSStyleSheet.prototype;
-  if (proto) {
-    const origInsert = proto.insertRule;
-    if (typeof origInsert === 'function') {
-      proto.insertRule = function (rule, index) {
-        if (this.__dlOwned) return origInsert.call(this, rule, index);
-        const needCheck = !(queued && forceDirty);
-        let len = 0;
-        if (needCheck) {
-          if (this === lastAppendSheet && index === lastAppendLen) {
-            len = lastAppendLen;
+          const res = origInsert.call(this, rule, index);
+          // Per CSSOM spec, omitting index inserts at 0 (only an append when sheet was empty!)
+          const isAppend = needCheck && (index === undefined ? len === 0 : index >= len);
+          if (isAppend) {
+            lastAppendSheet = this;
+            lastAppendLen = len + 1;
           } else {
-            len = this.cssRules ? this.cssRules.length : 0;
+            lastAppendSheet = null;
+            lastAppendLen = -1;
+            this.__dlVer = (this.__dlVer || 0) + 1;
           }
-        }
-        const res = origInsert.call(this, rule, index);
-        // Per CSSOM spec, omitting index inserts at 0 (only an append when sheet was empty!)
-        const isAppend = needCheck && (index === undefined ? len === 0 : index >= len);
-        if (isAppend) {
-          lastAppendSheet = this;
-          lastAppendLen = len + 1;
-        } else {
-          lastAppendSheet = null;
-          lastAppendLen = -1;
-          this.__dlVer = (this.__dlVer || 0) + 1;
-        }
-        notifyCssom(!isAppend);
-        return res;
-      };
-    }
+          notifyCssom(!isAppend);
+          return res;
+        };
+      }
 
-    const origDelete = proto.deleteRule;
-    if (typeof origDelete === 'function') {
-      proto.deleteRule = function (index) {
-        const res = origDelete.call(this, index);
-        if (!this.__dlOwned) {
-          this.__dlVer = (this.__dlVer || 0) + 1;
-          notifyCssom(true);
-        }
-        return res;
-      };
-    }
-
-    const origReplaceSync = proto.replaceSync;
-    if (typeof origReplaceSync === 'function') {
-      proto.replaceSync = function (text) {
-        const res = origReplaceSync.call(this, text);
-        if (!this.__dlOwned) {
-          this.__dlVer = (this.__dlVer || 0) + 1;
-          notifyCssom(true);
-        }
-        return res;
-      };
-    }
-
-    const origReplace = proto.replace;
-    if (typeof origReplace === 'function') {
-      proto.replace = function (text) {
-        const self = this;
-        return origReplace.call(this, text).then((sheet) => {
-          if (!self.__dlOwned) {
-            self.__dlVer = (self.__dlVer || 0) + 1;
+      const origDelete = proto.deleteRule;
+      if (typeof origDelete === 'function') {
+        proto.deleteRule = function (index) {
+          const res = origDelete.call(this, index);
+          if (!this.__dlOwned) {
+            this.__dlVer = (this.__dlVer || 0) + 1;
             notifyCssom(true);
           }
-          return sheet;
-        });
-      };
-    }
-  }
-
-  // 3. Intercept Document & ShadowRoot adoptedStyleSheets assignments & ObservableArray mutators (Lit, FAST, Shoelace, MDN)
-  let docAdoptedQueued = false;
-  const shadowAdoptedQueued = new WeakSet();
-  const wrappedAdoptedArrays = new WeakSet();
-  const MUTATORS = ['push', 'pop', 'shift', 'unshift', 'splice'];
-
-  function queueDocAdopted() {
-    if (window.__dlSettingAdopted || docAdoptedQueued) return;
-    docAdoptedQueued = true;
-    queueMicrotask(() => {
-      docAdoptedQueued = false;
-      window.dispatchEvent(new CustomEvent(EVT, { detail: 'adopted' }));
-    });
-  }
-
-  function queueShadowAdopted(sr) {
-    if (window.__dlSettingAdopted || !sr || !sr.host || shadowAdoptedQueued.has(sr)) return;
-    shadowAdoptedQueued.add(sr);
-    queueMicrotask(() => {
-      shadowAdoptedQueued.delete(sr);
-      if (sr.host && sr.host.isConnected) {
-        sr.host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow-adopted', bubbles: false, composed: true }));
+          return res;
+        };
       }
-    });
-  }
 
-  function wrapAdoptedArray(arr, onMutate) {
-    if (!arr || (typeof arr !== 'object' && typeof arr !== 'function') || wrappedAdoptedArrays.has(arr)) return arr;
-    wrappedAdoptedArrays.add(arr);
-    for (let i = 0; i < MUTATORS.length; i++) {
-      const m = MUTATORS[i];
-      const orig = arr[m];
-      if (typeof orig !== 'function') continue;
-      try {
-        Object.defineProperty(arr, m, {
+      const origReplaceSync = proto.replaceSync;
+      if (typeof origReplaceSync === 'function') {
+        proto.replaceSync = function (text) {
+          const res = origReplaceSync.call(this, text);
+          if (!this.__dlOwned) {
+            this.__dlVer = (this.__dlVer || 0) + 1;
+            notifyCssom(true);
+          }
+          return res;
+        };
+      }
+
+      const origReplace = proto.replace;
+      if (typeof origReplace === 'function') {
+        proto.replace = function (text) {
+          const self = this;
+          return origReplace.call(this, text).then((sheet) => {
+            if (!self.__dlOwned) {
+              self.__dlVer = (self.__dlVer || 0) + 1;
+              notifyCssom(true);
+            }
+            return sheet;
+          });
+        };
+      }
+    }
+
+    // 3. Intercept Document & ShadowRoot adoptedStyleSheets assignments & ObservableArray mutators (Lit, FAST, Shoelace, MDN)
+    let docAdoptedQueued = false;
+    const shadowAdoptedQueued = new WeakSet();
+    const wrappedAdoptedArrays = new WeakSet();
+    const MUTATORS = ['push', 'pop', 'shift', 'unshift', 'splice'];
+
+    function queueDocAdopted() {
+      if (isSkipped() || window.__dlSettingAdopted || docAdoptedQueued) return;
+      docAdoptedQueued = true;
+      queueMicrotask(() => {
+        docAdoptedQueued = false;
+        window.dispatchEvent(new CustomEvent(EVT, { detail: 'adopted' }));
+      });
+    }
+
+    function queueShadowAdopted(sr) {
+      if (isSkipped() || window.__dlSettingAdopted || !sr || !sr.host || shadowAdoptedQueued.has(sr)) return;
+      shadowAdoptedQueued.add(sr);
+      queueMicrotask(() => {
+        shadowAdoptedQueued.delete(sr);
+        if (sr.host && sr.host.isConnected) {
+          sr.host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow-adopted', bubbles: false, composed: true }));
+        }
+      });
+    }
+
+    function wrapAdoptedArray(arr, onMutate) {
+      if (!arr || (typeof arr !== 'object' && typeof arr !== 'function') || wrappedAdoptedArrays.has(arr)) return arr;
+      wrappedAdoptedArrays.add(arr);
+      for (let i = 0; i < MUTATORS.length; i++) {
+        const m = MUTATORS[i];
+        const orig = arr[m];
+        if (typeof orig !== 'function') continue;
+        try {
+          Object.defineProperty(arr, m, {
+            configurable: true,
+            writable: true,
+            enumerable: false,
+            value() {
+              const res = orig.apply(this, arguments);
+              onMutate();
+              return res;
+            },
+          });
+        } catch {}
+      }
+      return arr;
+    }
+
+    try {
+      const docDesc = typeof Document !== 'undefined' && Object.getOwnPropertyDescriptor(Document.prototype, 'adoptedStyleSheets');
+      if (docDesc && docDesc.configurable && typeof docDesc.set === 'function') {
+        Object.defineProperty(Document.prototype, 'adoptedStyleSheets', {
           configurable: true,
-          writable: true,
-          enumerable: false,
-          value() {
-            const res = orig.apply(this, arguments);
-            onMutate();
-            return res;
+          enumerable: docDesc.enumerable,
+          get() {
+            const arr = docDesc.get ? docDesc.get.call(this) : undefined;
+            return wrapAdoptedArray(arr, queueDocAdopted);
+          },
+          set(val) {
+            docDesc.set.call(this, val);
+            queueDocAdopted();
           },
         });
-      } catch {}
-    }
-    return arr;
+      }
+    } catch {}
+
+    try {
+      const srDesc = typeof ShadowRoot !== 'undefined' && Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'adoptedStyleSheets');
+      if (srDesc && srDesc.configurable && typeof srDesc.set === 'function') {
+        Object.defineProperty(ShadowRoot.prototype, 'adoptedStyleSheets', {
+          configurable: true,
+          enumerable: srDesc.enumerable,
+          get() {
+            const sr = this;
+            const arr = srDesc.get ? srDesc.get.call(this) : undefined;
+            return wrapAdoptedArray(arr, () => queueShadowAdopted(sr));
+          },
+          set(val) {
+            srDesc.set.call(this, val);
+            queueShadowAdopted(this);
+          },
+        });
+      }
+    } catch {}
   }
 
-  try {
-    const docDesc = typeof Document !== 'undefined' && Object.getOwnPropertyDescriptor(Document.prototype, 'adoptedStyleSheets');
-    if (docDesc && docDesc.configurable && typeof docDesc.set === 'function') {
-      Object.defineProperty(Document.prototype, 'adoptedStyleSheets', {
-        configurable: true,
-        enumerable: docDesc.enumerable,
-        get() {
-          const arr = docDesc.get ? docDesc.get.call(this) : undefined;
-          return wrapAdoptedArray(arr, queueDocAdopted);
-        },
-        set(val) {
-          docDesc.set.call(this, val);
-          queueDocAdopted();
-        },
-      });
+  if (isSkipped()) {
+    if (!window.__dlHookPending) {
+      window.__dlHookPending = true;
+      window.addEventListener('__dl_hook_install__', () => { window.__dlHookPending = false; if (!isSkipped()) install(); }, { once: true });
     }
-  } catch {}
-
-  try {
-    const srDesc = typeof ShadowRoot !== 'undefined' && Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'adoptedStyleSheets');
-    if (srDesc && srDesc.configurable && typeof srDesc.set === 'function') {
-      Object.defineProperty(ShadowRoot.prototype, 'adoptedStyleSheets', {
-        configurable: true,
-        enumerable: srDesc.enumerable,
-        get() {
-          const sr = this;
-          const arr = srDesc.get ? srDesc.get.call(this) : undefined;
-          return wrapAdoptedArray(arr, () => queueShadowAdopted(sr));
-        },
-        set(val) {
-          srDesc.set.call(this, val);
-          queueShadowAdopted(this);
-        },
-      });
-    }
-  } catch {}
+  } else {
+    install();
+  }
 })();

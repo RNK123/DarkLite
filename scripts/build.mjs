@@ -372,7 +372,7 @@ try{
   if(window.sessionStorage)raw=sessionStorage.getItem('__dl_cfg_v1__');
   if(raw){rawCfg=typeof raw==='string'?raw:'';cfg=typeof raw==='string'?JSON.parse(raw):raw;}
 }catch{}
-const skip=(reason)=>{window.__dlBootState={skip:true,reason,rawCfg,cfg};};
+const skip=(reason)=>{window.__dlBootState={skip:true,reason,rawCfg,cfg};try{if(d.documentElement)d.documentElement.setAttribute('data-dl-skip',reason||'1');}catch{}};
 let bg='#181a1b',fg='#e8e6e3',forced=false,autoDetect=true;
 if(cfg&&typeof cfg==='object'){
   if(cfg.enabled===false){skip('global-off');return;}

@@ -160,6 +160,7 @@ export const sheetMethods = {
   },
 
   _detachDocumentSheets(owned) {
+    this._lastCommittedOrder = null;
     if (this.useAdopted) {
       const cur = readAdoptedCopy(this.doc);
       const filtered = [];
@@ -185,12 +186,43 @@ export const sheetMethods = {
   _commitAdoptedOrder() {
     if (!this.active || this.mode !== 'dynamic') return;
     this._adoptedCommitQueued = false;
-    this._attachDocumentSheets(this._getOwnedDocSheets());
+    const owned = this._getOwnedDocSheets();
+    this._lastCommittedOrder = owned;
+    this._attachDocumentSheets(owned);
   },
 
   _scheduleAdoptedCommit() {
     if (!this.active || this.mode !== 'dynamic') return;
     if (this._hasActiveVeil()) {
+      // Keep the synchronous veil commit, but skip it when the owned order is
+      // unchanged since the last commit AND still present as the document's
+      // adopted suffix (in-place sheet updates apply without reassigning
+      // adoptedStyleSheets; external removal still falls through to a commit).
+      // Adopted mode only: the <style> fallback needs _attach to propagate text.
+      const last = this._lastCommittedOrder;
+      if (this.useAdopted && last && last.length > 0 && typeof this._getOwnedDocSheets === 'function') {
+        const owned = this._getOwnedDocSheets();
+        if (owned.length > 0 && owned.length === last.length) {
+          let sameOrder = true;
+          for (let i = 0; i < owned.length; i++) {
+            if (!sameSheet(owned[i], last[i])) { sameOrder = false; break; }
+          }
+          if (sameOrder) {
+            const cur = readAdoptedCopy(this.doc);
+            let suffixOk = cur.length >= owned.length;
+            if (suffixOk) {
+              const off = cur.length - owned.length;
+              for (let i = 0; i < owned.length; i++) {
+                if (!sameSheet(owned[i], cur[off + i])) { suffixOk = false; break; }
+              }
+            }
+            if (suffixOk) {
+              this._adoptedCommitQueued = false;
+              return;
+            }
+          }
+        }
+      }
       this._commitAdoptedOrder();
       return;
     }
@@ -335,6 +367,20 @@ export const sheetMethods = {
           if (isStyleTextDirty && th !== entry.textHash) styleTextChanged = true;
           entry.textHash = th;
         }
+      }
+
+      // Unchanged non-STYLE (LINK / adopted) sheet fast-skip: mirrors _compileEntry's
+      // ruleCount-match early return (incl. seen-mask) without re-entering it.
+      // Cross-origin sheets throw on cssRules and fall through to _compileEntry.
+      if ((!owner || owner.tagName !== 'STYLE') && entry.ruleCount >= 0 && !isCssomDirty && !entry.crossOrigin && !entry._rethemePlan && !this._isRetheming && !this._rethemePending) {
+        try {
+          if (src.cssRules.length === entry.ruleCount) {
+            if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) applySeenMask(opts.seen, entry.emittedBgImgNone ? 383 : 127);
+            this.dirtyCssomSheets.delete(src);
+            nextOrdered.push(entry);
+            continue;
+          }
+        } catch {}
       }
 
       if (this._compileEntry(entry, opts, isCssomDirty, rawStyleText, styleTextChanged)) {

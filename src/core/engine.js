@@ -16,7 +16,7 @@ import /*@lazy*/ {
 } from './sheet-base-css.js';
 import /*@lazy*/ { InlineEngine } from './inline-engine.js';
 import { resolveSiteState, getCustomCssForHost } from './site-rules.js';
-import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, updateStyleSheet } from './engine-sheet-utils.js';
+import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, isActiveStyleLink, updateStyleSheet } from './engine-sheet-utils.js';
 import { curtainMethods } from './engine-curtain.js';
 import /*@lazy*/ { sheetMethods } from './engine-sheets.js';
 import /*@lazy*/ { remoteMethods } from './engine-remote.js';
@@ -817,13 +817,7 @@ export class DarkLiteEngine {
   }
 
   _isActiveStyleLink(link) {
-    if (link.disabled || this.failedLinks.has(link)) return false;
-    const media = (link.getAttribute('media') || '').trim().toLowerCase();
-    if (media && /^(?:only\s+)?print\b/.test(media) && !media.includes(',') && !link.hasAttribute('onload')) return false;
-    if (media && media !== 'all' && media !== 'screen' && this.win.matchMedia) {
-      try { if (!this.win.matchMedia(media).matches) return false; } catch {}
-    }
-    return true;
+    return isActiveStyleLink(link, this.failedLinks, this.win);
   }
 
   _prefetchPendingLinks() {

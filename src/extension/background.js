@@ -7,7 +7,7 @@
 // 5. Right-click context menus (toggle site, invert/restore element).
 // 6. Toolbar icon & subtle status badge per tab, keyboard shortcuts, schedule alarm, optional `storage.sync`.
 
-import { mergeConfig, normalizeHost, hostMatchesPattern } from '../core/config.js';
+import { mergeConfig, normalizeHost, hostMatchesPattern, isScheduleActive } from '../core/config.js';
 import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
 import /*@lazy*/ { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
@@ -61,6 +61,20 @@ const inFlightImgProbes = new Map(); // probeKey -> Promise<object|null>
 let lastScriptSpecJson = '';
 let scriptSyncChain = Promise.resolve();
 let lastMenuLang = '';
+let lastScheduleActive = null;
+
+function isValidTabId(tabId) { return typeof tabId === 'number' && Number.isInteger(tabId) && tabId > 0; }
+
+function safeSwallowPromise(p) { if (p && typeof p.then === 'function') p.then(undefined, () => {}); }
+
+function scriptRulesInputChanged(prev, next) {
+  if (!prev || !next) return true;
+  if (prev.enabled !== next.enabled) return true;
+  if (prev.listMode !== next.listMode) return true;
+  return JSON.stringify(prev.includedSites) !== JSON.stringify(next.includedSites)
+    || JSON.stringify(prev.excludedSites) !== JSON.stringify(next.excludedSites)
+    || JSON.stringify(prev.siteOverrides) !== JSON.stringify(next.siteOverrides);
+}
 let logoCanvas = null;
 let logoCtx = null;
 let backdropCanvas = null;
@@ -446,7 +460,7 @@ function isInjectableTabUrl(url) {
 }
 
 async function injectTab(tabId) {
-  if (!tabId || tabId < 0 || !api.scripting || typeof api.scripting.executeScript !== 'function') return false;
+  if (!isValidTabId(tabId) || !api.scripting || typeof api.scripting.executeScript !== 'function') return false;
   try {
     await api.scripting.executeScript({
       target: { tabId, allFrames: true },
@@ -583,13 +597,13 @@ function syncContentScripts(cfg, force = false) {
 // ---- Toolbar Badge & Icon ----
 
 function updateTabBadge(tabId, state) {
-  if (!tabId || tabId < 0 || !api.action) return;
+  if (!isValidTabId(tabId) || !api.action) return;
   try {
     if (state && state.reason === 'canvas-app') {
-      Promise.resolve(api.action.setBadgeText({ tabId, text: 'CAN' })).catch(() => {});
-      Promise.resolve(api.action.setBadgeBackgroundColor({ tabId, color: '#475569' })).catch(() => {});
+      safeSwallowPromise(api.action.setBadgeText({ tabId, text: 'CAN' }));
+      safeSwallowPromise(api.action.setBadgeBackgroundColor({ tabId, color: '#475569' }));
     } else {
-      Promise.resolve(api.action.setBadgeText({ tabId, text: '' })).catch(() => {});
+      safeSwallowPromise(api.action.setBadgeText({ tabId, text: '' }));
     }
   } catch {}
 }
@@ -598,6 +612,7 @@ function updateTabBadge(tabId, state) {
 
 async function syncScheduleAlarm(cfg) {
   if (!api.alarms) return;
+  lastScheduleActive = cfg.schedule && cfg.schedule.mode === 'time' ? isScheduleActive(cfg.schedule) : null;
   if (cfg.schedule && cfg.schedule.mode === 'time') {
     api.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
   } else {
@@ -608,7 +623,7 @@ async function syncScheduleAlarm(cfg) {
 // ---- Context Menus ----
 
 function execTabScript(tabId, file) {
-  if (!tabId || tabId < 0 || !api.scripting || typeof api.scripting.executeScript !== 'function') {
+  if (!isValidTabId(tabId) || !api.scripting || typeof api.scripting.executeScript !== 'function') {
     return Promise.resolve(false);
   }
   try {
@@ -681,7 +696,7 @@ async function toggleSiteForTab(tab) {
 
 if (api.contextMenus && api.contextMenus.onClicked) {
   api.contextMenus.onClicked.addListener(async (info, tab) => {
-    if (!tab || !tab.id) return;
+    if (!tab || !isValidTabId(tab.id)) return;
     if (info.menuItemId === MENU_TOGGLE_SITE) {
       await toggleSiteForTab(tab);
       return;
@@ -779,7 +794,9 @@ api.storage.onChanged.addListener(async (changes, area) => {
     if ((prev.autoCheckUpdates !== false) !== (next.autoCheckUpdates !== false)) {
       syncUpdateAlarm(next);
     }
-    await syncContentScripts(next);
+    if (scriptRulesInputChanged(prev, next)) {
+      await syncContentScripts(next);
+    }
     if (pickLang(prev.language) !== pickLang(next.language)) {
       syncContextMenus(next);
     }
@@ -802,10 +819,15 @@ if (api.alarms) {
     }
     if (alarm.name !== ALARM_NAME) return;
     try {
+      const cfg = await storageGet();
+      if (!cfg.schedule || cfg.schedule.mode !== 'time') { lastScheduleActive = null; return; }
+      const active = isScheduleActive(cfg.schedule);
+      if (lastScheduleActive !== null && active === lastScheduleActive) return;
+      lastScheduleActive = active;
       const tabs = await api.tabs.query({});
       for (const tab of tabs) {
-        if (tab.id && tab.url && /^https?:|^file:/i.test(tab.url)) {
-          try { Promise.resolve(api.tabs.sendMessage(tab.id, { type: 'RECHECK_SCHEDULE' })).catch(() => {}); } catch {}
+        if (isValidTabId(tab.id) && tab.url && /^https?:|^file:/i.test(tab.url)) {
+          try { safeSwallowPromise(api.tabs.sendMessage(tab.id, { type: 'RECHECK_SCHEDULE' })); } catch {}
         }
       }
     } catch {}
@@ -873,7 +895,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'CLEAR_BUG_INBOX') return replyAsync(clearBugInbox(), sendResponse, null);
 
   if (msg.type === 'TAB_STATE') {
-    if (sender && sender.tab && sender.tab.id) {
+    if (sender && sender.tab && isValidTabId(sender.tab.id)) {
       updateTabBadge(sender.tab.id, msg.state);
     }
     sendResponse({ ok: true });

@@ -78,6 +78,16 @@ export function sendRuntimeMessage(msg) {
   return callWebExt(api && api.runtime && api.runtime.sendMessage, api && api.runtime, null, msg);
 }
 
+export function getExtVersion() {
+  try {
+    return (api && api.runtime && typeof api.runtime.getManifest === 'function')
+      ? String(api.runtime.getManifest().version || '')
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 export function pickLang(cfgLang) {
   if (cfgLang === 'fr' || cfgLang === 'en') return cfgLang;
   const nav = (typeof navigator !== 'undefined' && navigator.language) || 'en';

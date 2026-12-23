@@ -18,6 +18,7 @@ import {
 } from './engine-sheet-utils.js';
 
 const SESSION_DARK_KEY = '__dl_nd_v2__';
+const HOST_HINT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CURTAIN_TIMEOUT_MS = 2200;
 
 export const curtainMethods = {
@@ -40,6 +41,10 @@ export const curtainMethods = {
         if (!raw) return null;
         const parts = raw.split('|');
         if (parts[0] !== key) return null;
+        if (parts.length >= 3) {
+          const ts = Number(parts[2]);
+          if (!Number.isFinite(ts) || ts <= 0 || Date.now() - ts > HOST_HINT_TTL_MS) return null;
+        }
         return parts[1] === 'e' || parts[1] === 'd' || parts[1] === 'l' ? parts[1] : null;
       } catch {
         return null;
@@ -71,9 +76,10 @@ export const curtainMethods = {
       // Never block first-paint darkening waiting on webfont / icon-font stylesheets (they have no theme canvas!)
       if (href && SKIP_PROBE_WAIT_RE.test(href)) continue;
       if (!link.sheet) {
-        if (href && typeof performance !== 'undefined' && typeof performance.getEntriesByName === 'function') {
-          const entries = performance.getEntriesByName(href, 'resource');
-          if (entries && entries.length > 0 && entries[entries.length - 1].responseEnd > 0) {
+        const perf = this.win && this.win.performance;
+        if (href && perf && typeof perf.getEntriesByName === 'function') {
+          const entries = perf.getEntriesByName(href, 'resource');
+          if (entries && entries.length > 0 && entries[entries.length - 1].responseStatus >= 400) {
             this.failedLinks.add(link);
             continue;
           }
@@ -105,6 +111,7 @@ export const curtainMethods = {
         if (this._hasPendingHeadStylesheets()) return { kind: 'wait' };
         const hasAnyStyles = (this.doc.styleSheets && this.doc.styleSheets.length > 0) ||
           !!this.doc.body.getAttribute('style') ||
+          this.doc.body.hasAttribute('bgcolor') ||
           !!(this.doc.documentElement && this.doc.documentElement.getAttribute('style'));
         if (!hasAnyStyles) return { kind: 'wait' };
         if (this.doc.body.childElementCount === 0) {
@@ -334,7 +341,13 @@ export const curtainMethods = {
       return;
     }
 
-    if (this.doc.getElementById(CURTAIN_ID)) return;
+    const existingCurtain = this.doc.getElementById(CURTAIN_ID);
+    if (existingCurtain) {
+      this.curtainEl = existingCurtain;
+      registerOwnedSheet(existingCurtain, true);
+      this._armCurtainTimer();
+      return;
+    }
     if (this.addStyle) {
       try {
         const gmStyle = this.addStyle(css);

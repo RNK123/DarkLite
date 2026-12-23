@@ -122,32 +122,78 @@
       proto.replace = function (text) {
         const self = this;
         return origReplace.call(this, text).then((sheet) => {
-          if (!self.__dlOwned) notifyCssom(true);
+          if (!self.__dlOwned) {
+            self.__dlVer = (self.__dlVer || 0) + 1;
+            notifyCssom(true);
+          }
           return sheet;
         });
       };
     }
   }
 
-  // 3. Intercept Document & ShadowRoot adoptedStyleSheets assignments (Lit, FAST, Shoelace, MDN)
+  // 3. Intercept Document & ShadowRoot adoptedStyleSheets assignments & ObservableArray mutators (Lit, FAST, Shoelace, MDN)
   let docAdoptedQueued = false;
   const shadowAdoptedQueued = new WeakSet();
+  const wrappedAdoptedArrays = new WeakSet();
+  const MUTATORS = ['push', 'pop', 'shift', 'unshift', 'splice'];
+
+  function queueDocAdopted() {
+    if (window.__dlSettingAdopted || docAdoptedQueued) return;
+    docAdoptedQueued = true;
+    queueMicrotask(() => {
+      docAdoptedQueued = false;
+      window.dispatchEvent(new CustomEvent(EVT, { detail: 'adopted' }));
+    });
+  }
+
+  function queueShadowAdopted(sr) {
+    if (window.__dlSettingAdopted || !sr || !sr.host || shadowAdoptedQueued.has(sr)) return;
+    shadowAdoptedQueued.add(sr);
+    queueMicrotask(() => {
+      shadowAdoptedQueued.delete(sr);
+      if (sr.host && sr.host.isConnected) {
+        sr.host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow-adopted', bubbles: false, composed: true }));
+      }
+    });
+  }
+
+  function wrapAdoptedArray(arr, onMutate) {
+    if (!arr || (typeof arr !== 'object' && typeof arr !== 'function') || wrappedAdoptedArrays.has(arr)) return arr;
+    wrappedAdoptedArrays.add(arr);
+    for (let i = 0; i < MUTATORS.length; i++) {
+      const m = MUTATORS[i];
+      const orig = arr[m];
+      if (typeof orig !== 'function') continue;
+      try {
+        Object.defineProperty(arr, m, {
+          configurable: true,
+          writable: true,
+          enumerable: false,
+          value() {
+            const res = orig.apply(this, arguments);
+            onMutate();
+            return res;
+          },
+        });
+      } catch {}
+    }
+    return arr;
+  }
+
   try {
     const docDesc = typeof Document !== 'undefined' && Object.getOwnPropertyDescriptor(Document.prototype, 'adoptedStyleSheets');
     if (docDesc && docDesc.configurable && typeof docDesc.set === 'function') {
       Object.defineProperty(Document.prototype, 'adoptedStyleSheets', {
         configurable: true,
         enumerable: docDesc.enumerable,
-        get: docDesc.get,
+        get() {
+          const arr = docDesc.get ? docDesc.get.call(this) : undefined;
+          return wrapAdoptedArray(arr, queueDocAdopted);
+        },
         set(val) {
           docDesc.set.call(this, val);
-          if (!window.__dlSettingAdopted && !docAdoptedQueued) {
-            docAdoptedQueued = true;
-            queueMicrotask(() => {
-              docAdoptedQueued = false;
-              window.dispatchEvent(new CustomEvent(EVT, { detail: 'adopted' }));
-            });
-          }
+          queueDocAdopted();
         },
       });
     }
@@ -159,19 +205,14 @@
       Object.defineProperty(ShadowRoot.prototype, 'adoptedStyleSheets', {
         configurable: true,
         enumerable: srDesc.enumerable,
-        get: srDesc.get,
+        get() {
+          const sr = this;
+          const arr = srDesc.get ? srDesc.get.call(this) : undefined;
+          return wrapAdoptedArray(arr, () => queueShadowAdopted(sr));
+        },
         set(val) {
           srDesc.set.call(this, val);
-          const sr = this;
-          if (!window.__dlSettingAdopted && sr && sr.host && !shadowAdoptedQueued.has(sr)) {
-            shadowAdoptedQueued.add(sr);
-            queueMicrotask(() => {
-              shadowAdoptedQueued.delete(sr);
-              if (sr.host && sr.host.isConnected) {
-                sr.host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow-adopted', bubbles: false, composed: true }));
-              }
-            });
-          }
+          queueShadowAdopted(this);
         },
       });
     }

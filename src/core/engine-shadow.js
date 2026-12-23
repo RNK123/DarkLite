@@ -111,6 +111,11 @@ export const shadowMethods = {
             } else {
               const root = m.target.getRootNode ? m.target.getRootNode() : null;
               const srec = root && this.shadowMap.get(root);
+              const hasNestedStyle = n.firstElementChild && typeof n.querySelector === 'function' && !!n.querySelector('style, link[rel~="stylesheet" i]');
+              if (srec && hasNestedStyle) {
+                srec.settled = false;
+                this.pendingShadowRoots.push(root);
+              }
               if (srec && !srec.hasForms && nodeHasFormControl(n)) {
                 srec.hasForms = true;
                 srec.settled = false;
@@ -118,9 +123,27 @@ export const shadowMethods = {
               }
               this.pendingInlineNodes.push(n);
               if (n.shadowRoot) this.pendingShadowRoots.push(n.shadowRoot);
+              if (n.firstElementChild) this._scanShadowSubtree(n);
+            }
+          }
+        } else if (m.type === 'characterData') {
+          const parent = m.target && m.target.parentNode;
+          if (parent && (parent.tagName === 'STYLE' || parent.tagName === 'style')) {
+            const root = parent.getRootNode ? parent.getRootNode() : null;
+            if (root && this.shadowMap.has(root)) {
+              this.shadowMap.get(root).settled = false;
+              this.pendingShadowRoots.push(root);
             }
           }
         } else if (m.type === 'attributes' && m.target.nodeType === 1) {
+          if ((m.attributeName === 'media' || m.attributeName === 'disabled') && m.target.tagName === 'LINK') {
+            const root = m.target.getRootNode ? m.target.getRootNode() : null;
+            if (root && this.shadowMap.has(root)) {
+              this.shadowMap.get(root).settled = false;
+              this.pendingShadowRoots.push(root);
+            }
+            continue;
+          }
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(m.target)) continue;
           if (this.pendingAttrNodes) this.pendingAttrNodes.push(m.target);
           else this.pendingInlineNodes.push(m.target);
@@ -181,26 +204,51 @@ export const shadowMethods = {
     let isRemote = false;
     if (s.ownerNode && (s.ownerNode.tagName === 'STYLE' || s.ownerNode.tagName === 'style')) {
       rawText = s.ownerNode.textContent || '';
-      if (rawText === this._lastShadowRaw && this._lastShadowHash) {
-        rawKey = this._lastShadowHash;
+      if (rawText.length > 0) {
+        if (rawText === this._lastShadowRaw && this._lastShadowHash) {
+          rawKey = this._lastShadowHash;
+        } else {
+          rawKey = hashString(rawText);
+          this._lastShadowRaw = rawText;
+          this._lastShadowHash = rawKey;
+        }
       } else {
-        rawKey = hashString(rawText);
-        this._lastShadowRaw = rawText;
-        this._lastShadowHash = rawKey;
+        // Empty <style> may be populated via CSSOM insertRule() — hash cssRules instead of caching ''.
+        try {
+          const rules = s.cssRules;
+          const rLen = rules ? rules.length : 0;
+          if (rLen > 0) {
+            const ver = s.__dlVer || 0;
+            const cachedKey = this._shadowSheetKeyCache.get(s);
+            if (cachedKey && cachedKey.len === rLen && cachedKey.ver === ver && !forceRecompile) {
+              rawKey = cachedKey.key;
+            } else {
+              const sample = rules[0].cssText + rules[rLen >> 1].cssText + rules[rLen - 1].cssText;
+              rawKey = `r:${rLen}:${ver}:${hashString(sample)}`;
+              this._shadowSheetKeyCache.set(s, { len: rLen, ver, key: rawKey });
+            }
+            rawText = null;
+          } else {
+            rawKey = hashString('');
+          }
+        } catch {
+          rawKey = hashString('');
+        }
       }
     } else {
       try {
         const rules = s.cssRules;
         const rLen = rules.length;
+        const ver = s.__dlVer || 0;
         const cachedKey = this._shadowSheetKeyCache.get(s);
-        if (cachedKey && cachedKey.len === rLen && !forceRecompile) {
+        if (cachedKey && cachedKey.len === rLen && cachedKey.ver === ver && !forceRecompile) {
           rawKey = cachedKey.key;
         } else {
           const sample = rLen
             ? rules[0].cssText + rules[rLen >> 1].cssText + rules[rLen - 1].cssText + (s.href || '')
             : '0';
-          rawKey = `r:${rLen}:${hashString(sample)}`;
-          this._shadowSheetKeyCache.set(s, { len: rLen, key: rawKey });
+          rawKey = `r:${rLen}:${ver}:${hashString(sample)}`;
+          this._shadowSheetKeyCache.set(s, { len: rLen, ver, key: rawKey });
         }
       } catch {
         if (s.href) {
@@ -278,7 +326,7 @@ export const shadowMethods = {
       this._shadowCount++;
       this.metrics.shadowRoots = this._shadowCount;
       this._ensureSharedShadowObserver().observe(sr, {
-        childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'bgcolor'],
+        childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'bgcolor', 'media', 'disabled'],
       });
     } else if (forceRecompile) {
       rec.countedReuse = false;
@@ -301,42 +349,50 @@ export const shadowMethods = {
         if (s0.disabled || (s0.ownerNode && s0.ownerNode.__dlOwned)) {
           fastHandled = true;
         } else if (s0.ownerNode && (s0.ownerNode.tagName === 'STYLE' || s0.ownerNode.tagName === 'style')) {
-          fastHandled = true;
           const rawText = s0.ownerNode.textContent || '';
-          if (rawText === this._lastShadowRaw && this._lastShadowThemeHash === this.themeHash && this._lastShadowEntry !== undefined) {
-            sig = this._lastShadowCacheKey;
-            const hit = this._lastShadowEntry;
-            if (hit && hit.sheet) {
-              firstDelta = hit.sheet;
-              if (hit.uses && hit.uses.length > 0) this._replayShadowVarUses(hit.uses);
-              if (!rec.countedReuse) {
-                this.metrics.shadowSheetsReused++;
-                rec.countedReuse = true;
-              }
-            }
-          } else {
-            const rawKey = (rawText === this._lastShadowRaw && this._lastShadowHash) ? this._lastShadowHash : hashString(rawText);
-            const cacheKey = this.themeHash + '\x01' + rawKey;
-            sig = cacheKey;
-            let cached = this.shadowDeltaCache.get(cacheKey);
-            if (cached !== undefined) {
-              if (cached && cached.sheet) {
-                firstDelta = cached.sheet;
-                if (cached.uses && cached.uses.length > 0) this._replayShadowVarUses(cached.uses);
+          let hasCssomRules = false;
+          if (rawText.length === 0) {
+            try { hasCssomRules = !!(s0.cssRules && s0.cssRules.length > 0); } catch {}
+          }
+          if (!hasCssomRules) {
+            fastHandled = true;
+            if (rawText.length > 0 && rawText === this._lastShadowRaw && this._lastShadowThemeHash === this.themeHash && this._lastShadowEntry !== undefined) {
+              sig = this._lastShadowCacheKey;
+              const hit = this._lastShadowEntry;
+              if (hit && hit.sheet) {
+                firstDelta = hit.sheet;
+                if (hit.uses && hit.uses.length > 0) this._replayShadowVarUses(hit.uses);
                 if (!rec.countedReuse) {
                   this.metrics.shadowSheetsReused++;
                   rec.countedReuse = true;
                 }
               }
             } else {
-              cached = this._compileShadowSources([{ s: s0, rawText, isRemote: false }], cacheKey);
-              if (cached && cached.sheet) firstDelta = cached.sheet;
+              const rawKey = (rawText.length > 0 && rawText === this._lastShadowRaw && this._lastShadowHash) ? this._lastShadowHash : hashString(rawText);
+              const cacheKey = this.themeHash + '\x01' + rawKey;
+              sig = cacheKey;
+              let cached = this.shadowDeltaCache.get(cacheKey);
+              if (cached !== undefined) {
+                if (cached && cached.sheet) {
+                  firstDelta = cached.sheet;
+                  if (cached.uses && cached.uses.length > 0) this._replayShadowVarUses(cached.uses);
+                  if (!rec.countedReuse) {
+                    this.metrics.shadowSheetsReused++;
+                    rec.countedReuse = true;
+                  }
+                }
+              } else {
+                cached = this._compileShadowSources([{ s: s0, rawText, isRemote: false }], cacheKey);
+                if (cached && cached.sheet) firstDelta = cached.sheet;
+              }
+              if (rawText.length > 0) {
+                this._lastShadowRaw = rawText;
+                this._lastShadowHash = rawKey;
+                this._lastShadowThemeHash = this.themeHash;
+                this._lastShadowCacheKey = cacheKey;
+                this._lastShadowEntry = cached;
+              }
             }
-            this._lastShadowRaw = rawText;
-            this._lastShadowHash = rawKey;
-            this._lastShadowThemeHash = this.themeHash;
-            this._lastShadowCacheKey = cacheKey;
-            this._lastShadowEntry = cached;
           }
         }
       }

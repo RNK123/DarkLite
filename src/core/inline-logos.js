@@ -9,6 +9,7 @@ import { isDarkMonochromeRasterData } from './raster-logo.js';
 const MAX_SVG_TEXT_CACHE = 128;
 const MAX_LOGO_URL_CACHE = 256;
 const MAX_LOGO_PROBES = 96;
+const CHROME_LOGO_RESERVE = 16;
 const EAGER_LOGO_PROBES = 16;
 const PROBE_SIZE = 16;
 const MAX_LOGO_W = 400;
@@ -157,7 +158,7 @@ export const inlineLogoMethods = {
     }
 
     // Fast path 4: eager probe for navbar logos & small UI icons inside buttons/headers (zero flash!)
-    if (this.probeCount >= MAX_LOGO_PROBES) return;
+    if (!this._hasLogoProbeBudget(img)) return;
     if (!img.complete || img.naturalWidth === 0) {
       // Lazy-loaded (`loading="lazy"`) or in-flight image: wait for load event without burning probedImgs!
       this._attachImgLoadListener(img);
@@ -449,7 +450,7 @@ export const inlineLogoMethods = {
       return;
     }
 
-    if (this.probeCount >= MAX_LOGO_PROBES) return;
+    if (!this._hasLogoProbeBudget(img)) return;
     this.probedImgs.add(img);
     this.probeCount++;
     try {
@@ -478,12 +479,16 @@ export const inlineLogoMethods = {
         }
       }
     } catch {
+      // Reset shared probeCanvas/probeCtx on error (especially SecurityError from cross-origin tainting)
+      // so one tainted image never breaks all subsequent same-origin logo probes.
+      this.probeCanvas = null;
+      this.probeCtx = null;
       if (resolvedSrc) {
         if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
         if (this._isOnDarkSurface(img, false, surfaceCache)) {
           if (isSvgImg || (isSmallIcon && inUiChrome && !RASTER_EXT_RE.test(resolvedSrc))) {
-            if (!this.probedBgSvgs.has(img)) {
-              this.probedBgSvgs.add(img);
+            if (this.probedBgSvgs.get(img) !== resolvedSrc) {
+              this.probedBgSvgs.set(img, resolvedSrc);
               this._inspectExternalSvgAndInvert(img, resolvedSrc, '');
             }
           } else if (this.probeImage && !/^data:|^blob:/i.test(resolvedSrc)) {
@@ -511,9 +516,22 @@ export const inlineLogoMethods = {
     }
   },
 
+  _isInChromeLandmark(img) {
+    try {
+      return !!(img && typeof img.closest === 'function' && img.closest('header,nav,footer,[role="banner"],[role="navigation"],[role="contentinfo"]'));
+    } catch {
+      return false;
+    }
+  },
+
+  _hasLogoProbeBudget(img) {
+    if (this.probeCount < MAX_LOGO_PROBES) return true;
+    return this.probeCount < MAX_LOGO_PROBES + CHROME_LOGO_RESERVE && this._isInChromeLandmark(img);
+  },
+
   _scheduleLogoProbe(img) {
     if (this.probedImgs.has(img)) return;
-    if (this.probeCount >= MAX_LOGO_PROBES) {
+    if (!this._hasLogoProbeBudget(img)) {
       const src = img.currentSrc || img.getAttribute('src') || '';
       const isSvg = /\.svg(?:[?#]|$)/i.test(src);
       if (this._getCachedLogoVerdict(src, false, isSvg) === undefined &&

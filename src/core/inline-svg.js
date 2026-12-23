@@ -575,7 +575,7 @@ export const inlineSvgMethods = {
     // Rescue `<text>` that relies on default SVG black fill (either with white halo OR inside any chart/diagram SVG)!
     // Lower specificity than author CSS rules, and 100% reversible (`orig: null`).
     if (
-      (isText && hadLightStrokeHalo || (tagLower === 'text' && (svgKind === 'diagram' || svgKind === 'icon'))) &&
+      (isText && hadLightStrokeHalo || (tagLower === 'text' && (svgKind === 'diagram' || svgKind === 'icon' || svgKind === 'illustration'))) &&
       !el.hasAttribute('fill') &&
       !(el.style && el.style.fill)
     ) {

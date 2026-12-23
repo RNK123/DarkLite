@@ -89,6 +89,30 @@ export const inlineControlMethods = {
         if (this.invCtrlEls.size === 0 && this.onLightEls.size === 0) this._hasLightZone = false;
       }
     }
+    // Re-process inline & SVG styles that `_markInvertedCtrl` reverted when the control toggles off
+    if (this.transformer && el && el.isConnected) {
+      if (el.hasAttribute('style') && typeof this._processInlineStyle === 'function') {
+        this._processInlineStyle(el);
+      }
+      if (typeof el.querySelectorAll === 'function') {
+        const textKids = el.querySelectorAll('a,span,p,div,strong,b,em,small');
+        for (let i = 0; i < Math.min(textKids.length, 16); i++) {
+          if (textKids[i].hasAttribute('style') && typeof this._processInlineStyle === 'function') {
+            this._processInlineStyle(textKids[i]);
+          }
+        }
+        const shapes = el.querySelectorAll('svg path,svg rect,svg circle,svg ellipse,svg polygon,svg polyline,svg line');
+        for (let i = 0; i < Math.min(shapes.length, 24); i++) {
+          const sh = shapes[i];
+          if (sh.hasAttribute('style') && typeof this._processInlineStyle === 'function') {
+            this._processInlineStyle(sh, false, undefined, true);
+          }
+          if (typeof this._processSvgElement === 'function') {
+            this._processSvgElement(sh);
+          }
+        }
+      }
+    }
   },
 
   _isLightNeutralColor(cssColor, minLum = 0.62, maxSpread = 28) {

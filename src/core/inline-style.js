@@ -478,9 +478,9 @@ export const inlineStyleMethods = {
       if (wInline > 28 || hInline > 28 || (wInline > 0 && wInline < 4) || (hInline > 0 && hInline < 4)) {
         return false;
       }
-      const w = wInline || el.offsetWidth || 0;
-      const h = hInline || el.offsetHeight || 0;
-      if (w >= 4 && w <= 28 && h >= 4 && h <= 28) return true;
+      // Defer layout-dependent repeating-gradient swatches to post-write batch instead of reading offset* inline.
+      if (!this._deferredSwatchEls) this._deferredSwatchEls = new Set();
+      if (this._deferredSwatchEls.size < 256) this._deferredSwatchEls.add(el);
     }
     return false;
   },
@@ -520,16 +520,52 @@ export const inlineStyleMethods = {
     if (!el.closest || !el.closest('button,a,[role="button"],summary,label,header,nav')) return false;
 
     if (wInline > 44 || hInline > 44) return false;
-    const w = wInline || (el.offsetWidth > 0 ? el.offsetWidth : 0);
-    const h = hInline || (el.offsetHeight > 0 ? el.offsetHeight : 0);
-
-    // Thin horizontal bar (e.g. 18x2px hamburger stroke) or vertical bar (2x18px close/plus stroke)
-    if (h >= 1 && h <= 4.5) {
-      if (w >= 4 && w <= 44) return true;
-      if (w === 0 && hInline > 0 && INLINE_BAR_TAGS.has(el.tagName)) return true;
-    }
-    if (w >= 1 && w <= 4.5 && h >= 4 && h <= 44) return true;
+    // Defer layout-dependent thin-bar candidates to post-write batch instead of reading offset* inline.
+    if (!this._deferredThinBarEls) this._deferredThinBarEls = new Set();
+    if (this._deferredThinBarEls.size < 256) this._deferredThinBarEls.add(el);
     return false;
+  },
+
+  _flushDeferredLayoutCandidates() {
+    const swatches = this._deferredSwatchEls;
+    const bars = this._deferredThinBarEls;
+    if ((!swatches || swatches.size === 0) && (!bars || bars.size === 0)) return;
+    // Pure READ phase: collect dimensions before mutating any styles.
+    const toRestore = [];
+    if (swatches && swatches.size > 0) {
+      for (const el of swatches) {
+        if (!el || !el.isConnected) continue;
+        const w = el.offsetWidth || 0;
+        const h = el.offsetHeight || 0;
+        if (w >= 4 && w <= 28 && h >= 4 && h <= 28) toRestore.push([el, 'swatch']);
+      }
+      swatches.clear();
+    }
+    if (bars && bars.size > 0) {
+      for (const el of bars) {
+        if (!el || !el.isConnected) continue;
+        const w = el.offsetWidth || 0;
+        const h = el.offsetHeight || 0;
+        if ((h >= 1 && h <= 4.5 && w >= 4 && w <= 44) || (w >= 1 && w <= 4.5 && h >= 4 && h <= 44)) {
+          toRestore.push([el, 'bar']);
+        }
+      }
+      bars.clear();
+    }
+    // Pure WRITE phase: revert original inline paint on confirmed swatches/thin bars.
+    for (let i = 0; i < toRestore.length; i++) {
+      const el = toRestore[i][0];
+      const kind = toRestore[i][1];
+      if (kind === 'swatch') {
+        this._revertInlineProp(el, 'background-image');
+        this._revertInlineProp(el, 'background');
+      } else {
+        this._revertInlineProp(el, 'background-color');
+        this._revertInlineProp(el, 'background');
+        this._revertInlineProp(el, 'box-shadow');
+        this._revertInlineProp(el, '-webkit-box-shadow');
+      }
+    }
   },
 
   _isStackedDarkBarShadow(val) {
@@ -618,15 +654,18 @@ export const inlineStyleMethods = {
     this.lastStyleAttr.set(el, el.getAttribute('style') || '');
   },
 
-  _collectInvertBlendTargets(root, out) {
+  _collectInvertBlendTargets(root, out, styleMap = null) {
     if (!root || root.nodeType !== 1 || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
     const check = (node) => {
       if (!node || node.nodeType !== 1) return;
       const tag = node.tagName;
       if (tag === 'IMG' || tag === 'VIDEO' || tag === 'CANVAS') return;
       if (node.getAttribute('data-dl-blend-norm') === '1') return;
-      let cs;
-      try { cs = window.getComputedStyle(node); } catch { return; }
+      let cs = styleMap ? styleMap.get(node) : undefined;
+      if (cs === undefined) {
+        try { cs = window.getComputedStyle(node); } catch { return; }
+        if (styleMap && cs) styleMap.set(node, cs);
+      }
       if (cs && (cs.mixBlendMode === 'difference' || cs.mixBlendMode === 'exclusion')) out.push(node);
     };
     check(root);

@@ -1,5 +1,5 @@
 // Background MV3 visual bug capture inbox store (lazy-loaded).
-import { BUG_INBOX_KEY, hydrateBugInbox, appendBugCapture } from '../core/bug-capture-model.js';
+import { BUG_INBOX_KEY, hydrateBugInbox, appendBugCapture, pruneBugInboxForVersion } from '../core/bug-capture-model.js';
 import { getExtVersion, storageGetKeys, storageSetObj } from './storage.js';
 
 export async function getBugInbox() {
@@ -38,6 +38,24 @@ export async function deleteBugCapture(id) {
       items: inbox.items.filter((item) => item.id !== id),
     };
     await storageSetObj({ [BUG_INBOX_KEY]: next }, 'local');
+    return { ok: true, count: next.items.length };
+  } catch {
+    return { ok: false, count: 0 };
+  }
+}
+
+export async function pruneBugInboxOnUpdate() {
+  try {
+    const ver = getExtVersion();
+    let next = pruneBugInboxForVersion(await getBugInbox(), ver);
+    await storageSetObj({ [BUG_INBOX_KEY]: next }, 'local');
+    // A capture saved while the first prune was in flight may rewrite older items.
+    // Re-read and keep only the current version, including reports captured after the update.
+    const latest = await getBugInbox();
+    if (latest.items.some((it) => it.version !== ver) || latest.items.length !== next.items.length) {
+      next = pruneBugInboxForVersion(latest, ver);
+      await storageSetObj({ [BUG_INBOX_KEY]: next }, 'local');
+    }
     return { ok: true, count: next.items.length };
   } catch {
     return { ok: false, count: 0 };

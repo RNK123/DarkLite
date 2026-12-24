@@ -36,6 +36,7 @@ const NON_ACTIVE_DATA_STATES = new Set([
 const SUBTREE_OBSERVE_ATTRS = [
   'style', 'bgcolor', 'color', 'fill', 'stroke',
   'href', 'src', 'srcdoc', 'disabled', 'rel', 'media', 'class',
+  'data-dl-inv', 'data-dl-dim',
   ...VISIBILITY_WATCH_ATTRS, ...SELECTION_WATCH_ATTRS,
 ];
 const THEME_CLASS_HINT_RE = /(?:dark|light|night|day|theme|mode|scheme|dim|oled|amoled|contrast|skin-|cds--g|invert)/i;
@@ -492,6 +493,19 @@ export const domMethods = {
             continue;
           }
           if (!this.active || this.mode !== 'dynamic') continue;
+          if ((m.attributeName === 'data-dl-inv' || m.attributeName === 'data-dl-dim') && this.inlineEngine) {
+            if (el.getAttribute(m.attributeName) !== '1') {
+              const marker = m.attributeName;
+              const target = el;
+              const ie = this.inlineEngine;
+              const gen = this._teardownGen;
+              queueMicrotask(() => {
+                if (gen !== this._teardownGen || !this.active || this.mode !== 'dynamic') return;
+                ie.reapplyStrippedDlMarker(target, marker);
+              });
+            }
+            continue;
+          }
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(el)) continue;
           if (m.attributeName === 'style') this.inlineEngine.markExternalStyleMutation(el);
           if (m.attributeName === 'style' || m.attributeName === 'bgcolor' || m.attributeName === 'color' || m.attributeName === 'fill' || m.attributeName === 'stroke') {
@@ -510,6 +524,7 @@ export const domMethods = {
             if (ie.probedRemoteImgs) ie.probedRemoteImgs.delete(el);
             if (ie.probedBgSvgs) ie.probedBgSvgs.delete(el);
             if (el.getAttribute('data-dl-inv') === '1') el.removeAttribute('data-dl-inv');
+            if (typeof ie._dropInvertedRef === 'function') ie._dropInvertedRef(el);
             ie.checkImage(el);
           } else if (el.tagName === 'LINK' && (m.attributeName === 'href' || m.attributeName === 'disabled' || m.attributeName === 'rel' || m.attributeName === 'media')) {
             if (/\bstylesheet\b/i.test(el.getAttribute('rel') || '') && !el.disabled) {

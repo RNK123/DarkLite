@@ -2,7 +2,7 @@
 /**
  * One-command unified triage generator for DarkLite.
  * Merges:
- *   1. Live browser 1-click bug captures (`dlBugInbox` via read-bugs.mjs)
+ *   1. Live browser 1-click bug captures (`dlBugInbox` via read-bugs.mjs; pruned on extension update)
  *   2. Latest automated multi-site crawler results (`tests/e2e/audit-report/raw-results.json`)
  * into a single prioritized `tests/e2e/audit-report/TRIAGE.md` grouped by root-cause family.
  *

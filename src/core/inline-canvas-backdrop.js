@@ -3,10 +3,107 @@
 // inversion, and watches unpainted/hydrating canvases with bounded ResizeObserver + timers.
 
 import { parseColor } from './color-parse.js';
+import { relativeLuminance } from './color-math.js';
 
 const EXCLUDED_CANVAS_RE = /(?:^|[\s_-])(?:map|mapbox|mapboxgl|leaflet|gm-style|ol-viewport|cesium|deckgl|widget-scene-canvas|echarts|highcharts|plotly|recharts|chartjs|canvasjs|chart|webgl|three|pixi|phaser|unity|godot|babylon|konva|fabric|game|arcade|emulator|whiteboard|excalidraw|figma|tldraw|signature|pdf-viewer|pdfviewer)(?:$|[\s_-])/i;
+const CHART_CANVAS_RE = /(?:^|[\s_-])(?:echarts|highcharts|plotly|recharts|chartjs|chart-js|canvasjs|cherry-echarts|apexcharts)(?:$|[\s_-])/i;
 export const CANVAS_DARK_FILTER = 'invert(0.88) hue-rotate(180deg) brightness(0.85)';
 const CANVAS_RETRY_DELAYS = [120, 260, 450, 750, 1100, 1500];
+const CHART_PROBE_SIZE = 48;
+
+function hasChartJsSizeMonitor(el) {
+  const parent = el && el.parentElement;
+  if (!parent || typeof parent.querySelector !== 'function') return false;
+  try {
+    return !!parent.querySelector(':scope > .chartjs-size-monitor, :scope > .chartjs-render-monitor');
+  } catch {
+    return !!parent.querySelector('.chartjs-size-monitor, .chartjs-render-monitor');
+  }
+}
+
+export function isChartCanvas(el) {
+  if (!el || el.tagName !== 'CANVAS') return false;
+  if (el.hasAttribute('data-zr-dom-id') || el.hasAttribute('data-highcharts-chart')) return true;
+  if (hasChartJsSizeMonitor(el)) return true;
+  const selfSig =
+    (el.getAttribute('aria-label') || '') + ' ' +
+    (el.id || '') + ' ' +
+    (typeof el.className === 'string' ? el.className : '');
+  if (selfSig.trim() && CHART_CANVAS_RE.test(selfSig)) return true;
+  let cur = el.parentElement;
+  for (let d = 0; d < 8 && cur && cur.nodeType === 1 && cur.tagName !== 'BODY'; d++) {
+    if (cur.hasAttribute('data-highcharts-chart') || cur.hasAttribute('data-zr-dom-id')) return true;
+    const pSig =
+      (cur.getAttribute('aria-label') || '') + ' ' +
+      (cur.id || '') + ' ' +
+      (typeof cur.className === 'string' ? cur.className : '');
+    if (pSig.trim() && CHART_CANVAS_RE.test(pSig)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+/**
+ * Classify a downsampled chart canvas:
+ *   'unpainted' — retry later
+ *   'invert'    — light-theme chart ink/background that is unreadable on a dark page
+ *   'keep'      — already dark, photographic, or not a light-theme chart
+ */
+export function classifyChartCanvasPixels(data) {
+  if (!data || data.length < 16) return 'unpainted';
+  let transparent = 0;
+  let visible = 0;
+  let dark = 0;
+  let sumL = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a < 24) {
+      transparent++;
+      continue;
+    }
+    visible++;
+    const lum = relativeLuminance(data[i], data[i + 1], data[i + 2]);
+    sumL += lum;
+    if (lum < 0.30) dark++;
+  }
+  const total = transparent + visible;
+  if (total === 0 || visible < 4) return 'unpainted';
+  const visMean = sumL / visible;
+  const coverage = visible / total;
+  // Opaque light-theme chart (white/near-white plot background).
+  if (coverage >= 0.82 && visMean >= 0.45) return 'invert';
+  // Transparent / mostly transparent chart with dark or saturated series ink.
+  // Dark-theme charts draw light labels (high visMean) and are left alone.
+  if (coverage < 0.82 && visMean < 0.55 && (dark / visible >= 0.18 || visMean < 0.42)) return 'invert';
+  return 'keep';
+}
+
+export function sampleChartCanvas(engine, canvasEl) {
+  if (!engine || !canvasEl) return 'keep';
+  const nw = canvasEl.width;
+  const nh = canvasEl.height;
+  if (!nw || !nh) return 'unpainted';
+  try {
+    if (!engine.backdropCanvas) {
+      engine.backdropCanvas = document.createElement('canvas');
+      engine.backdropCanvas.width = CHART_PROBE_SIZE;
+      engine.backdropCanvas.height = CHART_PROBE_SIZE;
+      engine.backdropCtx = engine.backdropCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    const ctx = engine.backdropCtx;
+    if (!ctx) return 'keep';
+    if (engine.backdropCanvas.width !== CHART_PROBE_SIZE || engine.backdropCanvas.height !== CHART_PROBE_SIZE) {
+      engine.backdropCanvas.width = CHART_PROBE_SIZE;
+      engine.backdropCanvas.height = CHART_PROBE_SIZE;
+    }
+    ctx.clearRect(0, 0, CHART_PROBE_SIZE, CHART_PROBE_SIZE);
+    ctx.drawImage(canvasEl, 0, 0, CHART_PROBE_SIZE, CHART_PROBE_SIZE);
+    const data = ctx.getImageData(0, 0, CHART_PROBE_SIZE, CHART_PROBE_SIZE).data;
+    return classifyChartCanvasPixels(data);
+  } catch {
+    return 'keep';
+  }
+}
 
 export function isExcludedCanvasBackdrop(el) {
   if (!el) return true;

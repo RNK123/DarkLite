@@ -175,6 +175,21 @@ export function hydrateBugInbox(raw) {
   };
 }
 
+/**
+ * Drop captures from older extension versions after an update.
+ * Reports already tagged with `currentVersion` (captured after the update) are kept.
+ */
+export function pruneBugInboxForVersion(inbox, currentVersion) {
+  const cur = hydrateBugInbox(inbox);
+  const ver = typeof currentVersion === 'string' ? currentVersion.trim() : '';
+  const items = ver ? cur.items.filter((it) => it.version === ver) : [];
+  return {
+    version: 1,
+    updatedAt: Date.now(),
+    items,
+  };
+}
+
 export function appendBugCapture(inbox, rawEntry) {
   const cur = hydrateBugInbox(inbox);
   const entry = normalizeBugCapture(rawEntry);

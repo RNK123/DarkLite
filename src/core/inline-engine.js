@@ -190,6 +190,49 @@ export class InlineEngine {
   scanInvertedControls(root) { this._ensurePostPaintMixins(); return this.scanInvertedControls(root); }
   scanBrightBackdrops(root) { this._ensurePostPaintMixins(); return this.scanBrightBackdrops(root); }
 
+  _dropWeakRef(set, el) {
+    if (!set || !el) return;
+    for (const ref of set) {
+      const node = ref.deref();
+      if (!node || node === el) set.delete(ref);
+    }
+  }
+
+  /** Drop invert tracking when DarkLite itself removes `data-dl-inv`. */
+  _dropInvertedRef(el) {
+    this._dropWeakRef(this.invertedImgs, el);
+  }
+
+  /**
+   * Re-apply DarkLite invert/dim markers that page hydration stripped
+   * (e.g. Google Wiz `removeAttribute('data-dl-inv')` after first paint).
+   * Intentional DarkLite unmarks drop the tracking ref first, so they stay unmarked.
+   */
+  reapplyStrippedDlMarker(el, attr) {
+    if (!el || !el.isConnected || !this.transformer) return;
+    if (el.getAttribute(attr) === '1') return;
+    if (attr === 'data-dl-inv' && !this.smartIcons) return;
+    const set = attr === 'data-dl-dim' ? this.dimmedEls : this.invertedImgs;
+    if (!set) return;
+    for (const ref of set) {
+      if (ref.deref() !== el) continue;
+      el.setAttribute(attr, '1');
+      if (attr === 'data-dl-dim') {
+        const filt = el.style && el.style.getPropertyValue('filter');
+        if (!filt) {
+          if (this.checkedBackdropSig) this.checkedBackdropSig.delete(el);
+          if (typeof this.scheduleUiIconScan === 'function') this.scheduleUiIconScan(el.parentElement || el);
+        }
+      }
+      return;
+    }
+    if (attr === 'data-dl-inv' && el.tagName === 'IMG' && this.smartIcons && this.probedImgs && this.probedImgs.has(el)) {
+      this.probedImgs.delete(el);
+      if (this.probedBgSvgs) this.probedBgSvgs.delete(el);
+      this.checkImage(el);
+    }
+  }
+
   // Deduplicate and collapse sibling UI scan root bursts into shared parent containers
   _coalesceUiRoots(rawRoots) { return coalesceUiRoots(rawRoots); }
 

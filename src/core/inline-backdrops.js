@@ -133,7 +133,10 @@ export const inlineBackdropMethods = {
       }
       for (let k = 0; k < keepColorKids.length; k++) { keepColorKids[k].setAttribute('data-dl-keep-color', '1'); this.keepColorEls.add(new WeakRef(keepColorKids[k])); }
       if (blendTargets.length > 0) this._applyInvertBlendNorm(blendTargets);
-      if (t.getAttribute('data-dl-inv') === '1') t.removeAttribute('data-dl-inv');
+      if (t.getAttribute('data-dl-inv') === '1') {
+        t.removeAttribute('data-dl-inv');
+        this._dropInvertedRef(t);
+      }
       this._revertInlineProp(t, 'color');
       this._revertInlineProp(t, 'fill');
       this._revertInlineProp(t, 'stroke');
@@ -485,6 +488,9 @@ export const inlineBackdropMethods = {
         this.backdropCanvas.width = BACKDROP_PROBE_SIZE;
         this.backdropCanvas.height = BACKDROP_PROBE_SIZE;
         this.backdropCtx = this.backdropCanvas.getContext('2d', { willReadFrequently: true });
+      } else if (this.backdropCanvas.width !== BACKDROP_PROBE_SIZE || this.backdropCanvas.height !== BACKDROP_PROBE_SIZE) {
+        this.backdropCanvas.width = BACKDROP_PROBE_SIZE;
+        this.backdropCanvas.height = BACKDROP_PROBE_SIZE;
       }
       const ctx = this.backdropCtx;
       if (!ctx) return null;

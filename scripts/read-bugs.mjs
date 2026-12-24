@@ -3,6 +3,8 @@
  * Zero-dependency CLI Bug Inbox reader for DarkLite across Firefox, Brave, and Helium.
  * Reads `dlBugInbox` directly from browser extension storage.local, clusters captures
  * by root-cause family, and writes `tests/e2e/audit-report/BUG_INBOX.md` + `bug-inbox.json`.
+ * The extension prunes captures from older versions on `runtime.onInstalled` update;
+ * this CLI reads whatever reports remain in the live browser profile.
  *
  * Usage:
  *   node scripts/read-bugs.mjs [--browser=all|firefox|brave|helium] [--json] [--no-write]

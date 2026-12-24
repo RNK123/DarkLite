@@ -596,6 +596,7 @@ export const inlineUiIconMethods = {
     const isCurrentlyInv = el.getAttribute('data-dl-inv') === '1';
     if (isCurrentlyInv && !this._isOnDarkSurface(el, false, surfaceCache)) {
       el.removeAttribute('data-dl-inv');
+      this._dropInvertedRef(el);
       this.probedBgSvgs.delete(el);
     }
     if (bgImg && bgImg !== 'none') {
@@ -604,7 +605,10 @@ export const inlineUiIconMethods = {
         const rawUrl = urlMatch[1].trim();
         const prevSig = this.probedBgSvgs.get(el);
         if (prevSig !== rawUrl) {
-          if (el.getAttribute('data-dl-inv') === '1') el.removeAttribute('data-dl-inv');
+          if (el.getAttribute('data-dl-inv') === '1') {
+            el.removeAttribute('data-dl-inv');
+            this._dropInvertedRef(el);
+          }
           if (/^data:image\/svg\+xml/i.test(rawUrl)) {
             this.probedBgSvgs.set(el, rawUrl);
             if (this._isDarkMonochromeSvgDataUri(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
@@ -635,6 +639,7 @@ export const inlineUiIconMethods = {
     const isCurrentlyInv = svg.getAttribute('data-dl-inv') === '1';
     if (isCurrentlyInv && !this._isOnDarkSurface(svg, false, surfaceCache)) {
       svg.removeAttribute('data-dl-inv');
+      this._dropInvertedRef(svg);
       this.probedBgSvgs.delete(svg);
       return;
     }
@@ -647,7 +652,10 @@ export const inlineUiIconMethods = {
       const href = (uses[i].getAttribute('href') || uses[i].getAttribute('xlink:href') || '').trim();
       if (href && !href.startsWith('#')) {
         if (this.probedBgSvgs.get(svg) !== href) {
-          if (svg.getAttribute('data-dl-inv') === '1') svg.removeAttribute('data-dl-inv');
+          if (svg.getAttribute('data-dl-inv') === '1') {
+            svg.removeAttribute('data-dl-inv');
+            this._dropInvertedRef(svg);
+          }
           const hashIdx = href.indexOf('#');
           const baseUrl = hashIdx !== -1 ? href.slice(0, hashIdx) : href;
           const fragId = hashIdx !== -1 ? href.slice(hashIdx + 1) : '';

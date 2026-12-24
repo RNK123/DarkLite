@@ -1,7 +1,7 @@
 // Bright backdrop scanBrightBackdrops extracted helper
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
-import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isExcludedCanvasBackdrop, observeCanvasResize, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
+import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isChartCanvas, isExcludedCanvasBackdrop, observeCanvasResize, sampleChartCanvas, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
 
 const BACKDROP_BUDGET_MS = 12.0;
 const MAX_BACKDROP_CHECKS = 320;
@@ -20,6 +20,8 @@ export const inlineBackdropScanMethods = {
     const pendingDims = [];
     const pendingCanvasDarks = [];
     let checks = 0;
+
+    this.scanChartCanvases(scope);
 
     // (a), (b), (c): Positioned/stacked <img>, large decorative <svg>, and <canvas> backdrops
     const mediaNodes = [];
@@ -212,6 +214,38 @@ export const inlineBackdropScanMethods = {
 
     if (needsOrigTextCheck.length > 0) {
       this._evaluateOrigTextAndDim(needsOrigTextCheck);
+    }
+  },
+
+  /**
+   * Make light-theme chart canvases (ECharts/ZRender, Chart.js, Highcharts, …)
+   * readable on DarkLite's dark page. Decorative/WebGL/video canvases are ignored.
+   */
+  scanChartCanvases(scope) {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    const nodes = [];
+    if (scope.tagName === 'CANVAS') nodes.push(scope);
+    const found = scope.querySelectorAll('canvas');
+    for (let i = 0; i < found.length; i++) nodes.push(found[i]);
+    const limit = Math.min(nodes.length, 24);
+    for (let i = 0; i < limit; i++) {
+      const el = nodes[i];
+      if (!el || !el.isConnected || !isChartCanvas(el)) continue;
+      const sig = `${el.width}x${el.height}`;
+      if (el.getAttribute('data-dl-dim') === '1' && this.checkedBackdropSig.get(el) === sig) continue;
+      if (!el.getBoundingClientRect) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) continue;
+      const verdict = sampleChartCanvas(this, el);
+      if (verdict === 'unpainted') {
+        observeCanvasResize(this, el);
+        watchPendingCanvasBackdrop(this, el, el.parentElement || el);
+        continue;
+      }
+      this.checkedBackdropSig.set(el, sig);
+      if (verdict === 'invert') {
+        applyBackdropFilterClause(this, el, CANVAS_DARK_FILTER);
+      }
     }
   },
 };

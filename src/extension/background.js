@@ -13,7 +13,7 @@ import /*@lazy*/ { isDarkMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
 import /*@lazy*/ { ingestTelemetryEvent, ingestTelemetryUpdate, trackConfigUserSignals, recordBackgroundError, getTelemetryReport, clearTelemetry, flushTelemetryNow } from './bg-telemetry.js';
 import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
-import /*@lazy*/ { saveBugCapture, getBugInbox, deleteBugCapture, clearBugInbox } from './bg-bugs.js';
+import /*@lazy*/ { saveBugCapture, getBugInbox, deleteBugCapture, clearBugInbox, pruneBugInboxOnUpdate } from './bg-bugs.js';
 
 try {
   if (typeof globalThis.addEventListener === 'function') {
@@ -735,7 +735,10 @@ async function initBackground(hotInject = false) {
   }
 }
 
-api.runtime.onInstalled.addListener(async () => {
+api.runtime.onInstalled.addListener(async (details) => {
+  if (details && details.reason === 'update') {
+    await pruneBugInboxOnUpdate();
+  }
   const cfg = await storageGet();
   await storageSetLocalOnly(cfg);
   await syncScheduleAlarm(cfg);

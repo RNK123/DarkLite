@@ -1,6 +1,6 @@
 {
   "name": "darklite",
-  "version": "1.5.9",
+  "version": "1.5.10",
   "description": "Ultra-fast, lightweight dynamic dark mode browser extension (Chromium & Firefox MV3) using OKLab perceptual color transforms and CSSOM delta adoptedStyleSheets.",
   "type": "module",
   "private": true,

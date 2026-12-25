@@ -11,6 +11,8 @@ import {
   SUPPORTS_ADOPTED,
   isOwnedSheet,
   filterNonOwnedAdopted,
+  acquireAdoptedLock,
+  releaseAdoptedLock,
 } from './engine-sheet-utils.js';
 import { NON_SHADOW_TAGS } from './engine-dom.js';
 
@@ -60,12 +62,14 @@ export const shadowMethods = {
     if (this._shadowAdoptedOk && !this._usePageArray) {
       this._settingAdopted = true;
       this.win.__dlSettingAdopted = true;
+      acquireAdoptedLock(this.doc);
       try {
         sr.adoptedStyleSheets = sheets;
         return true;
       } catch {
         // Fall back to full _setAdopted (handles Firefox Xray / page Array)
       } finally {
+        releaseAdoptedLock(this.doc);
         this._settingAdopted = false;
         this.win.__dlSettingAdopted = false;
       }

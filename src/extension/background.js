@@ -8,9 +8,20 @@
 // 6. Toolbar icon & subtle status badge per tab, keyboard shortcuts, schedule alarm, optional `storage.sync`.
 
 import { mergeConfig, normalizeHost, hostMatchesPattern, isScheduleActive } from '../core/config.js';
-import { buildDynamicScriptRules, resolveSiteState } from '../core/site-rules.js';
+import { buildDynamicScriptRules } from '../core/site-rules.js';
+import {
+  MENU_TOGGLE_SITE,
+  MENU_TOGGLE_ELEMENT,
+  MENU_CAPTURE_BUG,
+  isInjectableTabUrl,
+  injectTab,
+  hotInjectMatchingTabs,
+  execTabScript,
+  syncContextMenus,
+  toggleSiteForTab,
+} from './bg-sync.js';
 import /*@lazy*/ { isDarkMonochromeRasterData } from '../core/raster-logo.js';
-import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang } from './storage.js';
+import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang, canonicalJson } from './storage.js';
 import /*@lazy*/ { ingestTelemetryEvent, ingestTelemetryUpdate, trackConfigUserSignals, recordBackgroundError, getTelemetryReport, clearTelemetry, flushTelemetryNow } from './bg-telemetry.js';
 import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
 import /*@lazy*/ { saveBugCapture, getBugInbox, deleteBugCapture, clearBugInbox, pruneBugInboxOnUpdate } from './bg-bugs.js';
@@ -39,9 +50,6 @@ const SCRIPT_ID_EARLY = 'dl-early-curtain';
 const SCRIPT_ID_HOOK = 'dl-page-hook';
 const SCRIPT_ID_CONTENT = 'dl-z-content';
 const LEGACY_SCRIPT_ID_CONTENT = 'dl-content';
-const MENU_TOGGLE_SITE = 'darklite-toggle-site';
-const MENU_TOGGLE_ELEMENT = 'darklite-toggle-element';
-const MENU_CAPTURE_BUG = 'darklite-capture-bug';
 
 // Tightly capped L1 RAM LRU caches (< 12 MB worst case)
 const MAX_RAW_ENTRIES = 80;
@@ -60,7 +68,6 @@ const inFlightImgProbes = new Map(); // probeKey -> Promise<object|null>
 
 let lastScriptSpecJson = '';
 let scriptSyncChain = Promise.resolve();
-let lastMenuLang = '';
 let lastScheduleActive = null;
 
 function isValidTabId(tabId) { return typeof tabId === 'number' && Number.isInteger(tabId) && tabId > 0; }
@@ -447,52 +454,7 @@ async function probeRemoteImage(msg) {
   return out;
 }
 
-// ---- Dynamic MV3 Content Script Registration & Hot-Injection ----
-
-function isInjectableTabUrl(url) {
-  if (!url || typeof url !== 'string') return false;
-  if (!/^https?:\/\//i.test(url)) return false;
-  // Never attempt injection on browser extension stores
-  if (/^https?:\/\/(?:chrome\.google\.com\/webstore|chromewebstore\.google\.com|addons\.mozilla\.org|microsoftedge\.microsoft\.com\/addons)\b/i.test(url)) {
-    return false;
-  }
-  return true;
-}
-
-async function injectTab(tabId) {
-  if (!isValidTabId(tabId) || !api.scripting || typeof api.scripting.executeScript !== 'function') return false;
-  try {
-    await api.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      files: ['page-hook.js'],
-      world: 'MAIN',
-    }).catch(() => {});
-    await api.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      files: ['content.js'],
-      world: 'ISOLATED',
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function hotInjectMatchingTabs(cfg) {
-  if (!cfg || !cfg.enabled || !api.tabs || !api.scripting) return;
-  try {
-    const tabs = await api.tabs.query({});
-    const tasks = [];
-    for (const tab of tabs) {
-      if (!tab || !tab.id || !isInjectableTabUrl(tab.url)) continue;
-      const host = normalizeHost(tab.url);
-      if (!host) continue;
-      const st = resolveSiteState(cfg, host);
-      if (st.active) tasks.push(injectTab(tab.id));
-    }
-    if (tasks.length > 0) await Promise.all(tasks);
-  } catch {}
-}
+// ---- Dynamic MV3 Content Script Registration ----
 
 function syncContentScripts(cfg, force = false) {
   if (!api.scripting || typeof api.scripting.registerContentScripts !== 'function') {
@@ -543,13 +505,10 @@ function syncContentScripts(cfg, force = false) {
     if (spec.excludeMatches.length > 0) {
       baseOpts.excludeMatches = spec.excludeMatches;
     } else if (hasExactScripts) {
-      // Explicitly clear any previous excludeMatches when updating atomically
       baseOpts.excludeMatches = [];
     }
 
-    // Register the tiny ~4 KB early-curtain.js separately from the 314 KB content.js bundle
-    // with IDs sorted alphabetically (`dl-early-curtain` < `dl-page-hook` < `dl-z-content`)
-    // so Chromium & Firefox always execute the anti-flash curtain before content.js at document_start.
+    // Register early-curtain.js separately from content.js with sorted IDs
     const scripts = [
       { id: SCRIPT_ID_EARLY, js: ['early-curtain.js'], world: 'ISOLATED', ...baseOpts },
       { id: SCRIPT_ID_HOOK, js: ['page-hook.js'], world: 'MAIN', ...baseOpts },
@@ -579,7 +538,6 @@ function syncContentScripts(cfg, force = false) {
       await applyScripts(scripts);
       lastScriptSpecJson = specJson;
     } catch {
-      // Fallback without `matchOriginAsFallback` if an older engine rejects it
       const fallbackScripts = scripts.map((s) => {
         const copy = { ...s };
         delete copy.matchOriginAsFallback;
@@ -622,77 +580,7 @@ async function syncScheduleAlarm(cfg) {
 
 // ---- Context Menus ----
 
-function execTabScript(tabId, file) {
-  if (!isValidTabId(tabId) || !api.scripting || typeof api.scripting.executeScript !== 'function') {
-    return Promise.resolve(false);
-  }
-  try {
-    return Promise.resolve(api.scripting.executeScript({ target: { tabId }, files: [file] })).then(() => true, () => false);
-  } catch {
-    return Promise.resolve(false);
-  }
-}
-
-function syncContextMenus(cfg) {
-  if (!api.contextMenus || typeof api.contextMenus.create !== 'function') return;
-  const lang = pickLang(cfg && cfg.language);
-  if (lang === lastMenuLang) return;
-  lastMenuLang = lang;
-  const isEn = lang === 'en';
-  try {
-    api.contextMenus.removeAll(() => {
-      if (api.runtime && api.runtime.lastError) { /* ignore */ }
-      try {
-        api.contextMenus.create({
-          id: MENU_TOGGLE_SITE,
-          title: isEn ? 'DarkLite: Toggle on this site' : 'DarkLite : Activer / désactiver sur ce site',
-          contexts: ['page', 'frame'],
-          documentUrlPatterns: ['http://*/*', 'https://*/*'],
-        });
-        api.contextMenus.create({
-          id: MENU_TOGGLE_ELEMENT,
-          title: isEn ? 'DarkLite: Invert / restore this element' : 'DarkLite : Inverser / restaurer cet élément',
-          contexts: ['image', 'page'],
-          documentUrlPatterns: ['http://*/*', 'https://*/*'],
-        });
-        api.contextMenus.create({
-          id: MENU_CAPTURE_BUG,
-          title: isEn ? 'DarkLite: Capture visual bug' : 'DarkLite : Signaler un bug visuel',
-          contexts: ['page', 'image', 'selection', 'link'],
-          documentUrlPatterns: ['http://*/*', 'https://*/*'],
-        });
-      } catch {}
-    });
-  } catch {}
-}
-
-async function toggleSiteForTab(tab) {
-  const host = tab && tab.url ? normalizeHost(tab.url) : '';
-  if (!host) return;
-  const cfg = await storageGet();
-  let becameEnabled = false;
-  const ov = cfg.siteOverrides[host];
-  if (ov && typeof ov.enabled === 'boolean') {
-    ov.enabled = !ov.enabled;
-    becameEnabled = ov.enabled;
-  } else if (cfg.listMode === 'include') {
-    const exists = cfg.includedSites.some((p) => hostMatchesPattern(host, p));
-    cfg.includedSites = exists
-      ? cfg.includedSites.filter((p) => !hostMatchesPattern(host, p))
-      : [...cfg.includedSites, host];
-    becameEnabled = !exists;
-  } else {
-    const exists = cfg.excludedSites.some((p) => hostMatchesPattern(host, p));
-    cfg.excludedSites = exists
-      ? cfg.excludedSites.filter((p) => !hostMatchesPattern(host, p))
-      : [...cfg.excludedSites, host];
-    becameEnabled = exists;
-  }
-  await storageSet(cfg);
-  if (becameEnabled && cfg.enabled && tab && tab.id) {
-    await injectTab(tab.id);
-  }
-}
+// ---- Context Menus & Tab Injection (extracted to bg-sync.js) ----
 
 if (api.contextMenus && api.contextMenus.onClicked) {
   api.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -782,7 +670,7 @@ api.storage.onChanged.addListener(async (changes, area) => {
     if (!localCfg.syncSettings) return;
     const remoteCfg = mergeConfig(changes[STORAGE_KEY].newValue);
     remoteCfg.syncSettings = true;
-    if (JSON.stringify(remoteCfg) !== JSON.stringify(localCfg)) {
+    if (canonicalJson(remoteCfg) !== canonicalJson(localCfg)) {
       await storageSetLocalOnly(remoteCfg);
     }
     return;

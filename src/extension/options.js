@@ -1,7 +1,7 @@
 // DarkLite full Options page controller.
 import { DEFAULT_CONFIG, mergeConfig, normalizeHost } from '../core/config.js';
 import { pickLang, applyI18n } from './i18n.js';
-import { api, storageGet, storageSet, storageGetRaw, sendRuntimeMessage } from './storage.js';
+import { api, storageGet, storageSet, storageGetRaw, sendRuntimeMessage, canonicalJson } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -400,7 +400,7 @@ async function init() {
     if (config.syncSettings) {
       // If remote sync already has settings and local is still default, offer nothing disruptive: push current local config cleanly
       const remote = await storageGetRaw('sync');
-      if (remote && typeof remote === 'object' && Object.keys(remote).length > 0 && JSON.stringify(mergeConfig(config)) === JSON.stringify(mergeConfig({ ...DEFAULT_CONFIG, syncSettings: true }))) {
+      if (remote && typeof remote === 'object' && Object.keys(remote).length > 0 && canonicalJson(mergeConfig(config)) === canonicalJson(mergeConfig({ ...DEFAULT_CONFIG, syncSettings: true }))) {
         config = mergeConfig({ ...remote, syncSettings: true });
         render();
       }

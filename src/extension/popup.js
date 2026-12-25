@@ -32,7 +32,7 @@ function sendPreview(cfg) {
   if (!activeTab || !activeTab.id) return;
   callWebExt(api.tabs.sendMessage, api.tabs, null, activeTab.id, { type: 'PREVIEW_CONFIG', config: cfg }).then((resp) => {
     if (resp) { tabState = resp; renderStatus(); renderPerf(); }
-  });
+  }).catch(() => {});
 }
 
 function flushPendingSave() {

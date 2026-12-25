@@ -1,7 +1,7 @@
 // Shared Chromium/Firefox MV3 storage helper with optional `storage.sync` mirroring.
 import { mergeConfig } from '../core/config.js';
 
-export const api = typeof browser !== 'undefined' ? browser : chrome;
+export const api = typeof browser !== 'undefined' ? browser : (typeof chrome !== 'undefined' ? chrome : null);
 export const STORAGE_KEY = 'darklite_config';
 export const ND_STORE_KEY = 'darklite_nd_v2';
 const SYNC_MAX_JSON_BYTES = 7600; // Safe margin below 8192-byte QUOTA_BYTES_PER_ITEM
@@ -86,6 +86,13 @@ export function getExtVersion() {
   } catch {
     return '';
   }
+}
+
+export function canonicalJson(val) {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return '[' + val.map(canonicalJson).join(',') + ']';
+  const keys = Object.keys(val).sort();
+  return '{' + keys.filter((k) => val[k] !== undefined).map((k) => JSON.stringify(k) + ':' + canonicalJson(val[k])).join(',') + '}';
 }
 
 export function pickLang(cfgLang) {

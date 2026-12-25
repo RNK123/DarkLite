@@ -8,11 +8,31 @@
     } catch { return false; }
   };
 
+  const ADOPTED_LOCK_ATTR = 'data-dl-adopted-lock';
+  const isAdoptedLocked = () => {
+    try {
+      if (window.__dlSettingAdopted) return true;
+      const rt = (typeof document !== 'undefined' && document) ? document.documentElement : null;
+      return !!(rt && rt.hasAttribute && rt.hasAttribute(ADOPTED_LOCK_ATTR));
+    } catch { return false; }
+  };
+
   function install() {
     if (window.__darkliteHooked) return;
     window.__darkliteHooked = true;
 
     const EVT = '__dl_hook__';
+    const ownedSheets = new WeakSet();
+    const isOwnedSheet = (s) => !!(s && (s.__dlOwned || ownedSheets.has(s)));
+    const recordOwnedFromAdopted = (val) => {
+      if (!isAdoptedLocked() || !val) return;
+      try {
+        for (let i = 0; i < val.length; i++) {
+          const s = val[i];
+          if (s && (typeof s === 'object' || typeof s === 'function')) ownedSheets.add(s);
+        }
+      } catch {}
+    };
     let queued = false;
     let forceDirty = false;
     let lastAppendSheet = null;
@@ -39,31 +59,35 @@
       let detachedHosts = null;
       let detachedTimer = 0;
       Element.prototype.attachShadow = function (init) {
+        let mode;
+        try { mode = init && init.mode; } catch { mode = undefined; }
         const root = origAttachShadow.call(this, init);
-        if (init && init.mode === 'open') {
-          const host = this;
-          queueMicrotask(() => {
-            if (isSkipped()) return;
-            if (host.isConnected) {
-              host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
-            } else {
-              if (!detachedHosts) detachedHosts = [];
-              detachedHosts.push(host);
-              if (!detachedTimer) {
-                detachedTimer = setTimeout(() => {
-                  detachedTimer = 0;
-                  const list = detachedHosts;
-                  detachedHosts = null;
-                  if (!list) return;
-                  for (let i = 0; i < list.length; i++) {
-                    if (list[i].isConnected) {
-                      list[i].dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
+        if (mode === 'open') {
+          try {
+            const host = this;
+            queueMicrotask(() => {
+              if (isSkipped()) return;
+              if (host.isConnected) {
+                host.dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
+              } else {
+                if (!detachedHosts) detachedHosts = [];
+                detachedHosts.push(host);
+                if (!detachedTimer) {
+                  detachedTimer = setTimeout(() => {
+                    detachedTimer = 0;
+                    const list = detachedHosts;
+                    detachedHosts = null;
+                    if (!list) return;
+                    for (let i = 0; i < list.length; i++) {
+                      if (list[i].isConnected) {
+                        list[i].dispatchEvent(new CustomEvent(EVT, { detail: 'shadow', bubbles: false, composed: true }));
+                      }
                     }
-                  }
-                }, 0);
+                  }, 0);
+                }
               }
-            }
-          });
+            });
+          } catch {}
         }
         return root;
       };
@@ -75,7 +99,7 @@
       const origInsert = proto.insertRule;
       if (typeof origInsert === 'function') {
         proto.insertRule = function (rule, index) {
-          if (this.__dlOwned) return origInsert.call(this, rule, index);
+          if (isOwnedSheet(this)) return origInsert.call(this, rule, index);
           const needCheck = !(queued && forceDirty);
           let len = 0;
           if (needCheck) {
@@ -105,7 +129,7 @@
       if (typeof origDelete === 'function') {
         proto.deleteRule = function (index) {
           const res = origDelete.call(this, index);
-          if (!this.__dlOwned) {
+          if (!isOwnedSheet(this)) {
             this.__dlVer = (this.__dlVer || 0) + 1;
             notifyCssom(true);
           }
@@ -117,7 +141,7 @@
       if (typeof origReplaceSync === 'function') {
         proto.replaceSync = function (text) {
           const res = origReplaceSync.call(this, text);
-          if (!this.__dlOwned) {
+          if (!isOwnedSheet(this)) {
             this.__dlVer = (this.__dlVer || 0) + 1;
             notifyCssom(true);
           }
@@ -130,7 +154,7 @@
         proto.replace = function (text) {
           const self = this;
           return origReplace.call(this, text).then((sheet) => {
-            if (!self.__dlOwned) {
+            if (!isOwnedSheet(self)) {
               self.__dlVer = (self.__dlVer || 0) + 1;
               notifyCssom(true);
             }
@@ -147,7 +171,7 @@
     const MUTATORS = ['push', 'pop', 'shift', 'unshift', 'splice'];
 
     function queueDocAdopted() {
-      if (isSkipped() || window.__dlSettingAdopted || docAdoptedQueued) return;
+      if (isSkipped() || isAdoptedLocked() || docAdoptedQueued) return;
       docAdoptedQueued = true;
       queueMicrotask(() => {
         docAdoptedQueued = false;
@@ -156,7 +180,7 @@
     }
 
     function queueShadowAdopted(sr) {
-      if (isSkipped() || window.__dlSettingAdopted || !sr || !sr.host || shadowAdoptedQueued.has(sr)) return;
+      if (isSkipped() || isAdoptedLocked() || !sr || !sr.host || shadowAdoptedQueued.has(sr)) return;
       shadowAdoptedQueued.add(sr);
       queueMicrotask(() => {
         shadowAdoptedQueued.delete(sr);
@@ -200,6 +224,7 @@
             return wrapAdoptedArray(arr, queueDocAdopted);
           },
           set(val) {
+            recordOwnedFromAdopted(val);
             docDesc.set.call(this, val);
             queueDocAdopted();
           },
@@ -219,6 +244,7 @@
             return wrapAdoptedArray(arr, () => queueShadowAdopted(sr));
           },
           set(val) {
+            recordOwnedFromAdopted(val);
             srDesc.set.call(this, val);
             queueShadowAdopted(this);
           },

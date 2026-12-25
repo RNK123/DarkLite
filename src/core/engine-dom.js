@@ -2,6 +2,7 @@
 // event handling, and urgent/batch pending flush attached to DarkLiteEngine.prototype.
 
 import { CURTAIN_ID } from './engine-sheet-utils.js';
+import { iframeMethods } from './engine-iframes.js';
 
 // Per WHATWG DOM spec, these HTML/SVG tags cannot legally host a ShadowRoot (skips C++ getter crossings!)
 export const NON_SHADOW_TAGS = new Set([
@@ -173,135 +174,8 @@ export const domMethods = {
     }
   },
 
-  // --- Same-origin `srcdoc` / `about:blank` iframe management ---
-
-  _checkIframe(iframe) {
-    if (!iframe || !this.active || this.mode !== 'dynamic') return;
-    if (!this.watchedIframes.has(iframe)) {
-      this.watchedIframes.add(iframe);
-      const gen = this._teardownGen;
-      const opts = this._listenerAbort ? { signal: this._listenerAbort.signal } : undefined;
-      iframe.addEventListener('load', () => {
-        if (gen === this._teardownGen && this.active && this.mode === 'dynamic') this._tryAttachIframe(iframe);
-      }, opts);
-    }
-    this._tryAttachIframe(iframe);
-  },
-
-  _unwatchEmptyIframeDoc(iframe) {
-    const mo = this.pendingIframeObservers && iframe ? this.pendingIframeObservers.get(iframe) : null;
-    if (mo) { try { mo.disconnect(); } catch {} this.pendingIframeObservers.delete(iframe); }
-  },
-
-  _isIframeDocWiped(child, curDoc) {
-    if (!child || !curDoc) return false;
-    if (child._lastDocEl && curDoc.documentElement && child._lastDocEl !== curDoc.documentElement) return true;
-    if (child.active && child.mode === 'dynamic') {
-      const primary = child.filterSheet || child.baseSheet;
-      if (primary) {
-        if (typeof primary.replaceSync === 'function' && child.useAdopted) {
-          const cur = curDoc.adoptedStyleSheets;
-          if (!cur || cur.length === 0) return true;
-        } else if (primary.nodeType === 1 && !primary.isConnected) {
-          return true;
-        }
-      }
-    }
-    return false;
-  },
-
-  _pruneDetachedIframes() {
-    for (const [f, obs] of this.pendingIframeObservers || []) {
-      if (!f.isConnected || this.childEngines.has(f)) { try { obs.disconnect(); } catch {} this.pendingIframeObservers.delete(f); }
-    }
-    for (const [frame, child] of this.childEngines || []) {
-      let staleDoc = false;
-      if (frame.isConnected) {
-        try {
-          const curDoc = frame.contentDocument;
-          if (curDoc && (curDoc !== child.doc || this._isIframeDocWiped(child, curDoc))) staleDoc = true;
-        } catch {}
-      }
-      if (!frame.isConnected || staleDoc) {
-        try { const cw = child.win; child.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
-        this.childEngines.delete(frame);
-        if (staleDoc && this.active && this.mode === 'dynamic') this._tryAttachIframe(frame);
-      }
-    }
-  },
-
-  _watchEmptyIframeDoc(iframe, idoc) {
-    if (!iframe || !idoc || !this.pendingIframeObservers || this.pendingIframeObservers.has(iframe) || typeof MutationObserver !== 'function') return;
-    if (this.pendingIframeObservers.size > 0) this._pruneDetachedIframes();
-    try {
-      const mo = new MutationObserver(() => {
-        if (!this.active || this.mode !== 'dynamic' || !iframe.isConnected || this.childEngines.has(iframe)) {
-          this._unwatchEmptyIframeDoc(iframe);
-          return;
-        }
-        const curDoc = iframe.contentDocument || idoc;
-        const hasContent =
-          (curDoc.body && (curDoc.body.childElementCount > 0 || (curDoc.body.textContent && curDoc.body.textContent.trim().length > 0))) ||
-          (curDoc.styleSheets && curDoc.styleSheets.length > 0);
-        if (hasContent) {
-          this._unwatchEmptyIframeDoc(iframe);
-          this._tryAttachIframe(iframe);
-        }
-      });
-      mo.observe(idoc, { childList: true, subtree: true });
-      this.pendingIframeObservers.set(iframe, mo);
-    } catch {}
-  },
-
-  _tryAttachIframe(iframe) {
-    if (!iframe || !iframe.isConnected) return;
-    const existing = this.childEngines.get(iframe);
-    if (existing) {
-      let curDoc = null;
-      try { curDoc = iframe.contentDocument; } catch { return; }
-      if (curDoc && existing.doc === curDoc && existing.win && existing.win.__darkliteStarted && !this._isIframeDocWiped(existing, curDoc)) return;
-      // Reused iframe swapped contentDocument or wiped via document.open()/write(): tear down stale child engine
-      try { const cw = existing.win; existing.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
-      this.childEngines.delete(iframe);
-    }
-    try {
-      const iwin = iframe.contentWindow;
-      const idoc = iframe.contentDocument;
-      if (!iwin || !idoc || iwin === this.win || iwin.__darkliteStarted) return;
-      const hasSrcdoc = iframe.hasAttribute('srcdoc');
-      const rawSrc = (iframe.getAttribute('src') || '').trim().toLowerCase();
-      const srcAttrIsBlank = !rawSrc || rawSrc === 'about:blank' || rawSrc.startsWith('about:blank#') ||
-        rawSrc.startsWith('about:blank?') || rawSrc.startsWith('about:srcdoc') || rawSrc.startsWith('javascript:');
-      const href = (iwin.location && iwin.location.href) || '';
-      const isBlankLike = !href || href === 'about:blank' || href.startsWith('about:srcdoc') || srcAttrIsBlank;
-      // Regular http(s) same-origin iframes run their own content script instance
-      if (!hasSrcdoc && !isBlankLike) return;
-      if (!idoc.documentElement) return;
-      const hasContent = hasSrcdoc ||
-        (idoc.body && (idoc.body.childElementCount > 0 || (idoc.body.textContent && idoc.body.textContent.trim().length > 0))) ||
-        (idoc.styleSheets && idoc.styleSheets.length > 0);
-      if (!hasContent) {
-        this._watchEmptyIframeDoc(iframe, idoc);
-        return;
-      }
-      this._unwatchEmptyIframeDoc(iframe);
-      iwin.__darkliteStarted = true;
-      const child = new this.constructor({
-        doc: idoc,
-        win: iwin,
-        host: this.host,
-        fetchCss: this.fetchCss,
-        cacheCompiledCss: this.cacheCompiledCss,
-        probeImage: this.probeImage,
-      });
-      this.childEngines.set(iframe, child);
-      child.applyEarlyCurtain(this.config);
-      child.start(this.config);
-      child._lastDocEl = idoc.documentElement;
-    } catch {
-      // Cross-origin iframe -> ignore silently
-    }
-  },
+  // --- Same-origin `srcdoc` / `about:blank` iframe management (extracted to engine-iframes.js) ---
+  ...iframeMethods,
 
   // --- MutationObserver & MAIN-world hook event handling ---
 

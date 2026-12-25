@@ -75,14 +75,14 @@ export function resolveSiteState(config, host, opts = {}) {
 
   // Exclude / Include list mode
   if (config.listMode === 'include') {
-    const matched = h && config.includedSites.some(p => hostMatchesPattern(h, p));
+    const matched = h && Array.isArray(config.includedSites) && config.includedSites.some(p => hostMatchesPattern(h, p));
     if (!matched) {
       return { active: false, reason: 'not-included', theme, override };
     }
     return { active: true, reason: 'site-included', theme, override };
   }
 
-  if (h && config.excludedSites.some(p => hostMatchesPattern(h, p))) {
+  if (h && Array.isArray(config.excludedSites) && config.excludedSites.some(p => hostMatchesPattern(h, p))) {
     return { active: false, reason: 'site-excluded', theme, override };
   }
 

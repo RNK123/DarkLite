@@ -3,7 +3,7 @@ import { DEFAULT_CONFIG, mergeConfig, normalizeHost } from '../core/config.js';
 import { resolveSiteState } from '../core/site-rules.js';
 import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
 import { api, STORAGE_KEY, ND_STORE_KEY, storageGet, storageGetKeys, storageSet, storageSetObj, sendRuntimeMessage } from './storage.js';
-import { sameSheet } from '../core/engine-sheet-utils.js';
+import { SUPPORTS_ADOPTED, acquireAdoptedLock, releaseAdoptedLock, sameSheet } from '../core/engine-sheet-utils.js';
 
 const ND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ND_MAX_ENTRIES = 250;
@@ -284,6 +284,7 @@ function clearBootCurtain() {
   if (typeof b.replaceSync === 'function' && 'adoptedStyleSheets' in document) {
     try {
       window.__dlSettingAdopted = true;
+      acquireAdoptedLock(document);
       const cur = document.adoptedStyleSheets;
       const next = [];
       if (cur) for (let i = 0; i < cur.length; i++) if (!sameSheet(cur[i], b)) next.push(cur[i]);
@@ -298,6 +299,7 @@ function clearBootCurtain() {
         }
       }
     } catch {} finally {
+      releaseAdoptedLock(document);
       window.__dlSettingAdopted = false;
     }
   } else if (b.parentNode) {
@@ -460,7 +462,9 @@ if (isHtmlDoc && !window.__darkliteStarted) {
           || (typeof CSSStyleSheet === 'function' && CSSStyleSheet);
         if (SC && 'adoptedStyleSheets' in document) {
           try {
-            const s = new SC();
+            let s;
+            try { s = new SC({ media: 'screen' }); } catch { s = new SC(); }
+            try { if (s.media && !s.media.mediaText) s.media.mediaText = 'screen'; } catch {}
             s.replaceSync(veilCss);
             try { s.__dlOwned = true; s.__dlCurtain = true; } catch {}
             const cur = document.adoptedStyleSheets;
@@ -468,6 +472,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
             if (cur) for (let i = 0; i < cur.length; i++) next.push(cur[i]);
             next.push(s);
             window.__dlSettingAdopted = true;
+            acquireAdoptedLock(document);
             try {
               try {
                 document.adoptedStyleSheets = next;
@@ -481,13 +486,17 @@ if (isHtmlDoc && !window.__darkliteStarted) {
                   if (document.adoptedStyleSheets && document.adoptedStyleSheets.length >= next.length) boot = s;
                 }
               }
-            } finally { window.__dlSettingAdopted = false; }
+            } finally {
+              releaseAdoptedLock(document);
+              window.__dlSettingAdopted = false;
+            }
           } catch {}
         }
         if (!boot) {
           try {
             const st = document.createElement('style');
             st.id = '__dl-boot-curtain';
+            st.media = 'screen';
             st.textContent = veilCss;
             root.appendChild(st);
             boot = st;

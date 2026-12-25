@@ -462,6 +462,9 @@ const sel='body *:not(img):not(video):not(picture):not(canvas):not(svg *)';
 const css='html,body{background-color:'+bg+'!important;color:'+fg+'!important;color-scheme:dark!important;transition:none!important;animation-duration:0s!important;}iframe{color-scheme:dark!important;}'+sel+','+sel+'::before,'+sel+'::after{background-color:'+bg+'!important;background-image:none!important;color:'+fg+'!important;border-color:rgba(128,128,128,.25)!important;box-shadow:none!important;transition:none!important;animation-duration:0s!important;}';
 const setAd=(arr)=>{
   window.__dlSettingAdopted=true;
+  const rt=d.documentElement;
+  let lk=0;
+  try{if(rt){lk=(parseInt(rt.getAttribute('data-dl-adopted-lock')||'0',10)||0)+1;rt.setAttribute('data-dl-adopted-lock',String(lk));}}catch{}
   try{
     d.adoptedStyleSheets=arr;
     if(arr.length>0&&d.adoptedStyleSheets&&d.adoptedStyleSheets.length<arr.length)return false;
@@ -478,7 +481,10 @@ const setAd=(arr)=>{
       }
     }catch{}
     return false;
-  }finally{window.__dlSettingAdopted=false;}
+  }finally{
+    try{if(rt){const n=(parseInt(rt.getAttribute('data-dl-adopted-lock')||'0',10)||0)-1;if(n>0)rt.setAttribute('data-dl-adopted-lock',String(n));else rt.removeAttribute('data-dl-adopted-lock');}}catch{}
+    window.__dlSettingAdopted=false;
+  }
 };
 let boot=null;
 const SC=(d.defaultView&&typeof d.defaultView.CSSStyleSheet==='function'&&d.defaultView.CSSStyleSheet)
@@ -486,7 +492,8 @@ const SC=(d.defaultView&&typeof d.defaultView.CSSStyleSheet==='function'&&d.defa
   ||(typeof CSSStyleSheet==='function'&&CSSStyleSheet);
 if(SC&&'adoptedStyleSheets' in d){
   try{
-    const s=new SC();
+    let s;try{s=new SC({media:'screen'});}catch{s=new SC();}
+    try{if(s.media&&!s.media.mediaText)s.media.mediaText='screen';}catch{}
     s.replaceSync(css);
     try{s.__dlOwned=true;s.__dlCurtain=true;}catch{}
     const cur=d.adoptedStyleSheets;
@@ -502,6 +509,7 @@ if(!boot){
     if(hostEl&&!d.getElementById('__darklite_curtain__')){
       const st=d.createElement('style');
       st.id='__darklite_curtain__';
+      st.media='screen';
       st.textContent=css;
       hostEl.appendChild(st);
       boot=st;

@@ -181,7 +181,10 @@ export class DarkLiteEngine {
     this._onWindowLoad = () => this._handleWindowLoad();
     this._onPageShow = (e) => { if (e && e.persisted && !this._destroyed && this.status !== 'disabled') this.applyConfig(this.config); };
     this._onSystemThemeChange = () => this.applyConfig(this.config);
-    this._mediaQuery = null;
+    this._onBeforePrint = () => this._suspendForPrint();
+    this._onAfterPrint = () => this._restoreFromPrint();
+    this._onPrintMediaChange = (e) => { if (e && e.matches) this._suspendForPrint(); else this._restoreFromPrint(); };
+    this._suspendedForPrint = false; this._fallbackIframeListeners = []; this._mediaQuery = null;
   }
 
   /**
@@ -192,14 +195,11 @@ export class DarkLiteEngine {
       this._mediaQuery = this.win.matchMedia('(prefers-color-scheme: dark)');
       try { this._mediaQuery.addEventListener('change', this._onSystemThemeChange); } catch {}
     }
+    this._attachPrintListeners();
     this.win.addEventListener(HOOK_EVENT, this._onHookEvent, true);
     this.win.addEventListener('pageshow', this._onPageShow);
-    if (this.doc.readyState === 'loading') {
-      this.doc.addEventListener('DOMContentLoaded', this._onDomReady, { once: true });
-    }
-    if (this.doc.readyState !== 'complete') {
-      this.win.addEventListener('load', this._onWindowLoad, { once: true });
-    }
+    if (this.doc.readyState === 'loading') this.doc.addEventListener('DOMContentLoaded', this._onDomReady, { once: true });
+    if (this.doc.readyState !== 'complete') this.win.addEventListener('load', this._onWindowLoad, { once: true });
     this.applyConfig(rawConfig);
   }
 
@@ -625,6 +625,7 @@ export class DarkLiteEngine {
       try { this._listenerAbort.abort(); } catch {}
       this._listenerAbort = typeof AbortController === 'function' ? new AbortController() : null;
     }
+    if (this._cleanupFallbackIframeListeners) this._cleanupFallbackIframeListeners();
     this.watchedIframes = new WeakSet();
     this.watchedLinks = new WeakSet();
     this._lastEarlyHintOk = null;
@@ -761,6 +762,7 @@ export class DarkLiteEngine {
     this._destroyed = true;
     clearTimeout(this.pendingDarkRecheck);
     this.disable('disabled', 'destroyed', false);
+    this._detachPrintListeners();
     this.win.removeEventListener(HOOK_EVENT, this._onHookEvent, true);
     this.win.removeEventListener('pageshow', this._onPageShow);
     this.doc.removeEventListener('DOMContentLoaded', this._onDomReady);

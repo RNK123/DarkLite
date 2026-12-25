@@ -134,7 +134,9 @@ export function hydrateTelemetry(raw, now = Date.now()) {
     }
   }
   if (raw.sites && typeof raw.sites === 'object') {
-    const entries = Object.entries(raw.sites).slice(0, MAX_SITES);
+    const entries = Object.entries(raw.sites)
+      .sort((a, b) => (Number(b[1]?.lastSeen) || 0) - (Number(a[1]?.lastSeen) || 0))
+      .slice(0, MAX_SITES);
     for (const [host, st] of entries) {
       if (host && st && typeof st === 'object') {
         base.sites[host] = {

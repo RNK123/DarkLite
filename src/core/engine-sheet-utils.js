@@ -111,13 +111,42 @@ export const SUPPORTS_ADOPTED = (() => {
   }
 })();
 
+export const ADOPTED_LOCK_ATTR = 'data-dl-adopted-lock';
+
+export function acquireAdoptedLock(doc) {
+  const rt = doc && doc.documentElement;
+  if (!rt || typeof rt.getAttribute !== 'function' || typeof rt.setAttribute !== 'function') return;
+  try {
+    const n = (parseInt(rt.getAttribute(ADOPTED_LOCK_ATTR) || '0', 10) || 0) + 1;
+    rt.setAttribute(ADOPTED_LOCK_ATTR, String(n));
+  } catch {}
+}
+
+export function releaseAdoptedLock(doc) {
+  const rt = doc && doc.documentElement;
+  if (!rt || typeof rt.getAttribute !== 'function') return;
+  try {
+    const n = (parseInt(rt.getAttribute(ADOPTED_LOCK_ATTR) || '0', 10) || 0) - 1;
+    if (n > 0) rt.setAttribute(ADOPTED_LOCK_ATTR, String(n));
+    else if (typeof rt.removeAttribute === 'function') rt.removeAttribute(ADOPTED_LOCK_ATTR);
+  } catch {}
+}
+
 export function makeStyleSheet(doc, css, tag = '', useAdopted = SUPPORTS_ADOPTED, win = null) {
   const isVeil = tag === 'curtain' || tag === 'veil';
   if (useAdopted) {
     try {
       const Ctor = getSheetCtor(doc, win);
       if (Ctor) {
-        const sheet = new Ctor();
+        let sheet;
+        try {
+          sheet = new Ctor({ media: 'screen' });
+        } catch {
+          sheet = new Ctor();
+        }
+        try {
+          if (sheet.media && !sheet.media.mediaText) sheet.media.mediaText = 'screen';
+        } catch {}
         registerOwnedSheet(sheet, isVeil);
         try { sheet.__dlTag = tag; } catch {}
         if (css) sheet.replaceSync(css);
@@ -126,6 +155,7 @@ export function makeStyleSheet(doc, css, tag = '', useAdopted = SUPPORTS_ADOPTED
     } catch {}
   }
   const el = doc.createElement('style');
+  el.media = 'screen';
   el.setAttribute('data-darklite', tag || 'delta');
   el.textContent = css || '';
   registerOwnedSheet(el, isVeil);

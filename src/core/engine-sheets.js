@@ -12,6 +12,8 @@ import {
   isOwnedSheet,
   sameSheet,
   readAdoptedCopy,
+  acquireAdoptedLock,
+  releaseAdoptedLock,
   makeStyleSheet,
   updateStyleSheet,
 } from './engine-sheet-utils.js';
@@ -53,6 +55,7 @@ export const sheetMethods = {
     if (!target) return false;
     this._settingAdopted = true;
     this.win.__dlSettingAdopted = true;
+    acquireAdoptedLock(this.doc);
     const writeArr = (usePage) => {
       let val = sheets;
       if (usePage) {
@@ -75,6 +78,7 @@ export const sheetMethods = {
       } catch {}
       return false;
     } finally {
+      releaseAdoptedLock(this.doc);
       this._settingAdopted = false;
       this.win.__dlSettingAdopted = false;
     }

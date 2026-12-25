@@ -197,6 +197,7 @@ export async function flushTelemetryNow() {
 export async function clearTelemetry() {
   clearTimeout(flushTimer);
   flushTimer = 0;
+  if (inFlightFlush) await inFlightFlush;
   dirty = false;
   pendingNormalWrites = 0;
   state = createEmptyTelemetry();

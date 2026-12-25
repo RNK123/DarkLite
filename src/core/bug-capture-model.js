@@ -39,6 +39,7 @@ function normalizePlainObj(obj, maxEntries, maxValLen) {
   let count = 0;
   for (const [k, v] of Object.entries(obj)) {
     if (count >= maxEntries) break;
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (v === undefined || v === null || v === '') continue;
     out[capStr(String(k), 64)] = capStr(String(v), maxValLen);
     count++;

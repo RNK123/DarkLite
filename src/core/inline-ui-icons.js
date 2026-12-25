@@ -18,6 +18,7 @@ const INDICATOR_DOT_SELECTOR =
   'div:empty[style*="background"],span:empty[style*="background"]';
 const REPEATING_PATTERN_GRAD_RE = /repeating-(?:conic|linear)-gradient\(/i;
 const GRAD_COLOR_TOKEN_RE = /rgba?\(\s*[^)]+\)|#[0-9a-f]{3,8}\b/gi;
+const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
 
 function liftDarkSwatchColor(r, g, b, a = 1) {
   const [L, oa, ob] = rgb255ToOklab(r, g, b);
@@ -219,6 +220,7 @@ export const inlineUiIconMethods = {
   scanUiIcons(root) {
     if (!this.smartIcons || !this.transformer) return;
     if (this.isVeilActive && this.isVeilActive()) return;
+    if (!this._markInverted && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
     if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
     const scope = root && root.nodeType === 9 ? root.body : root;
     const isShadow = scope && scope.nodeType === 11 && scope.host && scope.host.isConnected;
@@ -235,7 +237,6 @@ export const inlineUiIconMethods = {
       for (let i = 0; i < found.length; i++) containers.push(found[i]);
     }
 
-    const deadline = performance.now() + UI_ICON_BUDGET_MS;
     const visited = new Set();
     const surfaceCache = new Map();
     // Batch all DOM writes until the read phase completes (collapses N interleaved style recalcs to 1!)
@@ -263,8 +264,11 @@ export const inlineUiIconMethods = {
       }
     }
 
+    // Start the UI chrome deadline AFTER the accent-dot pass so an initial layout flush
+    // triggered by the first getBoundingClientRect() never starves button/nav icon lifting.
+    const deadline = performance.now() + UI_ICON_BUDGET_MS;
     for (let c = 0; c < containers.length; c++) {
-      if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) break;
+      if (c > 0 && (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline)) break;
       const box = containers[c];
       if (!box || !box.isConnected) continue;
 
@@ -436,9 +440,11 @@ export const inlineUiIconMethods = {
 
   _readPseudoBarTokens(el, isChromeSelf, surfaceCache, isSelectedTab = false) {
     const tokens = [];
+    const win = getElWin(el);
+    if (!win || typeof win.getComputedStyle !== 'function') return tokens;
     for (const [pName, bgTok, bdTok] of [['::before', 'before', 'before-bd'], ['::after', 'after', 'after-bd']]) {
       let pcs;
-      try { pcs = window.getComputedStyle(el, pName); } catch { continue; }
+      try { pcs = win.getComputedStyle(el, pName); } catch { continue; }
       if (!pcs || pcs.content === 'none' || pcs.content === 'normal') continue;
 
       const pw = parseFloat(pcs.width) || 0;
@@ -488,27 +494,36 @@ export const inlineUiIconMethods = {
 
   _flushPseudoBarBatch(batch, surfaceCache, writes) {
     if (!batch || batch.length === 0) return;
-    // Phase 1: strip all previously applied data-dl-pseudo-bar attributes in one batch
+    const live = [];
     for (let i = 0; i < batch.length; i++) {
-      batch[i].el.removeAttribute('data-dl-pseudo-bar');
+      const item = batch[i];
+      if (item && item.el && item.el.isConnected !== false) live.push(item);
+    }
+    if (live.length === 0) return;
+    // Phase 1: strip all previously applied data-dl-pseudo-bar attributes in one batch
+    for (let i = 0; i < live.length; i++) {
+      live[i].el.removeAttribute('data-dl-pseudo-bar');
     }
     // Phase 2: single read pass across all elements (at most 1 style recalc total)
-    const results = new Array(batch.length);
+    const results = new Array(live.length);
     try {
-      for (let i = 0; i < batch.length; i++) {
-        const item = batch[i];
+      for (let i = 0; i < live.length; i++) {
+        const item = live[i];
         results[i] = this._readPseudoBarTokens(item.el, item.isChromeSelf, surfaceCache, item.isSelectedTab);
       }
     } finally {
       // Phase 3: restore attributes in one write batch; changed items are queued for update
-      for (let i = 0; i < batch.length; i++) {
-        batch[i].el.setAttribute('data-dl-pseudo-bar', batch[i].prevAttr);
+      for (let i = 0; i < live.length; i++) {
+        if (live[i].el.isConnected !== false) {
+          live[i].el.setAttribute('data-dl-pseudo-bar', live[i].prevAttr);
+        }
       }
     }
-    for (let i = 0; i < batch.length; i++) {
+    for (let i = 0; i < live.length; i++) {
+      if (live[i].el.isConnected === false) continue;
       const tokens = results[i];
-      if (tokens && tokens.join(' ') !== batch[i].prevAttr) {
-        markUiPseudo(this, writes, batch[i].el, tokens, true);
+      if (tokens && tokens.join(' ') !== live[i].prevAttr) {
+        markUiPseudo(this, writes, live[i].el, tokens, true);
       }
     }
   },
@@ -731,6 +746,7 @@ export const inlineUiIconMethods = {
       if (!scs) continue;
 
       if (this._isDarkNeutralColor(scs.fill, 0.16, 36)) {
+        if (!this._isBackdropShape && typeof this._ensureSvgMixin === 'function') this._ensureSvgMixin();
         const isDarkBackdrop = sh.tagName.toLowerCase() === 'rect' && this._isBackdropShape(sh, svg);
         if (!isDarkBackdrop) {
           if (writes) writes.push([0, sh, 'fill', this.transformer.textCss, 'important']);

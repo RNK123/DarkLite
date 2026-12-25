@@ -735,6 +735,9 @@ export class DarkLiteEngine {
     this._lastVarGraphCss = '';
     this.themeHash = '';
     this.transformer = null;
+    this._suspendedForPrint = false;
+    this._savedInlineForPrint = false;
+    this._printSavedDataAttrs = null;
   }
 
   disable(newStatus = 'disabled', reason = 'disabled', keepRootWatcher = false) {

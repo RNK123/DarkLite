@@ -283,4 +283,43 @@ describe('Phase 2 CSS Compiler & Rendering antifragile regressions', () => {
     const base = buildBaseCss(tr, THEME);
     assert.ok(base.includes(':where(input::placeholder,textarea::placeholder){color:') && base.includes(';opacity:1;}'), `placeholder rule: ${base}`);
   });
+
+  it('18. VarGraph Rule #3 never lets body/:host delete :root and never prunes :host', () => {
+    const css1 = ':root { --bg: #ffffff; }\nbody { --bg: #ffffff; }\n:host { --bg: #ffffff; }\n.card { background-color: var(--bg); }';
+    const vg1 = new VarGraph();
+    compileCssText(css1, 1, tr, vg1);
+    const vcss1 = vg1.emitCss(tr);
+    assert.ok(/:root\{[^}]*--_dl-b-bg:/.test(vcss1), `:root missing --_dl-b-bg: ${vcss1}`);
+    assert.ok(/:host\{[^}]*--_dl-b-bg:/.test(vcss1), `:host missing --_dl-b-bg: ${vcss1}`);
+    assert.ok(!/body\{[^}]*--_dl-b-bg:/.test(vcss1), `body must not have --_dl-b-bg: ${vcss1}`);
+
+    const css2 = ':host { --bg2: #ffffff; }\n:root { --bg2: #ffffff; }\n.card { background-color: var(--bg2); }';
+    const vg2 = new VarGraph();
+    compileCssText(css2, 1, tr, vg2);
+    const vcss2 = vg2.emitCss(tr);
+    assert.ok(/:root\{[^}]*--_dl-b-bg2:/.test(vcss2), `:root missing --_dl-b-bg2: ${vcss2}`);
+    assert.ok(/:host\{[^}]*--_dl-b-bg2:/.test(vcss2), `:host missing --_dl-b-bg2: ${vcss2}`);
+  });
+
+  it('19. VarGraph isInvariantVar treats unknown, scoped, and wrapped vars as non-invariant', () => {
+    const css = ':root { --bg: var(--unknown-inline, #ffffff); --sc-bg: var(--scoped, #ffffff); --wr-bg: var(--wrapped, #ffffff); }\n.card { --scoped: #111111; }\n@media (min-width: 1px) { :root { --wrapped: #222222; } }\n.theme-light { --bg: var(--unknown-inline, #ffffff); --sc-bg: var(--scoped, #ffffff); --wr-bg: var(--wrapped, #ffffff); }\n.box { background-color: var(--bg); color: var(--sc-bg); border-color: var(--wr-bg); }';
+    const vg = new VarGraph();
+    compileCssText(css, 1, tr, vg);
+    const vcss = vg.emitCss(tr);
+    assert.ok(/\.theme-light[^{]*\{[^}]*--_dl-b-bg:/.test(vcss), `.theme-light missing --_dl-b-bg: ${vcss}`);
+    assert.ok(/\.theme-light[^{]*\{[^}]*--_dl-t-sc-bg:/.test(vcss), `.theme-light missing --_dl-t-sc-bg: ${vcss}`);
+    assert.ok(/\.theme-light[^{]*\{[^}]*--_dl-r-wr-bg:/.test(vcss), `.theme-light missing --_dl-r-wr-bg: ${vcss}`);
+  });
+
+  it('20. rewriteTripletVarInsideFn bails on relative hsl(from ...) colors without corrupting hue channel', () => {
+    const css = '.a { background-color: hsl(from var(--brand) calc(h + 10deg) s l); }\n.b { color: hsl(from var(--brand) var(--h-shift) s l); }';
+    const vg = new VarGraph();
+    const { css: out } = compileCssText(css, 1, tr, vg);
+    const vcss = vg.emitCss(tr);
+    const combined = out + '\n' + vcss;
+    assert.ok(combined.includes('calc(h + 10deg)'), `missing calc(h + 10deg): ${combined}`);
+    assert.ok(combined.includes('var(--h-shift)'), `missing var(--h-shift): ${combined}`);
+    assert.ok(!combined.includes('--_dl-hb-h-shift'), `must not include --_dl-hb-h-shift: ${combined}`);
+    assert.ok(!combined.includes('--_dl-ht-h-shift'), `must not include --_dl-ht-h-shift: ${combined}`);
+  });
 });

@@ -266,9 +266,39 @@ export const inlineUiIconMethods = {
 
     // Start the UI chrome deadline AFTER the accent-dot pass so an initial layout flush
     // triggered by the first getBoundingClientRect() never starves button/nav icon lifting.
+    this._scanUiContainers(scope, containers, 0, visited, surfaceCache, writes, pseudoBatch, checks, 0);
+
+    // (g) Empty dark circular indicator dots & chromatic swatches outside UI chrome
+    // (e.g. timeline bullets `w-3 h-3 rounded-full bg-brand-plum`, legend squares `w-4 h-4 bg-brand-yellow`).
+    // Give this pass its own bounded budget so heavy UI chrome scans never starve it!
+    this._scanDarkIndicatorDots(scope, surfaceCache, writes, performance.now() + 4.5, 0);
+
+    // Flush any layout-dependent legend swatches / thin bars deferred during inline style writes
+    if (typeof this._flushDeferredLayoutCandidates === 'function') {
+      this._flushDeferredLayoutCandidates();
+    }
+
+    // Flush batched DOM mutations in one write phase (zero interleaved style recalculations!)
+    this._flushUiWrites(writes);
+  },
+
+  _flushUiWrites(writes) {
+    for (let i = 0; i < writes.length; i++) {
+      const w = writes[i];
+      if (w[0] === 0) this._writeInlineProp(w[1], w[2], w[3], w[4]);
+      else if (w[0] === 1) this._markPseudoBar(w[1], w[2], w[3]);
+      else this._markInverted(w[1]);
+    }
+  },
+
+  _scanUiContainers(scope, containers, startIdx, visited, surfaceCache, writes, pseudoBatch, checks, _slice) {
     const deadline = performance.now() + UI_ICON_BUDGET_MS;
-    for (let c = 0; c < containers.length; c++) {
-      if (c > 0 && (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline)) break;
+    let resumeIdx = -1;
+    for (let c = startIdx; c < containers.length; c++) {
+      if (c > startIdx && (checks >= MAX_UI_ICON_CHECKS || (checks >= 2 && performance.now() >= deadline))) {
+        if (checks < MAX_UI_ICON_CHECKS) resumeIdx = c;
+        break;
+      }
       const box = containers[c];
       if (!box || !box.isConnected) continue;
 
@@ -291,8 +321,9 @@ export const inlineUiIconMethods = {
           continue;
         }
         if (overBudget) continue;
-        if (checks >= MAX_UI_ICON_CHECKS || performance.now() >= deadline) {
+        if (checks >= MAX_UI_ICON_CHECKS || (checks >= 2 && performance.now() >= deadline)) {
           overBudget = true;
+          if (checks < MAX_UI_ICON_CHECKS && resumeIdx === -1) resumeIdx = c;
           continue;
         }
         if (visited.has(el)) continue;
@@ -311,6 +342,7 @@ export const inlineUiIconMethods = {
         checks++;
         this._inspectUiChromeElement(el, false, surfaceCache, writes, pseudoBatch);
       }
+      if (overBudget) break;
     }
 
     // Batch re-evaluation of previously marked pseudo-bars: 1 strip pass -> 1 read pass -> 1 restore/update pass
@@ -318,22 +350,24 @@ export const inlineUiIconMethods = {
       this._flushPseudoBarBatch(pseudoBatch, surfaceCache, writes);
     }
 
-    // (g) Empty dark circular indicator dots & chromatic swatches outside UI chrome
-    // (e.g. timeline bullets `w-3 h-3 rounded-full bg-brand-plum`, legend squares `w-4 h-4 bg-brand-yellow`).
-    // Give this pass its own bounded budget so heavy UI chrome scans never starve it!
-    this._scanDarkIndicatorDots(scope, surfaceCache, writes, performance.now() + 4.5, 0);
-
-    // Flush any layout-dependent legend swatches / thin bars deferred during inline style writes
-    if (typeof this._flushDeferredLayoutCandidates === 'function') {
-      this._flushDeferredLayoutCandidates();
-    }
-
-    // Flush batched DOM mutations in one write phase (zero interleaved style recalculations!)
-    for (let i = 0; i < writes.length; i++) {
-      const w = writes[i];
-      if (w[0] === 0) this._writeInlineProp(w[1], w[2], w[3], w[4]);
-      else if (w[0] === 1) this._markPseudoBar(w[1], w[2], w[3]);
-      else this._markInverted(w[1]);
+    // If we yielded on frame time (not MAX_UI_ICON_CHECKS), resume remaining containers next frame
+    // so GC/layout stalls under load never permanently drop navbar/header icons.
+    const scopeAlive = scope && (scope.isConnected || (scope.nodeType === 11 && scope.host && scope.host.isConnected));
+    if (resumeIdx !== -1 && _slice < 4 && scopeAlive && typeof setTimeout === 'function') {
+      const gen = this._gen;
+      const sheetGen = this.sheetGen;
+      if (!this._dotScanTimers) this._dotScanTimers = new Set();
+      const tid = setTimeout(() => {
+        if (this._dotScanTimers) this._dotScanTimers.delete(tid);
+        const stillAlive = scope && (scope.isConnected || (scope.nodeType === 11 && scope.host && scope.host.isConnected));
+        if (this._gen !== gen || !stillAlive || !this.transformer) return;
+        const contWrites = [];
+        const contPseudo = [];
+        const nextCache = this.sheetGen === sheetGen ? surfaceCache : new Map();
+        this._scanUiContainers(scope, containers, resumeIdx, visited, nextCache, contWrites, contPseudo, checks, _slice + 1);
+        this._flushUiWrites(contWrites);
+      }, 16);
+      this._dotScanTimers.add(tid);
     }
   },
 

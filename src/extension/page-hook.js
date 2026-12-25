@@ -28,7 +28,7 @@
       if (!isAdoptedLocked() || !val) return;
       try {
         const prevLen = prev ? prev.length : 0;
-        if (val.length <= prevLen) return;
+        if (!val.length) return;
         let prevSet = null;
         if (prevLen > 0) {
           prevSet = new Set();

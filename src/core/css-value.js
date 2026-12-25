@@ -723,6 +723,7 @@ function rewriteLightnessChannel(tok, role, tripletRole, isHsl, transformer, onV
 }
 function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onVarUse, opts) {
   const trimmed = body.trim(), isHsl = fn === 'hsl' || fn === 'hsla';
+  if (FROM_REL_RE.test(trimmed)) return null;
   if (isHsl) {
     const cParts = splitTopLevel(trimmed, ',');
     if (cParts.length >= 3) {
@@ -732,7 +733,7 @@ function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onV
   }
   if (isHsl || fn === 'oklch' || fn === 'oklab') {
     const sParts = splitTopLevel(trimmed, '/'), wParts = splitWhitespaceTopLevel(sParts[0].trim());
-    if (wParts.length >= 3) {
+    if (wParts.length === 3) {
       const idx = isHsl ? 2 : 0, rwL = rewriteLightnessChannel(wParts[idx], role, tripletRole, isHsl, transformer, onVarUse);
       return rwL ? (wParts[idx] = rwL, wParts.join(' ') + (sParts.length > 1 ? ` / ${sParts.slice(1).join('/').trim()}` : '')) : null;
     }

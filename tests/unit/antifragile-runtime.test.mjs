@@ -573,3 +573,95 @@ test('DarkLiteEngine._teardownDynamic resets _suspendedForPrint, _savedInlineFor
   assert.equal(eng._savedInlineForPrint, false, 'disable() must reset _savedInlineForPrint');
   assert.equal(eng._printSavedDataAttrs, null, 'disable() must release _printSavedDataAttrs DOM refs');
 });
+
+test('page-hook.js records newly added DarkLite sheets on same-length and shrinking adoptedStyleSheets swaps', async () => {
+  const hookSrc = readFileSync(new URL('../../src/extension/page-hook.js', import.meta.url), 'utf8');
+  const events = [];
+  const docAttrs = new Map();
+  let docSheets = [];
+
+  class FakeCSSStyleSheet {
+    constructor() { this.rules = []; this.cssRules = this.rules; }
+    insertRule(r) { this.rules.push(r); return this.rules.length - 1; }
+    deleteRule(i) { this.rules.splice(i, 1); }
+    replaceSync(t) { this.rules = [t]; this.cssRules = this.rules; }
+  }
+  class FakeDocument {}
+  Object.defineProperty(FakeDocument.prototype, 'adoptedStyleSheets', {
+    configurable: true,
+    enumerable: true,
+    get() { return docSheets; },
+    set(v) { docSheets = v; },
+  });
+  class FakeShadowRoot {}
+
+  const doc = new FakeDocument();
+  doc.documentElement = {
+    hasAttribute: (k) => docAttrs.has(k),
+    getAttribute: (k) => (docAttrs.has(k) ? docAttrs.get(k) : null),
+    setAttribute: (k, v) => docAttrs.set(k, String(v)),
+    removeAttribute: (k) => docAttrs.delete(k),
+  };
+  const win = {
+    dispatchEvent: (ev) => events.push(ev.detail),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    __dlSettingAdopted: false,
+  };
+
+  const prevGlobals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    CSSStyleSheet: globalThis.CSSStyleSheet,
+    Document: globalThis.Document,
+    ShadowRoot: globalThis.ShadowRoot,
+    CustomEvent: globalThis.CustomEvent,
+    MutationObserver: globalThis.MutationObserver,
+  };
+  globalThis.window = win;
+  globalThis.document = doc;
+  globalThis.Element = class FakeElement { attachShadow() { return new FakeShadowRoot(); } };
+  globalThis.CSSStyleSheet = FakeCSSStyleSheet;
+  globalThis.Document = FakeDocument;
+  globalThis.ShadowRoot = FakeShadowRoot;
+  globalThis.CustomEvent = class CustomEvent { constructor(t, o) { this.type = t; this.detail = o && o.detail; } };
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+
+  try {
+    const fn = new Function('window', 'document', 'globalThis', hookSrc);
+    fn(win, doc, globalThis);
+
+    const pageSheet = new FakeCSSStyleSheet();
+    const veilSheet = new FakeCSSStyleSheet();
+    const baseSheet = new FakeCSSStyleSheet();
+    const swapSheet = new FakeCSSStyleSheet();
+
+    doc.adoptedStyleSheets = [pageSheet, veilSheet];
+    await new Promise((r) => setTimeout(r, 10));
+    events.length = 0;
+
+    docAttrs.set('data-dl-adopted-lock', '1');
+    doc.adoptedStyleSheets = [pageSheet, baseSheet];
+    doc.adoptedStyleSheets = [swapSheet];
+    docAttrs.delete('data-dl-adopted-lock');
+
+    baseSheet.insertRule('a{}');
+    swapSheet.insertRule('b{}');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(events.length, 0, 'DarkLite-owned sheets must stay suppressed');
+
+    pageSheet.insertRule('p{}');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(events.length >= 1, 'page-owned sheet insert must notify');
+  } finally {
+    globalThis.window = prevGlobals.window;
+    globalThis.document = prevGlobals.document;
+    globalThis.Element = prevGlobals.Element;
+    globalThis.CSSStyleSheet = prevGlobals.CSSStyleSheet;
+    globalThis.Document = prevGlobals.Document;
+    globalThis.ShadowRoot = prevGlobals.ShadowRoot;
+    globalThis.CustomEvent = prevGlobals.CustomEvent;
+    globalThis.MutationObserver = prevGlobals.MutationObserver;
+  }
+});

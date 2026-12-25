@@ -72,6 +72,8 @@ function extractWrappedDeps(raw, selfName) {
   return wrappedDeps;
 }
 const ROOT_SEL_RE = /^(?::root|html|body|:host)(?:\s*,\s*(?::root|html|body|:host))*$/i;
+const DOC_ROOT_SEL_RE = /^(?::root|html)(?:\s*,\s*(?::root|html))*$/i;
+const HOST_SEL_RE = /(?:^|,)\s*:host\b/i;
 const SCALAR_L_MASK = ROLE.HSL_BG | ROLE.HSL_TEXT | ROLE.HSL_BORDER | ROLE.HSL_SHADOW
   | ROLE.OKLCH_BG | ROLE.OKLCH_TEXT | ROLE.OKLCH_BORDER | ROLE.OKLCH_SHADOW;
 const WRAPPED_ROLES = [
@@ -371,7 +373,13 @@ export class VarGraph {
       const cached = invariantMemo.get(varName);
       if (cached !== undefined) return cached;
       const dList = this.defs.get(varName);
-      if (!dList || dList.length <= 1) { invariantMemo.set(varName, true); return true; }
+      if (!dList || dList.length === 0) { invariantMemo.set(varName, false); return false; }
+      if (dList.length === 1) {
+        const d0 = dList[0];
+        const inv = d0.wrappers.length === 0 && /^(?::root|html)$/i.test(d0.selector.trim());
+        invariantMemo.set(varName, inv);
+        return inv;
+      }
       let rootRaw = null;
       const lastByGKey = new Map();
       for (let i = 0; i < dList.length; i++) {
@@ -388,7 +396,14 @@ export class VarGraph {
       invariantMemo.set(varName, inv);
       return inv;
     };
-    const hasOnlyInvariantDeps = (rawStr) => {
+    const hasOnlyInvariantDeps = (varName, rawStr) => {
+      const depSet = this.deps.get(varName);
+      if (depSet && depSet.size > 0) {
+        for (const dep of depSet) {
+          if (!isInvariantVar(dep)) return false;
+        }
+        return true;
+      }
       if (rawStr.indexOf('var(') === -1) return true;
       VAR_DEP_RE.lastIndex = 0;
       let vm;
@@ -510,7 +525,7 @@ export class VarGraph {
           if (mBit[k] !== bit || mVal[k] === null) continue;
           const def = list[mDef[k]];
           if (!mReset[k] && mVal[k] !== def.raw.trim()) anyChanged = true;
-          if (!mReset[k] && def.wrappers.length === 0 && ROOT_SEL_RE.test(def.selector.trim())) rootK = k;
+          if (!mReset[k] && def.wrappers.length === 0 && DOC_ROOT_SEL_RE.test(def.selector.trim())) rootK = k;
         }
         if (!anyChanged && (bit & SCALAR_L_MASK) !== 0) {
           for (let k = 0; k < mLen; k++) if (mBit[k] === bit) mVal[k] = null;
@@ -542,14 +557,14 @@ export class VarGraph {
           const rootVal = mVal[rootK];
           const rootDef = list[mDef[rootK]];
           const rootImp = rootDef.important;
-          if (hasOnlyInvariantDeps(rootDef.raw)) {
+          if (hasOnlyInvariantDeps(name, rootDef.raw)) {
             let allSame = true;
             for (let k = 0; k < mLen; k++) {
               if (mBit[k] !== bit || mVal[k] === null) continue;
               if (mVal[k] !== rootVal || list[mDef[k]].important !== rootImp) { allSame = false; break; }
             }
             if (allSame) {
-              for (let k = 0; k < mLen; k++) if (mBit[k] === bit && k !== rootK) mVal[k] = null;
+              for (let k = 0; k < mLen; k++) if (mBit[k] === bit && k !== rootK && !HOST_SEL_RE.test(list[mDef[k]].selector)) mVal[k] = null;
             }
           }
         }

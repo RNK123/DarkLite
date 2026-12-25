@@ -55,6 +55,7 @@ function makeMockEl(tag, opts = {}) {
     style: {
       setProperty(p, v) { styleMap.set(p, v); },
       getPropertyValue(p) { return styleMap.get(p) || ''; },
+      getPropertyPriority() { return ''; },
       removeProperty(p) { styleMap.delete(p); },
     },
   };
@@ -515,4 +516,217 @@ test('visual-audit covers time-budget, 4-side borders, SVG <text>, dark SVG <img
   } finally {
     performance.now = origNow;
   }
+});
+
+test('P0 regression: fresh InlineEngine.processElement/processSync on inline-styled SVG does not throw before _ensureSvgMixin', async () => {
+  const { InlineEngine: FreshInlineEngine } = await import(`../../src/core/inline-engine.js?p0-svg=${Date.now()}`);
+  const transformer = new ThemeTransformer({ mode: 'dark' });
+  const eng = new FreshInlineEngine(transformer, null, { smartIcons: true });
+
+  const svg = makeMockEl('svg', {
+    attrs: { style: 'color: #111111; fill: #111111;', width: '20', height: '20' },
+    rect: { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 },
+  });
+  svg.tagName = 'svg';
+  svg.namespaceURI = 'http://www.w3.org/2000/svg';
+  svg.ownerSVGElement = null;
+  svg.style.setProperty('color', '#111111');
+  svg.style.setProperty('fill', '#111111');
+  svg.style[0] = 'color';
+  svg.style[1] = 'fill';
+  Object.defineProperty(svg.style, 'length', { value: 2, configurable: true });
+
+  assert.doesNotThrow(() => eng.processElement(svg));
+  assert.doesNotThrow(() => eng.processSync([svg], 5));
+  assert.equal(typeof eng._classifySvg, 'function', '_ensureSvgMixin must have been installed by _processInlineStyle');
+  const writtenFill = svg.style.getPropertyValue('fill');
+  assert.ok(writtenFill && writtenFill !== '#111111', `expected dark SVG inline fill to be lifted, got ${writtenFill}`);
+});
+
+test('fresh InlineEngine.scanUiIcons ensures logo & svg mixins before inspecting SVG shapes', async () => {
+  const { InlineEngine: FreshInlineEngine } = await import(`../../src/core/inline-engine.js?p0-ui=${Date.now()}`);
+  const transformer = new ThemeTransformer({ mode: 'dark' });
+  const eng = new FreshInlineEngine(transformer, null, { smartIcons: true });
+
+  // Pre-install only post-paint mixins via scanInvertedControls to verify scanUiIcons still ensures logo & svg mixins
+  eng._ensurePostPaintMixins();
+
+  const btn = makeMockEl('button', {
+    rect: { left: 0, top: 0, right: 120, bottom: 36, width: 120, height: 36 },
+  });
+  const svg = makeMockEl('svg', {
+    parentElement: btn,
+    rect: { left: 10, top: 9, right: 28, bottom: 27, width: 18, height: 18 },
+  });
+  svg.tagName = 'svg';
+  svg.namespaceURI = 'http://www.w3.org/2000/svg';
+  const rectEl = makeMockEl('rect', {
+    parentElement: svg,
+    rect: { left: 10, top: 11, right: 28, bottom: 13, width: 18, height: 2 },
+  });
+  rectEl.tagName = 'rect';
+  rectEl.namespaceURI = 'http://www.w3.org/2000/svg';
+  svg.querySelectorAll = () => [rectEl];
+  btn.children = [svg];
+  btn.querySelectorAll = () => [svg];
+
+  const root = makeMockEl('body', { children: [btn] });
+  root.getElementsByTagName = () => [];
+  root.querySelectorAll = () => [btn];
+
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    getComputedStyle: (el) => {
+      if (el === btn) return { backgroundColor: 'rgb(24, 26, 27)', visibility: 'visible', opacity: '1' };
+      if (el === rectEl) return { fill: 'rgb(0, 0, 0)', stroke: 'none', strokeWidth: '0', visibility: 'visible', opacity: '1' };
+      return { backgroundColor: 'rgba(0, 0, 0, 0)', visibility: 'visible', opacity: '1' };
+    },
+  };
+  try {
+    assert.doesNotThrow(() => eng.scanUiIcons(root));
+    assert.equal(rectEl.style.getPropertyValue('fill'), transformer.textCss);
+  } finally {
+    globalThis.window = prevWin;
+  }
+});
+
+test('Tailwind-split 3-bar span is lifted by scanUiIcons even after slow initial layout flush', () => {
+  const transformer = new ThemeTransformer({ mode: 'dark' });
+  const eng = new InlineEngine(transformer, null, { smartIcons: true });
+
+  const btn = makeMockEl('button', {
+    id: 'btnTwSplit',
+    className: 'cat-btn',
+    rect: { left: 0, top: 0, right: 110, bottom: 36, width: 110, height: 36 },
+  });
+  const stack = makeMockEl('span', {
+    className: 'tw-stack',
+    parentElement: btn,
+    rect: { left: 10, top: 10, right: 28, bottom: 24, width: 18, height: 14 },
+  });
+  const bar1 = makeMockEl('span', {
+    id: 'twBar1',
+    className: 'tw-block tw-w-4 tw-h-05 tw-bg-black',
+    parentElement: stack,
+    rect: { left: 10, top: 10, right: 28, bottom: 12, width: 18, height: 2 },
+  });
+  stack.children = [bar1];
+  btn.children = [stack];
+  btn.querySelectorAll = () => [stack, bar1];
+
+  const root = makeMockEl('body', { children: [btn] });
+  let fakeNow = 100;
+  let firstLayoutDone = false;
+  const origBarRect = bar1.getBoundingClientRect;
+  bar1.getBoundingClientRect = () => {
+    // Simulate a 15ms initial layout flush triggered during the accent-dot pass
+    if (!firstLayoutDone) { firstLayoutDone = true; fakeNow += 15; }
+    return origBarRect();
+  };
+  root.getElementsByTagName = (t) => (t === 'span' ? [bar1] : []);
+  root.querySelectorAll = () => [btn];
+
+  const prevWin = globalThis.window;
+  const origNow = performance.now.bind(performance);
+  performance.now = () => fakeNow;
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    getComputedStyle: (el, pseudo) => {
+      if (pseudo) return { content: 'none' };
+      if (el === btn) return { backgroundColor: 'rgb(28, 30, 32)', visibility: 'visible', opacity: '1' };
+      if (el === bar1) return { backgroundColor: 'rgb(0, 0, 0)', borderRadius: '0px', boxShadow: 'none', visibility: 'visible', opacity: '1' };
+      return { backgroundColor: 'rgba(0, 0, 0, 0)', visibility: 'visible', opacity: '1' };
+    },
+  };
+  try {
+    eng.scanUiIcons(root);
+    assert.equal(bar1.style.getPropertyValue('background-color'), transformer.textCss, 'twBar1 must be lifted to bright text color');
+  } finally {
+    performance.now = origNow;
+    globalThis.window = prevWin;
+  }
+});
+
+test('_readPseudoBarTokens uses element ownerDocument.defaultView and _flushPseudoBarBatch skips detached nodes', () => {
+  const transformer = new ThemeTransformer({ mode: 'dark' });
+  const eng = new InlineEngine(transformer, null, { smartIcons: true });
+  eng._ensurePostPaintMixins();
+
+  let frameCsCalled = 0;
+  const frameWin = {
+    getComputedStyle: (_el, pseudo) => {
+      frameCsCalled++;
+      if (pseudo === '::before') {
+        return { content: '""', width: '18px', height: '2px', backgroundColor: 'rgb(0, 0, 0)', borderRadius: '0px', maskImage: 'none' };
+      }
+      return { content: 'none' };
+    },
+  };
+  const liveEl = makeMockEl('span', { attrs: { 'data-dl-pseudo-bar': 'before' } });
+  liveEl.ownerDocument = { defaultView: frameWin };
+  liveEl.isConnected = true;
+
+  const detachedEl = makeMockEl('span', { attrs: { 'data-dl-pseudo-bar': 'before' } });
+  detachedEl.isConnected = false;
+  let detachedMutated = false;
+  detachedEl.removeAttribute = () => { detachedMutated = true; };
+  detachedEl.setAttribute = () => { detachedMutated = true; };
+
+  eng._isOnDarkSurface = () => true;
+  const writes = [];
+  eng._flushPseudoBarBatch(
+    [
+      { el: detachedEl, isChromeSelf: false, isSelectedTab: false, prevAttr: 'before' },
+      { el: liveEl, isChromeSelf: false, isSelectedTab: false, prevAttr: 'before' },
+    ],
+    new Map(),
+    writes
+  );
+
+  assert.equal(detachedMutated, false, 'detached element must not be mutated by _flushPseudoBarBatch');
+  assert.ok(frameCsCalled >= 1, '_readPseudoBarTokens must use el.ownerDocument.defaultView.getComputedStyle');
+});
+
+test('visual-audit does not falsely flag dark-on-dark-text for faint gradient over photo (overMedia)', () => {
+  const html = makeMockEl('html', { rect: { left: 0, top: 0, right: 1280, bottom: 820, width: 1280, height: 820 } });
+  const body = makeMockEl('body', { parentElement: html, rect: { left: 0, top: 0, right: 1280, bottom: 820, width: 1280, height: 820 } });
+  const img = makeMockEl('img', { parentElement: body, rect: { left: 0, top: 0, right: 400, bottom: 240, width: 400, height: 240 } });
+  const title = makeMockEl('h3', {
+    id: 'photo-title',
+    parentElement: body,
+    textContent: 'Overlay headline on photo',
+    rect: { left: 20, top: 180, right: 320, bottom: 210, width: 300, height: 30 },
+  });
+  const base = {
+    display: 'block', visibility: 'visible', opacity: '1', filter: 'none', overflow: 'visible',
+    backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', color: 'rgb(232, 230, 227)',
+    fontSize: '18px', fontWeight: '600', boxShadow: 'none', textShadow: 'none',
+    borderTopStyle: 'none', borderRightStyle: 'none', borderBottomStyle: 'none', borderLeftStyle: 'none',
+    borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px', borderLeftWidth: '0px',
+    borderTopColor: 'rgba(0,0,0,0)', borderRightColor: 'rgba(0,0,0,0)', borderBottomColor: 'rgba(0,0,0,0)', borderLeftColor: 'rgba(0,0,0,0)',
+  };
+  const map = new Map([
+    [html, { ...base, backgroundColor: 'rgb(20, 22, 24)' }],
+    [body, { ...base, backgroundColor: 'rgb(20, 22, 24)' }],
+    [img, { ...base }],
+    [title, { ...base, backgroundImage: 'linear-gradient(rgba(0,0,0,0.0), rgba(0,0,0,0.3))', color: 'rgb(18, 18, 18)' }],
+  ]);
+  body.querySelectorAll = (sel) => (sel === '*' ? [img, title] : []);
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 820,
+    getComputedStyle: (el, p) => (p ? { content: 'none', display: 'none' } : (map.get(el) || base)),
+  };
+  const doc = {
+    documentElement: html,
+    body,
+    defaultView: win,
+    location: { href: 'https://example.test/', hostname: 'example.test' },
+    querySelectorAll: () => [],
+  };
+  const report = runVisualAudit(doc, { maxMs: 2500 });
+  assert.equal(report.byPattern['dark-on-dark-text'] || 0, 0, 'semi-transparent gradient over photo must stay overMedia');
 });

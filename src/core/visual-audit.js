@@ -305,6 +305,7 @@ export function runVisualAudit(doc = document, options = {}) {
     let inactiveSubtree = false;
     let overBgImage = false;
     let hasGradient = false;
+    let hasOpaqueGradient = false;
     let hasSolidOwnBg = false;
     let clippedOut = false;
     let cur = el;
@@ -354,7 +355,10 @@ export function runVisualAudit(doc = document, options = {}) {
             if (gCol && gCol[3] > 0.05) {
               targetLayers.push({ color: gCol, isGradient: true, el: cur });
               hasGradient = true;
-              if (cur === el && gCol[3] >= 0.75) hasSolidOwnBg = true;
+              if (gCol[3] >= 0.75) {
+                hasOpaqueGradient = true;
+                if (cur === el) hasSolidOwnBg = true;
+              }
             }
           }
         }
@@ -435,6 +439,7 @@ export function runVisualAudit(doc = document, options = {}) {
       renderedBgLum: relativeLuminance(renderedBg[0], renderedBg[1], renderedBg[2]),
       overMedia,
       hasGradient,
+      hasOpaqueGradient,
     };
   };
 
@@ -629,7 +634,7 @@ export function runVisualAudit(doc = document, options = {}) {
       if (fontSize >= 8) {
         checkedText++;
         const ctx = getVisualContext(el);
-        if (ctx.visible && (!ctx.overMedia || ctx.hasGradient) && !ctx.inactiveSubtree && ctx.opacity >= 0.55) {
+        if (ctx.visible && (!ctx.overMedia || ctx.hasOpaqueGradient) && !ctx.inactiveSubtree && ctx.opacity >= 0.55) {
           const isSvgText = (tag === 'TEXT' || tag === 'TSPAN') && (el.namespaceURI === 'http://www.w3.org/2000/svg' || (el.closest && !!el.closest('svg')));
           const fgCol = parseColor(isSvgText && cs.fill && cs.fill !== 'none' ? cs.fill : cs.color);
           if (fgCol && fgCol[3] > 0.1) {

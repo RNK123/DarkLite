@@ -382,3 +382,194 @@ test('bg-telemetry clearTelemetry awaits inFlightFlush before resetting and writ
   assert.equal(Object.keys(finalStore.sites || {}).length, 0);
   assert.equal((finalStore.recentErrors || []).length, 0);
 });
+
+test('page-hook.js does not poison pre-existing page-owned adoptedStyleSheets when DarkLite appends its sheets', async () => {
+  const hookSrc = readFileSync(new URL('../../src/extension/page-hook.js', import.meta.url), 'utf8');
+  const events = [];
+  const docAttrs = new Map();
+  let docSheets = [];
+  let srSheets = [];
+
+  class FakeCSSStyleSheet {
+    constructor(name) { this.name = name; this.rules = []; }
+    insertRule(r) { this.rules.push(r); return this.rules.length - 1; }
+    deleteRule(i) { this.rules.splice(i, 1); }
+    replaceSync(t) { this.rules = [t]; }
+  }
+  class FakeDocument {}
+  Object.defineProperty(FakeDocument.prototype, 'adoptedStyleSheets', {
+    configurable: true,
+    enumerable: true,
+    get() { return docSheets; },
+    set(v) { docSheets = v; },
+  });
+  class FakeShadowRoot {}
+  Object.defineProperty(FakeShadowRoot.prototype, 'adoptedStyleSheets', {
+    configurable: true,
+    enumerable: true,
+    get() { return srSheets; },
+    set(v) { srSheets = v; },
+  });
+
+  const doc = new FakeDocument();
+  doc.documentElement = {
+    getAttribute: (k) => (docAttrs.has(k) ? docAttrs.get(k) : null),
+    hasAttribute: (k) => docAttrs.has(k),
+    setAttribute: (k, v) => docAttrs.set(k, String(v)),
+    removeAttribute: (k) => docAttrs.delete(k),
+  };
+  const sr = new FakeShadowRoot();
+  const win = {
+    dispatchEvent: (ev) => events.push(ev.detail),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  runInNewContext(hookSrc, {
+    window: win,
+    document: doc,
+    Document: FakeDocument,
+    ShadowRoot: FakeShadowRoot,
+    Element: class FakeElement { attachShadow() { return sr; } },
+    CSSStyleSheet: FakeCSSStyleSheet,
+    CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
+    MutationObserver: class { observe() {} disconnect() {} },
+    queueMicrotask,
+    WeakSet,
+    WeakMap,
+    Set,
+    Proxy,
+    Reflect,
+    Object,
+  });
+
+  // Pre-existing page-owned sheet on document and shadowRoot
+  const pageDocSheet = new FakeCSSStyleSheet('page-doc');
+  const dlDocSheet = new FakeCSSStyleSheet('dl-doc');
+  doc.adoptedStyleSheets = [pageDocSheet];
+  const pageSrSheet = new FakeCSSStyleSheet('page-sr');
+  const dlSrSheet = new FakeCSSStyleSheet('dl-sr');
+  sr.adoptedStyleSheets = [pageSrSheet];
+  await new Promise((r) => setTimeout(r, 10));
+  events.length = 0;
+
+  // DarkLite appends its own sheets under data-dl-adopted-lock
+  acquireAdoptedLock(doc);
+  doc.adoptedStyleSheets = [pageDocSheet, dlDocSheet];
+  sr.adoptedStyleSheets = [pageSrSheet, dlSrSheet];
+  releaseAdoptedLock(doc);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, 0, 'locked DarkLite adoptedStyleSheets writes must stay suppressed');
+
+  // DarkLite's newly added sheets MUST be suppressed on insertRule
+  dlDocSheet.insertRule('a{color:#fff}');
+  dlSrSheet.insertRule('a{color:#fff}');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(events.length, 0, 'DarkLite-owned sheets must remain suppressed on insertRule');
+
+  // Pre-existing page-owned sheets MUST STILL trigger cssom notifications!
+  pageDocSheet.insertRule('.btn{background:#fff}');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(events.includes('cssom'), 'page-owned doc sheet must retain insertRule cssom notifications');
+
+  events.length = 0;
+  pageSrSheet.insertRule('.chip{background:#eee}');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(events.includes('cssom'), 'page-owned shadow sheet must retain insertRule cssom notifications');
+});
+
+test('engine-sheets stamps data-dl-scope and passes scopeAttr to compileCssText for inline <style> @scope', async () => {
+  const doc = createMockDoc();
+  doc.getElementById = () => null;
+  const win = {
+    location: { href: 'https://example.test/', origin: 'https://example.test' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const eng = new DarkLiteEngine({ doc, win });
+  eng._ensureSheetMixin();
+  const { ThemeTransformer } = await import('../../src/core/color-math.js');
+  eng.transformer = new ThemeTransformer({ mode: 'dark' });
+  eng.themeHash = eng.transformer.hash;
+  eng.active = true;
+  eng.mode = 'dynamic';
+
+  const parentAttrs = new Map();
+  const section = {
+    tagName: 'SECTION',
+    getAttribute: (k) => (parentAttrs.has(k) ? parentAttrs.get(k) : null),
+    setAttribute: (k, v) => parentAttrs.set(k, String(v)),
+  };
+  const filler = Array.from({ length: 45 }, (_, i) => `.pad-${i}{background:#ffffff;color:#111111;border-color:#cccccc;}`).join('\n');
+  const rawCss = `${filler}\n@scope { .scoped-card { background: #ffffff; color: #111111; } }\n${'/*pad*/'.repeat(300)}`;
+  assert.ok(rawCss.length >= 4096, 'fixture CSS must enter >= 4 KB streaming text path');
+
+  const owner = { tagName: 'STYLE', parentElement: section, textContent: rawCss };
+  const fakeRules = Array.from({ length: 46 }, () => ({}));
+  const srcSheet = {
+    ownerNode: owner,
+    href: null,
+    disabled: false,
+    media: { mediaText: '' },
+    cssRules: fakeRules,
+  };
+  const entry = {
+    id: 7,
+    src: srcSheet,
+    href: '',
+    ruleCount: -1,
+    _baseRuleCount: -1,
+    textHash: '',
+    _reusedHash: '',
+    _reusedRuleCount: -1,
+    _rethemePlan: null,
+    css: '',
+    deltaSheet: null,
+    appendSheet: null,
+    appendCss: '',
+    appendBytes: 0,
+    appendRuleCount: 0,
+    scopeAttr: '',
+    crossOrigin: false,
+    cached: false,
+    stats: null,
+  };
+  const opts = { smartIcons: true, seen: {}, isSubframe: false, forcedColors: false };
+  eng._compileEntry(entry, opts);
+
+  assert.equal(parentAttrs.get('data-dl-scope'), 's7', 'parent element must be stamped with data-dl-scope');
+  assert.equal(entry.scopeAttr, 'data-dl-scope="s7"', 'entry.scopeAttr must be cached');
+  assert.ok(entry.css.includes('@scope ([data-dl-scope="s7"])'), `compiled CSS must preserve scoped @scope block, got: ${entry.css.slice(-240)}`);
+});
+
+test('DarkLiteEngine._teardownDynamic resets _suspendedForPrint, _savedInlineForPrint, and _printSavedDataAttrs', () => {
+  const doc = createMockDoc();
+  doc.getElementById = () => null;
+  const win = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const eng = new DarkLiteEngine({ doc, win });
+  eng.active = true;
+  eng.mode = 'dynamic';
+  const el = {
+    attrs: new Map([['data-dl-inv', '1']]),
+    hasAttribute(k) { return this.attrs.has(k); },
+    getAttribute(k) { return this.attrs.get(k); },
+    removeAttribute(k) { this.attrs.delete(k); },
+    setAttribute(k, v) { this.attrs.set(k, v); },
+    isConnected: true,
+  };
+  doc.querySelectorAll = () => [el];
+  eng.inlineEngine = { restoreAll: () => {} };
+
+  eng._suspendForPrint();
+  assert.equal(eng._suspendedForPrint, true);
+  assert.equal(eng._savedInlineForPrint, true);
+  assert.ok(Array.isArray(eng._printSavedDataAttrs) && eng._printSavedDataAttrs.length === 1);
+
+  eng.disable('disabled', 'user-disabled', false);
+  assert.equal(eng._suspendedForPrint, false, 'disable() must reset _suspendedForPrint');
+  assert.equal(eng._savedInlineForPrint, false, 'disable() must reset _savedInlineForPrint');
+  assert.equal(eng._printSavedDataAttrs, null, 'disable() must release _printSavedDataAttrs DOM refs');
+});

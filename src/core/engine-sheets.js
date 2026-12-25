@@ -323,6 +323,7 @@ export const sheetMethods = {
           appendCss: '',
           appendBytes: 0,
           appendRuleCount: 0,
+          scopeAttr: '',
           importSheets: [],
           firstLayer: '',
           crossOrigin: false,
@@ -542,6 +543,21 @@ export const sheetMethods = {
         }
       }
 
+      const resolveScopeAttr = (raw) => {
+        if (entry.scopeAttr) return entry.scopeAttr;
+        if (!owner || owner.tagName !== 'STYLE' || !raw || raw.indexOf('@scope') === -1) return '';
+        const p = owner.parentElement;
+        if (!p || p.tagName === 'HEAD' || p.tagName === 'HTML') return '';
+        let sid = p.getAttribute && p.getAttribute('data-dl-scope');
+        if (!sid && typeof p.setAttribute === 'function') {
+          sid = `s${entry.id}`;
+          p.setAttribute('data-dl-scope', sid);
+        }
+        if (!sid) return '';
+        entry.scopeAttr = `data-dl-scope="${sid}"`;
+        return entry.scopeAttr;
+      };
+
       // High-speed pure-JS streaming path for medium/large inline <style> sheets (>= 40 rules & >= 4 KB)
       // Small sheets (< 40 rules or < 4 KB) compile via direct CSSOM without initializing css-text-parser or hashing!
       let res;
@@ -553,14 +569,18 @@ export const sheetMethods = {
             const plan = entry._rethemePlan;
             if (plan.varDefs && plan.varDefs.length > 0) this.varGraph.importSheetDefs(entry.id, plan.varDefs);
             if (!entry.textHash && entry._reusedHash) entry.textHash = entry._reusedHash;
-            res = compileCssText('', entry.id, this.transformer, this.varGraph, opts, this.win.location.href, plan);
+            const planOpts = entry.scopeAttr ? { ...opts, scopeAttr: entry.scopeAttr } : opts;
+            res = compileCssText('', entry.id, this.transformer, this.varGraph, planOpts, this.win.location.href, plan);
             entry._baseRuleCount = newLen;
             usedText = true;
           } else {
             const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
             if (rawText.length >= 4096) {
               if (!entry.textHash) entry.textHash = (!styleTextChanged && entry._reusedHash) || hashString(rawText);
-              const textOpts = rawText.length >= 65536 ? { ...opts, recordFlatPlan: true } : opts;
+              const scopeAttr = resolveScopeAttr(rawText);
+              const textOpts = (rawText.length >= 65536 || scopeAttr)
+                ? { ...opts, ...(rawText.length >= 65536 ? { recordFlatPlan: true } : null), ...(scopeAttr ? { scopeAttr } : null) }
+                : opts;
               res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, textOpts, this.win.location.href, null);
               entry._baseRuleCount = newLen;
               usedText = true;
@@ -584,7 +604,9 @@ export const sheetMethods = {
             const rawText = preReadStyleText !== null ? preReadStyleText : (owner.textContent || '');
             if (rawText) {
               this.varGraph.clearSheet(entry.id);
-              res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, opts, this.win.location.href, null);
+              const scopeAttr = resolveScopeAttr(rawText);
+              const fallbackOpts = scopeAttr ? { ...opts, scopeAttr } : opts;
+              res = compileCssText(rawText, entry.id, this.transformer, this.varGraph, fallbackOpts, this.win.location.href, null);
               entry._baseRuleCount = newLen;
             }
           } else if (src.href && !entry.lossyFallbackRequested && this.fetchCss) {

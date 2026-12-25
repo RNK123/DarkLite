@@ -212,6 +212,7 @@ export const inlineStyleMethods = {
     const isSvgText = isSvg && (tagLower === 'text' || tagLower === 'tspan');
     const inSvgMaskOrClip = isSvg && !!(el.closest && el.closest('mask,clipPath'));
     const svgRoot = isSvg ? (el.ownerSVGElement || (tagLower === 'svg' ? el : null)) : null;
+    if (isSvg && !this._classifySvg && typeof this._ensureSvgMixin === 'function') this._ensureSvgMixin();
     const svgKind = svgRoot ? this._classifySvg(svgRoot) : '';
 
     let isMaskIcon = false;

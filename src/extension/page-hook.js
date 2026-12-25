@@ -24,12 +24,21 @@
     const EVT = '__dl_hook__';
     const ownedSheets = new WeakSet();
     const isOwnedSheet = (s) => !!(s && (s.__dlOwned || ownedSheets.has(s)));
-    const recordOwnedFromAdopted = (val) => {
+    const recordOwnedFromAdopted = (val, prev) => {
       if (!isAdoptedLocked() || !val) return;
       try {
+        const prevLen = prev ? prev.length : 0;
+        if (val.length <= prevLen) return;
+        let prevSet = null;
+        if (prevLen > 0) {
+          prevSet = new Set();
+          for (let i = 0; i < prevLen; i++) prevSet.add(prev[i]);
+        }
         for (let i = 0; i < val.length; i++) {
           const s = val[i];
-          if (s && (typeof s === 'object' || typeof s === 'function')) ownedSheets.add(s);
+          if (!s || (typeof s !== 'object' && typeof s !== 'function')) continue;
+          if (prevSet && prevSet.has(s)) continue;
+          ownedSheets.add(s);
         }
       } catch {}
     };
@@ -224,7 +233,8 @@
             return wrapAdoptedArray(arr, queueDocAdopted);
           },
           set(val) {
-            recordOwnedFromAdopted(val);
+            const prev = docDesc.get ? docDesc.get.call(this) : null;
+            recordOwnedFromAdopted(val, prev);
             docDesc.set.call(this, val);
             queueDocAdopted();
           },
@@ -244,7 +254,8 @@
             return wrapAdoptedArray(arr, () => queueShadowAdopted(sr));
           },
           set(val) {
-            recordOwnedFromAdopted(val);
+            const prev = srDesc.get ? srDesc.get.call(this) : null;
+            recordOwnedFromAdopted(val, prev);
             srDesc.set.call(this, val);
             queueShadowAdopted(this);
           },

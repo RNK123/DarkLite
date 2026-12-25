@@ -15,11 +15,16 @@ const AUTO_ARIA_ID_RE =
 const INV_NON_COLOR_UTIL_RE =
   /^(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][trblxy]?-(?:\d+(?:\.\d+)?|px|auto)|relative|(?:[^:\s]*:)*(?:before|after):\S+)$/;
 const HAS_COLOR_STYLE_RE = /background|color/i;
+const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
 
 export const inlineControlHelperMethods = {
   _isEligibleInvControl(el, vw) {
     if (!el || !el.isConnected || el.nodeType !== 1) return null;
     if (INV_CTRL_EXCLUDED_TAGS.has(el.tagName)) return null;
+    if (el.disabled || (el.hasAttribute && (el.hasAttribute('disabled') || el.hasAttribute('readonly') || el.hasAttribute('popover')))) return null;
+    if ((el.getAttribute('aria-disabled') || '').trim().toLowerCase() === 'true') return null;
+    const ce = el.getAttribute && el.getAttribute('contenteditable');
+    if (el.isContentEditable || (ce !== null && ce !== undefined && ce.toLowerCase() !== 'false')) return null;
     const role = (el.getAttribute('role') || '').trim().toLowerCase();
     if (role && INV_CTRL_EXCLUDED_ROLES.has(role)) return null;
     const hint = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '');
@@ -121,8 +126,10 @@ export const inlineControlHelperMethods = {
     if (hasText || typeof el.querySelector !== 'function') return base;
     const svg = el.querySelector('svg');
     if (!svg) return base;
+    const win = getElWin(el);
+    if (!win || typeof win.getComputedStyle !== 'function') return base;
     let svgColor = '';
-    try { svgColor = window.getComputedStyle(svg).color || ''; } catch {}
+    try { svgColor = win.getComputedStyle(svg).color || ''; } catch {}
     const shape = typeof svg.querySelector === 'function'
       ? svg.querySelector('path,rect,circle,ellipse,polygon,polyline,line')
       : null;
@@ -130,7 +137,7 @@ export const inlineControlHelperMethods = {
     let sf = '';
     let ss = '';
     try {
-      const pcs = window.getComputedStyle(shape);
+      const pcs = win.getComputedStyle(shape);
       sf = pcs.fill || '';
       ss = pcs.stroke || '';
     } catch {}

@@ -790,13 +790,15 @@ export class InlineEngine {
     if (this.imgObserver) { this.imgObserver.disconnect(); this.imgObserver = null; }
     if (this.canvasObserver) { this.canvasObserver.disconnect(); this.canvasObserver = null; }
     if (this.canvasIntersectObserver) { this.canvasIntersectObserver.disconnect(); this.canvasIntersectObserver = null; }
-    for (const tid of this.canvasTimers) clearTimeout(tid);
+    if (this._observedCanvasSet) this._observedCanvasSet.clear();
+    if (this._corsTaintedLogoUrls) this._corsTaintedLogoUrls.clear();
+    this.canvasTimers.forEach(clearTimeout);
     this.canvasTimers.clear();
+    if (this._dotScanTimers) { this._dotScanTimers.forEach(clearTimeout); this._dotScanTimers.clear(); }
     this.observedCanvases = new WeakSet();
     this.observedIntersectCanvases = new WeakSet();
     this.pendingCanvases = new WeakSet();
     this.canvasRetryCount = new WeakMap();
-
     for (const ref of this.touchedRefs) {
       const el = ref.deref();
       if (!el) continue;

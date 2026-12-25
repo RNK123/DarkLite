@@ -83,7 +83,11 @@ export const inlineSvgMethods = {
     const ah = hAttr && !hAttr.endsWith('%') ? parseFloat(hAttr) : 0;
     if (aw > 0 && ah > 0) return { w: aw, h: ah };
     if (!this.svgSizeCache) this.svgSizeCache = new WeakMap();
-    const key = wAttr + '|' + hAttr;
+    const styleAttr = svgRoot.getAttribute('style') || '';
+    const clsAttr = typeof svgRoot.className === 'string' ? svgRoot.className : (svgRoot.getAttribute('class') || '');
+    const win = (svgRoot.ownerDocument && svgRoot.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
+    const vpKey = win ? `${win.innerWidth || 0}x${win.innerHeight || 0}` : '';
+    const key = `${wAttr}|${hAttr}|${styleAttr}|${clsAttr}|${this.sheetGen || 0}|${this._svgLayoutEpoch || 0}|${vpKey}`;
     const cached = this.svgSizeCache.get(svgRoot);
     if (cached && cached.key === key) return cached.size;
     const rect = svgRoot.getBoundingClientRect ? svgRoot.getBoundingClientRect() : null;

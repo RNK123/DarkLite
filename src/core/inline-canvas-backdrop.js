@@ -142,16 +142,40 @@ export function isExcludedCanvasBackdrop(el) {
   return false;
 }
 
+export function pruneObservedCanvases(engine) {
+  if (!engine || !engine._observedCanvasSet || engine._observedCanvasSet.size === 0) return;
+  for (const el of engine._observedCanvasSet) {
+    if (!el || !el.isConnected || el.getAttribute('data-dl-dim') === '1') {
+      if (engine.canvasObserver && el) {
+        try { engine.canvasObserver.unobserve(el); } catch {}
+      }
+      engine._observedCanvasSet.delete(el);
+      if (engine.observedCanvases && el) engine.observedCanvases.delete(el);
+    }
+  }
+}
+
 export function observeCanvasResize(engine, el) {
   if (!el || !el.isConnected || el.getAttribute('data-dl-dim') === '1') return;
-  if (typeof ResizeObserver !== 'function' || engine.observedCanvases.has(el)) return;
+  if (typeof ResizeObserver !== 'function') return;
+  pruneObservedCanvases(engine);
+  if (engine.observedCanvases.has(el)) return;
   engine.observedCanvases.add(el);
+  if (!engine._observedCanvasSet) engine._observedCanvasSet = new Set();
+  engine._observedCanvasSet.add(el);
   if (!engine.canvasObserver) {
     engine.canvasObserver = new ResizeObserver((entries) => {
       if (!engine.transformer) return;
       for (let i = 0; i < entries.length; i++) {
         const t = entries[i].target;
-        if (!t || !t.isConnected || t.getAttribute('data-dl-dim') === '1') continue;
+        if (!t || !t.isConnected || t.getAttribute('data-dl-dim') === '1') {
+          if (t) {
+            try { engine.canvasObserver.unobserve(t); } catch {}
+            if (engine._observedCanvasSet) engine._observedCanvasSet.delete(t);
+            if (engine.observedCanvases) engine.observedCanvases.delete(t);
+          }
+          continue;
+        }
         engine.canvasRetryCount.set(t, 0);
         engine.checkedBackdropSig.delete(t);
         engine.scheduleUiIconScan(t.parentElement || t);

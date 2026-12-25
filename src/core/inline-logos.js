@@ -4,7 +4,7 @@
 
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
-import { isDarkMonochromeRasterData } from './raster-logo.js';
+import { isDarkMonochromeRasterData, isLightMonochromeRasterData } from './raster-logo.js';
 
 const MAX_SVG_TEXT_CACHE = 128;
 const MAX_LOGO_URL_CACHE = 256;
@@ -130,6 +130,8 @@ export const inlineLogoMethods = {
       this.probedImgs.add(img);
       if (this._isDarkMonochromeSvgDataUri(src)) {
         this._markInverted(img);
+      } else if (this._isLightMonochromeSvgDataUri(src)) {
+        this._maybeNeutralizeLightAuthorInvert(img);
       }
       return;
     }
@@ -152,6 +154,9 @@ export const inlineLogoMethods = {
     if (cachedUrlVerdict !== undefined) {
       if (!cachedUrlVerdict) {
         this.probedImgs.add(img);
+        if (this._isCachedLightMonoLogo(src, isSmallUiIcon, isSvgSrc)) {
+          this._maybeNeutralizeLightAuthorInvert(img);
+        }
         return;
       }
       this._eagerLogoQueue.push(img);
@@ -279,6 +284,120 @@ export const inlineLogoMethods = {
     return this._isDarkMonochromeSvgText(text, '');
   },
 
+  _isLightMonochromeSvgDataUri(src) {
+    const comma = src.indexOf(',');
+    if (comma === -1) return false;
+    const meta = src.slice(0, comma);
+    const payload = src.slice(comma + 1);
+    let text;
+    try {
+      text = /;base64$/i.test(meta) ? atob(payload) : decodeURIComponent(payload);
+    } catch {
+      return false;
+    }
+    return this._isLightMonochromeSvgText(text, '');
+  },
+
+  _isLightMonochromeSvgText(svgText, symbolId = '') {
+    if (!svgText || typeof svgText !== 'string') return false;
+    let slice = svgText;
+    if (symbolId) {
+      if (!this._isDarkMonochromeSvgText && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
+      const escaped = symbolId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const idRe = new RegExp(`<([a-z][\\w:-]*)\\b[^>]*\\bid\\s*=\\s*["']${escaped}["'][^>]*>`, 'i');
+      const m = idRe.exec(svgText);
+      if (!m) return false;
+      const tag = m[1];
+      const start = m.index;
+      if (m[0].endsWith('/>')) slice = m[0];
+      else {
+        const closeTag = `</${tag}>`;
+        const closeIdx = svgText.toLowerCase().indexOf(closeTag.toLowerCase(), start + m[0].length);
+        slice = closeIdx !== -1 ? svgText.slice(start, closeIdx + closeTag.length) : svgText.slice(start, start + 4096);
+      }
+    }
+    if (!/<(?:svg|symbol|path|rect|circle|ellipse|line|polyline|polygon|g)\b/i.test(slice)) return false;
+    if (/<image\b/i.test(slice) && hasLargeEmbeddedImage(slice)) return false;
+    const clean = slice
+      .replace(/<clipPath\b[\s\S]*?<\/clipPath>/gi, '')
+      .replace(/<mask\b[\s\S]*?<\/mask>/gi, '');
+    const matches = clean.matchAll(/\b(?:fill|stroke|stop-color)\s*[:=]\s*["']?([^"';>)\n]+)/gi);
+    let total = 0;
+    let light = 0;
+    for (const m of matches) {
+      const v = m[1].trim().toLowerCase();
+      if (!v || v === 'none' || v === 'transparent' || v === 'inherit' || v.startsWith('url(')) continue;
+      if (v === 'currentcolor') continue;
+      const p = parseColor(v);
+      if (!p || p[3] <= 0.05) continue;
+      const lum = relativeLuminance(p[0], p[1], p[2]);
+      const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+      if (spread > 44 && lum < 0.92) return false;
+      total++;
+      if (lum >= 0.55 && spread <= 48) light++;
+    }
+    return total > 0 && light === total;
+  },
+
+  _filterInvertAmount(filterValue) {
+    if (!filterValue || filterValue === 'none') return 0;
+    const m = /invert\(\s*([0-9.]+%?)\s*\)/i.exec(filterValue);
+    if (!m) return 0;
+    const raw = m[1];
+    const n = raw.endsWith('%') ? parseFloat(raw) / 100 : parseFloat(raw);
+    return Number.isFinite(n) ? n : 0;
+  },
+
+  _findAuthorInvertHost(el) {
+    if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
+    let cur = el;
+    for (let depth = 0; cur && cur.nodeType === 1 && depth < 6; depth++, cur = cur.parentElement) {
+      if (cur.getAttribute && cur.getAttribute('data-dl-inv') === '1') return null;
+      let cs;
+      try { cs = window.getComputedStyle(cur); } catch { return null; }
+      const filt = `${(cs && cs.filter) || ''} ${(cs && cs.webkitFilter) || ''}`;
+      if (this._filterInvertAmount(filt) >= 0.5) return cur;
+      const tag = cur.tagName;
+      if (tag === 'HEADER' || tag === 'NAV' || tag === 'BODY' || tag === 'HTML') break;
+    }
+    return null;
+  },
+
+  _neutralizeAuthorInvert(host) {
+    if (!host || !host.style) return;
+    if (!this._writeInlineProp && typeof this._ensureStyleMixin === 'function') this._ensureStyleMixin();
+    this._writeInlineProp(host, 'filter', 'none', 'important');
+    if (!this.authorInvertNeutralized) this.authorInvertNeutralized = new Set();
+    this.authorInvertNeutralized.add(new WeakRef(host));
+  },
+
+  _maybeNeutralizeLightAuthorInvert(el, surfaceCache = null) {
+    if (!el || !this.smartIcons) return false;
+    const host = this._findAuthorInvertHost(el);
+    if (!host) return false;
+    if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
+    if (!this._isOnDarkSurface(el, false, surfaceCache)) return false;
+    this._neutralizeAuthorInvert(host);
+    return true;
+  },
+
+  _restoreAuthorInvertOnLightMedia() {
+    if (!this.authorInvertNeutralized || this.authorInvertNeutralized.size === 0) return;
+    if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
+    if (!this._revertInlineProp && typeof this._ensureStyleMixin === 'function') this._ensureStyleMixin();
+    for (const ref of this.authorInvertNeutralized) {
+      const host = ref.deref();
+      if (!host || !host.isConnected) {
+        this.authorInvertNeutralized.delete(ref);
+        continue;
+      }
+      if (!this._isOnDarkSurface(host, true)) {
+        this._revertInlineProp(host, 'filter');
+        this.authorInvertNeutralized.delete(ref);
+      }
+    }
+  },
+
   async _fetchSvgText(rawUrl) {
     const absUrl = this._resolveHttpUrl(rawUrl);
     if (!absUrl) return null;
@@ -328,10 +447,19 @@ export const inlineLogoMethods = {
     this._fetchSvgText(rawUrl).then((svgText) => {
       if (gen !== this._gen || !this.transformer || !el.isConnected) return;
       if (el.getAttribute('data-dl-inv') === '1') return;
-      if (!svgText) return;
+      if (!svgText) {
+        if (el.tagName === 'IMG' && this.probeImage) {
+          const src = el.currentSrc || el.getAttribute('src') || rawUrl;
+          const isSvgImg = /\.svg(?:[?#]|$)/i.test(src);
+          this._probeRemoteLogo(el, src, true, isSvgImg);
+        }
+        return;
+      }
       if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
       if (this._isDarkMonochromeSvgText(svgText, symbolId) && this._isOnDarkSurface(el)) {
         this._markInverted(el);
+      } else if (this._isLightMonochromeSvgText(svgText, symbolId)) {
+        this._maybeNeutralizeLightAuthorInvert(el);
       }
     });
   },
@@ -353,6 +481,9 @@ export const inlineLogoMethods = {
       if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
       if (shouldInvert && this._isOnDarkSurface(img)) {
         this._markInverted(img);
+      } else if (res.lightMono || (res.kind === 'svg-text' && typeof res.text === 'string' && this._isLightMonochromeSvgText(res.text, ''))) {
+        this._setCachedLightMonoLogo(img.currentSrc || img.getAttribute('src') || '', isSmallIcon, isSvgImg, true);
+        this._maybeNeutralizeLightAuthorInvert(img);
       }
     };
     this._cachedImageProbe(cacheKey, { url: absUrl, kind: 'logo', isSmallIcon: !!isSmallIcon, isSvgImg: !!isSvgImg }, applyRes);
@@ -379,6 +510,28 @@ export const inlineLogoMethods = {
     this.logoUrlCache.set(key, !!verdict);
   },
 
+  _lightMonoLogoKey(resolvedSrc, isSmallIcon, isSvgImg) {
+    return this._logoUrlCacheKey(resolvedSrc, isSmallIcon, isSvgImg);
+  },
+
+  _isCachedLightMonoLogo(resolvedSrc, isSmallIcon, isSvgImg) {
+    if (!this.lightMonoLogoUrls || this.lightMonoLogoUrls.size === 0) return false;
+    const key = this._lightMonoLogoKey(resolvedSrc, isSmallIcon, isSvgImg);
+    return !!(key && this.lightMonoLogoUrls.has(key));
+  },
+
+  _setCachedLightMonoLogo(resolvedSrc, isSmallIcon, isSvgImg, verdict) {
+    if (!verdict) return;
+    if (!this.lightMonoLogoUrls) this.lightMonoLogoUrls = new Set();
+    const key = this._lightMonoLogoKey(resolvedSrc, isSmallIcon, isSvgImg);
+    if (!key) return;
+    if (this.lightMonoLogoUrls.size >= MAX_LOGO_URL_CACHE) {
+      const oldest = this.lightMonoLogoUrls.values().next().value;
+      if (oldest !== undefined) this.lightMonoLogoUrls.delete(oldest);
+    }
+    this.lightMonoLogoUrls.add(key);
+  },
+
   _probeLogoNow(img, surfaceCache = null, pendingInverts = null) {
     if (!img.isConnected || this.probedImgs.has(img)) return;
     const resolvedSrc = img.currentSrc || img.getAttribute('src') || '';
@@ -402,6 +555,8 @@ export const inlineLogoMethods = {
               } else if (isSmallIcon) {
                 this.probedImgs.delete(img);
               }
+            } else if (this._isCachedLightMonoLogo(resolvedSrc, isSmallIcon, isSvgImg)) {
+              this._maybeNeutralizeLightAuthorInvert(img, surfaceCache);
             }
             return;
           }
@@ -421,6 +576,8 @@ export const inlineLogoMethods = {
         if (this._isDarkMonochromeSvgDataUri(resolvedSrc)) {
           if (pendingInverts) pendingInverts.push(img);
           else this._markInverted(img);
+        } else if (this._isLightMonochromeSvgDataUri(resolvedSrc)) {
+          this._maybeNeutralizeLightAuthorInvert(img, surfaceCache);
         }
         return;
       }
@@ -451,6 +608,8 @@ export const inlineLogoMethods = {
         } else if (isSmallIcon) {
           this.probedImgs.delete(img);
         }
+      } else if (this._isCachedLightMonoLogo(resolvedSrc, isSmallIcon, isSvgImg)) {
+        this._maybeNeutralizeLightAuthorInvert(img, surfaceCache);
       }
       return;
     }
@@ -467,7 +626,8 @@ export const inlineLogoMethods = {
               this.probedBgSvgs.set(img, resolvedSrc);
               this._inspectExternalSvgAndInvert(img, resolvedSrc, '');
             }
-          } else if (this.probeImage && !/^data:|^blob:/i.test(resolvedSrc)) {
+          }
+          if (this.probeImage && !/^data:|^blob:/i.test(resolvedSrc)) {
             this._probeRemoteLogo(img, resolvedSrc, isSmallIcon, isSvgImg);
           }
         }
@@ -488,7 +648,9 @@ export const inlineLogoMethods = {
 
       const isWideWordmark = !isSmallIcon && ((h > 0 && w >= h * 2.2) || (nh > 0 && nw >= nh * 2.2));
       const isDarkMono = isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWordmark);
+      const isLightMono = !isDarkMono && isLightMonochromeRasterData(data, isSmallIcon, isSvgImg);
       this._setCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg, isDarkMono);
+      this._setCachedLightMonoLogo(resolvedSrc, isSmallIcon, isSvgImg, isLightMono);
       if (isDarkMono) {
         if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
         if (this._isOnDarkSurface(img, false, surfaceCache)) {
@@ -497,6 +659,8 @@ export const inlineLogoMethods = {
         } else if (isSmallIcon) {
           this.probedImgs.delete(img);
         }
+      } else if (isLightMono) {
+        this._maybeNeutralizeLightAuthorInvert(img, surfaceCache);
       }
     } catch (err) {
       // Reset shared probeCanvas/probeCtx on error (especially SecurityError from cross-origin tainting)
@@ -513,7 +677,8 @@ export const inlineLogoMethods = {
               this.probedBgSvgs.set(img, resolvedSrc);
               this._inspectExternalSvgAndInvert(img, resolvedSrc, '');
             }
-          } else if (this.probeImage && !/^data:|^blob:/i.test(resolvedSrc)) {
+          }
+          if (this.probeImage && !/^data:|^blob:/i.test(resolvedSrc)) {
             this._probeRemoteLogo(img, resolvedSrc, isSmallIcon, isSvgImg);
           }
         } else if (!isCorsTaint || this.probeImage || isSvgImg) {

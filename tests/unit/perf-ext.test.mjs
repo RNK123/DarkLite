@@ -165,7 +165,7 @@ describe('Extension Shell & Background Performance Optimizations (perf-ext)', ()
 
   it('background.js checks compiledL2 before rawL2, syncContentScripts, and lazy-imports submodules', () => {
     const bgSrc = fs.readFileSync(path.join(ROOT, 'src/extension/background.js'), 'utf8');
-    assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{\s*isDarkMonochromeRasterData\s*\}\s+from\s+'\.\.\/core\/raster-logo\.js'/);
+    assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{\s*isDarkMonochromeRasterData(?:\s*,\s*isLightMonochromeRasterData)?\s*\}\s+from\s+'\.\.\/core\/raster-logo\.js'/);
     assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*ingestTelemetryEvent[^}]*\}\s+from\s+'\.\/bg-telemetry\.js'/);
     assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*syncUpdateAlarm[^}]*\}\s+from\s+'\.\/bg-updater\.js'/);
     assert.match(bgSrc, /if\s*\(!force\s*&&\s*lastScriptSpecJson\s*&&\s*specJson\s*===\s*lastScriptSpecJson\)\s*return;/);

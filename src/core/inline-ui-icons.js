@@ -150,6 +150,11 @@ export const inlineUiIconMethods = {
     if (this._hasLiveLightZones() && el.closest && el.closest('[data-dl-inv-ctrl="1"],[data-dl-on-light="1"]')) {
       return false;
     }
+    // Transparent headers over an uninverted light photo are light surfaces, even when
+    // the themed page canvas behind them is dark.
+    try {
+      if (el.closest && el.closest('[data-dl-media-under="1"]')) return false;
+    } catch {}
     let cur = includeSelf ? el : el.parentElement;
     for (let depth = 0; cur && cur.nodeType === 1 && depth < 16; depth++) {
       if (cache && cache.has(cur)) {
@@ -731,6 +736,34 @@ export const inlineUiIconMethods = {
     }
   },
 
+  _svgComputedPaintIsLightMono(svg) {
+    if (!svg || typeof svg.querySelectorAll !== 'function') return false;
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
+    const shapes = svg.querySelectorAll('path,rect,circle,ellipse,line,polyline,polygon');
+    const limit = Math.min(shapes.length, 24);
+    let light = 0;
+    let total = 0;
+    for (let i = 0; i < limit; i++) {
+      const sh = shapes[i];
+      if (sh.closest && sh.closest('mask,clipPath,defs')) continue;
+      let scs;
+      try { scs = window.getComputedStyle(sh); } catch { continue; }
+      if (!scs) continue;
+      for (const paint of [scs.fill, scs.stroke]) {
+        if (!paint || paint === 'none' || paint === 'transparent') continue;
+        const p = parseColor(paint);
+        if (!p || p[3] < 0.2) continue;
+        const lum = relativeLuminance(p[0], p[1], p[2]);
+        const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+        if (spread > 48 && lum < 0.92) return false;
+        total++;
+        if (lum >= 0.55 && spread <= 48) light++;
+        else return false;
+      }
+    }
+    return total > 0 && light === total;
+  },
+
   _inspectUiSvgIcon(svg, surfaceCache, writes) {
     if (!svg || !svg.getBoundingClientRect) return;
     const isCurrentlyInv = svg.getAttribute('data-dl-inv') === '1';
@@ -742,6 +775,13 @@ export const inlineUiIconMethods = {
     }
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0 || rect.width > 48 || rect.height > 48) return;
+
+    // Author `filter: invert()` on a light/white icon (or its wrapper) paints it black.
+    // Once DarkLite darkens the header/surface, undo that invert so the light glyph stays visible.
+    if (!this._findAuthorInvertHost && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
+    if (this._svgComputedPaintIsLightMono && this._svgComputedPaintIsLightMono(svg)) {
+      this._maybeNeutralizeLightAuthorInvert(svg, surfaceCache);
+    }
 
     // (e2) External SVG sprite `<use href="https://.../sprites.svg#burger">`
     const uses = svg.querySelectorAll('use');

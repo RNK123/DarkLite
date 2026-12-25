@@ -77,3 +77,22 @@ export function isBorderColorDarkInk(val) {
   }
   return false;
 }
+
+const PRINT_PART_RE = /^(?:only\s+)?print\b/i;
+/**
+ * Strip print-only branches from a `@media` prelude.
+ * Returns `null` if the entire prelude is print-only, or the cleaned media string otherwise.
+ */
+export function stripPrintFromMedia(mediaText) {
+  if (!mediaText) return mediaText;
+  if (mediaText.indexOf('print') === -1 && mediaText.indexOf('PRINT') === -1 && !/print/i.test(mediaText)) return mediaText;
+  const trimmed = mediaText.trim();
+  if (trimmed.indexOf(',') === -1) return PRINT_PART_RE.test(trimmed) ? null : mediaText;
+  const parts = trimmed.split(',');
+  const kept = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i].trim();
+    if (p && !PRINT_PART_RE.test(p)) kept.push(p);
+  }
+  return kept.length > 0 ? kept.join(', ') : null;
+}

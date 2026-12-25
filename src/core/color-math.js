@@ -217,10 +217,7 @@ export class ThemeTransformer {
       g += (lum - g) * gr;
       b += (lum - b) * gr;
     }
-    rgb[0] = clamp(r, 0, 255);
-    rgb[1] = clamp(g, 0, 255);
-    rgb[2] = clamp(b, 0, 255);
-    return rgb;
+    return [clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255)];
   }
 
   transformRgba(r, g, b, a, role) {

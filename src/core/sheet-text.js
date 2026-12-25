@@ -54,6 +54,7 @@ import {
   doesBorderMatchBg,
 } from './sheet-decl.js';
 import { extractBgImageValue, resolveCssUrls } from './sheet-url.js';
+import { stripPrintFromMedia } from './sheet-decl-helpers.js';
 import { createRuleCoalescer, isUnsafeCoalesceSelector } from './sheet-coalesce.js';
 
 const NOOP_RESET_RE = /transparent|none|initial|currentcolor/i;
@@ -441,16 +442,23 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       if (node.t === 'a') {
         coalescer.flush();
-        if (node.name === 'media' && (isPrefersDarkMedia(node.prelude) || (!(opts && opts.forcedColors) && isForcedColorsOnlyMedia(node.prelude)))) { i++; continue; }
+        let h = node.h;
+        if (node.name === 'media') {
+          const cleanM = stripPrintFromMedia(node.prelude);
+          if (cleanM === null || isPrefersDarkMedia(cleanM) || (!(opts && opts.forcedColors) && isForcedColorsOnlyMedia(cleanM))) { i++; continue; }
+          if (cleanM !== node.prelude) h = `@media ${cleanM}`;
+        }
         // Prelude-less implicit `@scope { ... }` scopes to its owning <style>'s parent element;
-        // emitting it into document-level adoptedStyleSheets would leak it globally across the page!
-        if (node.name === 'scope' && !node.prelude) { i++; continue; }
-        // Merge strictly adjacent identical @media/@supports/@layer/@container blocks (100% cascade-preserving)
-        const h = node.h;
+        // emit with stamped scopeAttr if provided, otherwise skip to avoid global leakage.
+        if (node.name === 'scope' && !node.prelude) {
+          if (opts && opts.scopeAttr) h = `@scope ([${opts.scopeAttr}])`;
+          else { i++; continue; }
+        }
+        // Merge strictly adjacent identical wrappers (NEVER merge anonymous `@layer` blocks!)
         const nextWrappers = [...wrappers, h];
         let combined = emitNodes(node.c, nextWrappers, parentSel);
         let j = i + 1;
-        while (j < nodes.length && nodes[j].t === 'a' && nodes[j].h === h) {
+        while (h !== '@layer' && j < nodes.length && nodes[j].t === 'a' && nodes[j].h === h) {
           const nextInner = emitNodes(nodes[j].c, nextWrappers, parentSel);
           if (nextInner) combined = combined ? `${combined}${nextInner}` : nextInner;
           j++;
@@ -498,27 +506,37 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       const imp = rawImports[i];
       let rest = (imp.media || '').trim();
       const wrappers = [];
-      const lm = rest.match(/^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i);
-      if (lm) {
-        const ln = lm[1] ? lm[1].trim() : '';
-        wrappers.push(ln ? `@layer ${ln}` : '@layer');
-        rest = rest.slice(lm[0].length).trim();
-      }
-      const sm = rest.match(/^supports\(\s*/i);
-      if (sm) {
-        let depth = 1, si = sm[0].length;
-        while (si < rest.length && depth > 0) {
-          const sc = rest.charCodeAt(si);
-          if (sc === 40) depth++;
-          else if (sc === 41) depth--;
-          si++;
+      let matchedCond = true;
+      while (matchedCond && rest) {
+        matchedCond = false;
+        const lm = rest.match(/^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i);
+        if (lm) {
+          const ln = lm[1] ? lm[1].trim() : '';
+          wrappers.push(ln ? `@layer ${ln}` : '@layer');
+          rest = rest.slice(lm[0].length).trim();
+          matchedCond = true;
+          continue;
         }
-        const sup = rest.slice(sm[0].length, si - 1).trim();
-        if (sup) wrappers.push(`@supports (${sup})`);
-        rest = rest.slice(si).trim();
+        const sm = rest.match(/^supports\(\s*/i);
+        if (sm) {
+          let depth = 1, si = sm[0].length;
+          while (si < rest.length && depth > 0) {
+            const sc = rest.charCodeAt(si);
+            if (sc === 40) depth++;
+            else if (sc === 41) depth--;
+            si++;
+          }
+          const sup = rest.slice(sm[0].length, si - 1).trim();
+          if (sup) wrappers.push(`@supports (${sup})`);
+          rest = rest.slice(si).trim();
+          matchedCond = true;
+        }
       }
-      if (isPrefersDarkMedia(rest)) continue;
-      if (rest && !/^\s*all\s*$/i.test(rest)) wrappers.push(`@media ${rest}`);
+      if (rest) {
+        const cleanM = stripPrintFromMedia(rest);
+        if (cleanM === null || isPrefersDarkMedia(cleanM)) continue;
+        if (cleanM && !/^\s*all\s*$/i.test(cleanM)) wrappers.push(`@media ${cleanM}`);
+      }
       let abs = imp.url;
       try { abs = new URL(imp.url, baseHref || undefined).href; } catch {}
       crossOriginImports.push({ url: abs, wrappers });
@@ -596,6 +614,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     };
     const streamHooks = {
       skipForcedColors: !(opts && opts.forcedColors),
+      scopeAttr: opts && opts.scopeAttr,
       createCoalescer: createRuleCoalescer,
       _sel: '',
       _body: '',

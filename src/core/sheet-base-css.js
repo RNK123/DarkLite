@@ -131,8 +131,13 @@ const SAFE_LAYER_NAME_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-
 const VAR_PALETTE = {
   bg: 'var(--_dl-bg)', text: 'var(--_dl-fg)', surface: 'var(--_dl-surf)', elevated: 'var(--_dl-elev)',
   border: 'var(--_dl-bd)', link: 'var(--_dl-link)', visited: 'var(--_dl-vis)', muted: 'var(--_dl-muted)',
-  placeholder: 'var(--_dl-ph)', markBg: 'var(--_dl-mark)', selBg: 'var(--_dl-sel)',
+  placeholder: 'var(--_dl-ph)', markBg: 'var(--_dl-mark)', selBg: 'var(--_dl-sel)', selFg: 'var(--_dl-sel-fg)',
 };
+
+function computeSelFg(selBg) {
+  const selBgRgb = parseColor(selBg);
+  return selBgRgb && contrastRatio([17, 19, 21], selBgRgb) > contrastRatio([240, 244, 248], selBgRgb) ? '#111315' : '#f0f4f8';
+}
 
 function resolvePalette(transformer) {
   const surface = transformer.surfaceCss;
@@ -157,7 +162,8 @@ function resolvePalette(transformer) {
  */
 export function buildBasePaletteVarsCss(transformer) {
   const p = resolvePalette(transformer);
-  return `:root{--_dl-bg:${p.bg};--_dl-fg:${p.text};--_dl-surf:${p.surface};--_dl-elev:${p.elevated};--_dl-bd:${p.border};--_dl-link:${p.link};--_dl-vis:${p.visited};--_dl-muted:${p.muted};--_dl-ph:${p.placeholder};--_dl-mark:${p.markBg};--_dl-sel:${p.selBg};}`;
+  const selFg = computeSelFg(p.selBg);
+  return `:root{--_dl-bg:${p.bg};--_dl-fg:${p.text};--_dl-surf:${p.surface};--_dl-elev:${p.elevated};--_dl-bd:${p.border};--_dl-link:${p.link};--_dl-vis:${p.visited};--_dl-muted:${p.muted};--_dl-ph:${p.placeholder};--_dl-mark:${p.markBg};--_dl-sel:${p.selBg};--_dl-sel-fg:${selFg};}`;
 }
 
 /**
@@ -167,8 +173,10 @@ export function buildBasePaletteVarsCss(transformer) {
  * Pass `{ usePaletteVars: true }` as `opts` to reference `:root` `--_dl-*` vars emitted in `varSheet`.
  */
 export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = '', includeOverlay = true, isSubframe = false, baseLayerName = '', opts = null) {
+  const resolvedPalette = resolvePalette(transformer);
+  const useVars = !!(opts && opts.usePaletteVars);
   const { bg, text, surface, elevated, border, link, visited, muted, placeholder, markBg, selBg } =
-    (opts && opts.usePaletteVars) ? VAR_PALETTE : resolvePalette(transformer);
+    useVars ? VAR_PALETTE : resolvedPalette;
   const dim = Math.max(50, Math.min(100, Number(theme.imageDim ?? 100)));
   const layerName = baseLayerName && SAFE_LAYER_NAME_RE.test(baseLayerName) ? baseLayerName : '';
 
@@ -178,8 +186,8 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   const htmlBodyDecls = isSubframe
     ? `color:${text};`
     : `color-scheme:dark;background-color:${bg};color:${text};`;
-  const selBgRgb = parseColor(selBg);
-  const selFg = selBgRgb && contrastRatio([17, 19, 21], selBgRgb) > contrastRatio([240, 244, 248], selBgRgb) ? '#111315' : '#f0f4f8';
+  const computedSelFg = computeSelFg(resolvedPalette.selBg);
+  const selFg = useVars ? `var(--_dl-sel-fg, ${computedSelFg})` : computedSelFg;
   const whereRules =
     `:where(:root){scrollbar-color:${border} ${bg};accent-color:${link};}` +
     `:where(html,body){${htmlBodyDecls}}` +

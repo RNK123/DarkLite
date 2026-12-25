@@ -7,7 +7,7 @@ import { ThemeTransformer, relativeLuminance } from '../../src/core/color-math.j
 import { parseColor } from '../../src/core/color-parse.js';
 import { rewriteCssValue } from '../../src/core/css-value.js';
 import { buildBaseCss } from '../../src/core/sheet-base-css.js';
-import { extractFirstLayerFromCss } from '../../src/core/engine-sheets.js';
+import { extractFirstLayerFromCss, resolveEarliestLayerName } from '../../src/core/engine-sheets.js';
 import { InlineEngine } from '../../src/core/inline-engine.js';
 import { VarGraph } from '../../src/core/var-graph.js';
 
@@ -37,6 +37,22 @@ describe('Tailwind v4 @layer cascade, low-alpha color-mix, accent dot rescue & U
     assert.equal(extractFirstLayerFromCss('@layer theme, base, components, utilities;'), 'theme');
     assert.equal(extractFirstLayerFromCss('@layer base { body { color: #111; } }'), 'base');
     assert.equal(extractFirstLayerFromCss('body { color: #111; }'), '');
+
+    // Later `@layer components;` statements must NOT outrank an earlier `@layer properties` block
+    const twLike = '@layer properties{*{--tw-x:0}}@layer theme{:root{--a:1}}@layer base{button{background-color:transparent}}@layer components;@layer utilities{.flex{display:flex}}';
+    assert.equal(extractFirstLayerFromCss(twLike), 'properties');
+    assert.equal(resolveEarliestLayerName({ rawCss: twLike }), 'properties');
+    const hoistedCompiled = '@layer components;@layer base{button{background-color:transparent}}@layer utilities{.flex{display:flex}}';
+    assert.equal(resolveEarliestLayerName({ compiledCss: hoistedCompiled }), 'base',
+      'compiled CSS fallback must prefer the first layer BLOCK over a hoisted later statement');
+    const LayerBlock = function CSSLayerBlockRule() {};
+    const LayerStmt = function CSSLayerStatementRule() {};
+    const rules = [
+      Object.assign(new LayerBlock(), { type: 0, name: 'properties' }),
+      Object.assign(new LayerBlock(), { type: 0, name: 'base' }),
+      Object.assign(new LayerStmt(), { type: 0, nameList: ['components'] }),
+    ];
+    assert.equal(resolveEarliestLayerName({ rules, compiledCss: hoistedCompiled }), 'properties');
   });
 
   it('lifts low-alpha color-mix(..., transparent) background tints and borders via ROLE.TEXT while preserving high-alpha surfaces', () => {

@@ -19,12 +19,19 @@ import {
 } from './engine-sheet-utils.js';
 
 const FIRST_LAYER_CSS_RE = /@layer\s+([a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*)\s*(?:,|;|\{)/;
+const FIRST_LAYER_BLOCK_RE = /@layer\s+([a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*)\s*\{/;
 const SAFE_LAYER_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*$/;
 
 // Extract earliest named @layer identifier from compiled/raw CSS text
 export function extractFirstLayerFromCss(css) {
   if (!css || css.indexOf('@layer') === -1) return '';
   const m = FIRST_LAYER_CSS_RE.exec(css);
+  return m ? m[1] : '';
+}
+
+function extractFirstLayerBlockFromCss(css) {
+  if (!css || css.indexOf('@layer') === -1) return '';
+  const m = FIRST_LAYER_BLOCK_RE.exec(css);
   return m ? m[1] : '';
 }
 
@@ -42,6 +49,27 @@ function extractFirstLayerFromRules(rules) {
       const n = String(r.name).trim();
       if (SAFE_LAYER_RE.test(n)) return n;
     }
+  }
+  return '';
+}
+
+/**
+ * Earliest author cascade layer. CSSOM / raw source order wins over compiled delta CSS,
+ * because compilers hoist later `@layer foo;` statements and may drop empty early layers
+ * such as Tailwind v4 `@layer properties { ... }`. Preferring a later statement would wrap
+ * DarkLite defaults in `components`/`utilities`, which then beat `@layer base` resets.
+ */
+export function resolveEarliestLayerName(opts = {}) {
+  const fromRules = extractFirstLayerFromRules(opts.rules);
+  if (fromRules) return fromRules;
+  if (opts.rawCss) {
+    const fromRaw = extractFirstLayerFromCss(opts.rawCss);
+    if (fromRaw) return fromRaw;
+  }
+  if (opts.compiledCss) {
+    const fromBlock = extractFirstLayerBlockFromCss(opts.compiledCss);
+    if (fromBlock) return fromBlock;
+    return extractFirstLayerFromCss(opts.compiledCss);
   }
   return '';
 }
@@ -534,7 +562,7 @@ export const sheetMethods = {
           entry.cached = true;
           const st = cachedLocal.st || [0, 0, 0];
           entry.stats = { totalRules: st[0], rewrittenRules: st[1], skippedRules: st[2] };
-          entry.firstLayer = cachedLocal.fl || '';
+          entry.firstLayer = resolveEarliestLayerName({ rules, compiledCss: cachedLocal.css }) || cachedLocal.fl || '';
           entry.cssBytes = cachedLocal.css.length;
           entry.css = (this.useAdopted && cachedLocal.css.length > 16384) ? '' : cachedLocal.css;
           this._setEntryDelta(entry, cachedLocal.css, 's');
@@ -626,12 +654,11 @@ export const sheetMethods = {
       entry.crossOrigin = false;
       entry.cached = false;
       entry.stats = res.stats;
-      entry.firstLayer =
-        (res.layerStatements && res.layerStatements.length > 0 ? extractFirstLayerFromCss(res.layerStatements[0]) : '') ||
-        (usedText
-          ? ((usedRawText.indexOf('@layer') !== -1 || usedRawText.indexOf('@LAYER') !== -1) ? extractFirstLayerFromCss(usedRawText) : '')
-          : extractFirstLayerFromRules(rules)) ||
-        extractFirstLayerFromCss(res.css);
+      entry.firstLayer = resolveEarliestLayerName({
+        rules,
+        rawCss: usedRawText,
+        compiledCss: res.css,
+      });
       entry.cssBytes = res.css.length;
       // Avoid retaining huge delta CSS strings in JS heap when Constructable Stylesheets + appendSheet handle incremental inserts
       entry.css = (this.useAdopted && res.css.length > 16384) ? '' : res.css;
@@ -673,7 +700,10 @@ export const sheetMethods = {
             entry.emittedBgImgNone = !!(precompiled && precompiled.indexOf('background-image:none') !== -1);
             entry.cssBytes = precompiled.length;
             entry.css = (this.useAdopted && precompiled.length > 16384) ? '' : precompiled;
-            entry.firstLayer = extractFirstLayerFromCss(precompiled);
+            entry.firstLayer = resolveEarliestLayerName({
+              rawCss: (this._getRemoteRawCache ? this._getRemoteRawCache(src.href) : (this.remoteRawCache && this.remoteRawCache.get(src.href))) || '',
+              compiledCss: precompiled,
+            });
             entry.cached = true;
             if (precompiled) this._setEntryDelta(entry, precompiled, 'r');
             this._syncBaseLayerName();
@@ -698,7 +728,10 @@ export const sheetMethods = {
             const instantCss = cachedRec.v ? (cachedRec.css ? cachedRec.css + '\n' + cachedRec.v : cachedRec.v) : cachedRec.css;
             entry.cssBytes = instantCss.length;
             entry.css = (this.useAdopted && instantCss.length > 16384 && !cachedRec.hv) ? '' : instantCss;
-            entry.firstLayer = extractFirstLayerFromCss(instantCss);
+            entry.firstLayer = resolveEarliestLayerName({
+              rawCss: (this._getRemoteRawCache ? this._getRemoteRawCache(src.href) : (this.remoteRawCache && this.remoteRawCache.get(src.href))) || '',
+              compiledCss: instantCss,
+            });
             entry.cached = true;
             if (instantCss) this._setEntryDelta(entry, instantCss, 'r');
             if (!cachedRec.hv && !cachedRec.stale) return true; // Fresh standalone sheet: 100% done synchronously!

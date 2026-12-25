@@ -180,10 +180,10 @@ export const iframeMethods = {
     }
     this._printSavedDataAttrs = [];
     try {
-      const els = this.doc.querySelectorAll ? this.doc.querySelectorAll('[data-dl-inv],[data-dl-inv-ctrl],[data-dl-dim],[data-dl-scrim],[data-dl-on-light],[data-dl-pseudo-bar]') : [];
+      const els = this.doc.querySelectorAll ? this.doc.querySelectorAll('[data-dl-inv],[data-dl-inv-ctrl],[data-dl-dim],[data-dl-scrim],[data-dl-on-light],[data-dl-pseudo-bar],[data-dl-media-under]') : [];
       for (let i = 0; i < els.length; i++) {
         const el = els[i];
-        for (const attr of ['data-dl-inv', 'data-dl-inv-ctrl', 'data-dl-dim', 'data-dl-scrim', 'data-dl-on-light', 'data-dl-pseudo-bar']) {
+        for (const attr of ['data-dl-inv', 'data-dl-inv-ctrl', 'data-dl-dim', 'data-dl-scrim', 'data-dl-on-light', 'data-dl-pseudo-bar', 'data-dl-media-under']) {
           if (el.hasAttribute(attr)) {
             this._printSavedDataAttrs.push([el, attr, el.getAttribute(attr)]);
             el.removeAttribute(attr);

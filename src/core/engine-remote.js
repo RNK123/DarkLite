@@ -3,7 +3,7 @@
 
 import { ROLE } from './constants.js';
 import /*@lazy*/ { compileCssText } from './sheet-text.js';
-import { extractFirstLayerFromCss } from './engine-sheets.js';
+import { resolveEarliestLayerName } from './engine-sheets.js';
 import {
   FONT_ONLY_CSS_RE,
   SKIP_PROBE_WAIT_RE,
@@ -577,10 +577,7 @@ export const remoteMethods = {
     entry.cssBytes = effectiveCss.length;
     entry.css = (this.useAdopted && effectiveCss.length > 16384 && !entry.hasVars) ? '' : effectiveCss;
     // Propagate earliest named @layer from remote CSS so baseSheet stays below author layers
-    entry.firstLayer =
-      (res.layerStatements && res.layerStatements.length > 0 ? extractFirstLayerFromCss(res.layerStatements[0]) : '') ||
-      extractFirstLayerFromCss(effectiveCss) ||
-      extractFirstLayerFromCss(raw);
+    entry.firstLayer = resolveEarliestLayerName({ rawCss: raw, compiledCss: effectiveCss });
     this._setEntryDelta(entry, effectiveCss, 'r');
     this._syncBaseLayerName();
     // Cache compiled delta CSS in background worker when sheet declares no cross-sheet vars.
@@ -662,7 +659,10 @@ export const remoteMethods = {
         if (precompiled) this._registerCachedShadowUses(precompiled);
         entry.cssBytes = precompiled.length;
         entry.css = (this.useAdopted && precompiled.length > 16384) ? '' : precompiled;
-        entry.firstLayer = extractFirstLayerFromCss(precompiled);
+        entry.firstLayer = resolveEarliestLayerName({
+          rawCss: (this._getRemoteRawCache ? this._getRemoteRawCache(url) : (this.remoteRawCache && this.remoteRawCache.get(url))) || '',
+          compiledCss: precompiled,
+        });
         entry.cached = true;
         entry.cacheable = true;
         if (precompiled) this._setEntryDelta(entry, precompiled, 'r');

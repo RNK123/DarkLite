@@ -478,8 +478,9 @@ export const inlineBackdropMethods = {
 
   _sampleMediaLuminance(mediaEl, bRect, textRects) {
     const isCanvas = mediaEl.tagName === 'CANVAS';
-    const nw = isCanvas ? mediaEl.width : mediaEl.naturalWidth;
-    const nh = isCanvas ? mediaEl.height : mediaEl.naturalHeight;
+    const isVideo = mediaEl.tagName === 'VIDEO';
+    const nw = isCanvas ? mediaEl.width : (isVideo ? mediaEl.videoWidth : mediaEl.naturalWidth);
+    const nh = isCanvas ? mediaEl.height : (isVideo ? mediaEl.videoHeight : mediaEl.naturalHeight);
     if (!nw || !nh) return -1; // Not loaded yet
 
     try {
@@ -733,8 +734,18 @@ export const inlineBackdropMethods = {
     for (let i = 0; i < pendingWrites.length; i++) {
       const w = pendingWrites[i];
       if (w.op === 'canvas') applyBackdropFilterClause(this, w.el, CANVAS_DARK_FILTER);
-      else if (w.op === 'dim') { this._applyBackdropDimFilter(w.el); this._markOnLight(w.els, w.el); }
-      else if (w.op === 'scrim') { this._applyBgImageScrim(w.c.el, w.c.bgImg, 0.12); this._markOnLight(w.els, w.c.el); }
+      else if (w.op === 'dim') {
+        if (typeof this._rememberLightMedia === 'function' && w.el.getBoundingClientRect) {
+          try { this._rememberLightMedia(w.el, w.el.getBoundingClientRect()); } catch {}
+        }
+        this._applyBackdropDimFilter(w.el); this._markOnLight(w.els, w.el);
+      }
+      else if (w.op === 'scrim') {
+        if (typeof this._rememberLightMedia === 'function' && w.c.el.getBoundingClientRect) {
+          try { this._rememberLightMedia(w.c.el, w.c.el.getBoundingClientRect()); } catch {}
+        }
+        this._applyBgImageScrim(w.c.el, w.c.bgImg, 0.12); this._markOnLight(w.els, w.c.el);
+      }
       else if (w.op === 'probeBg') this._probeRemoteBackdrop(w.c.el, w.els, w.c.region, w.c.bgUrl, w.c.bgImg, w.fallbackOnNull);
       else if (w.op === 'probeImg') this._probeRemoteBackdrop(w.c.el, w.els, w.c.region, null, null, w.fallbackOnNull);
     }
@@ -767,6 +778,9 @@ export const inlineBackdropMethods = {
       const opaqueOk = res && (res.opaqueRatio === undefined || res.opaqueRatio >= 0.28);
       const shouldApply = (res && opaqueOk && typeof res.meanLum === 'number' && res.meanLum >= 0.32) || (res == null && fallbackOnNull);
       if (shouldApply) {
+        if (typeof this._rememberLightMedia === 'function' && el.getBoundingClientRect) {
+          try { this._rememberLightMedia(el, el.getBoundingClientRect()); } catch {}
+        }
         if (bgImgForScrim) {
           this._applyBgImageScrim(el, bgImgForScrim, 0.12);
         } else {

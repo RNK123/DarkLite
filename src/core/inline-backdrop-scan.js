@@ -26,11 +26,11 @@ export const inlineBackdropScanMethods = {
     // (a), (b), (c): Positioned/stacked <img>, large decorative <svg>, and <canvas> backdrops
     const mediaNodes = [];
     const sTag = scope.tagName;
-    if (sTag === 'IMG' || sTag === 'CANVAS' || (scope.namespaceURI === 'http://www.w3.org/2000/svg' && sTag.toLowerCase() === 'svg')) {
+    if (sTag === 'IMG' || sTag === 'CANVAS' || sTag === 'VIDEO' || (scope.namespaceURI === 'http://www.w3.org/2000/svg' && sTag.toLowerCase() === 'svg')) {
       mediaNodes.push(scope);
     }
     if (typeof scope.querySelectorAll === 'function') {
-      const found = scope.querySelectorAll('img,svg,canvas');
+      const found = scope.querySelectorAll('img,svg,canvas,video');
       for (let i = 0; i < found.length; i++) mediaNodes.push(found[i]);
     }
 
@@ -55,6 +55,7 @@ export const inlineBackdropScanMethods = {
         }
       }
       if (tag === 'IMG' && !el.complete) { this._attachBackdropImgLoadListener(el, null); continue; }
+      if (tag === 'VIDEO' && el.readyState < 2) continue;
       if (tag === 'CANVAS' && isExcludedCanvasBackdrop(el)) { this.checkedBackdropSig.set(el, curSrc); continue; }
       if (!el.getBoundingClientRect) continue;
 
@@ -82,11 +83,12 @@ export const inlineBackdropScanMethods = {
       }
       if (this._isOccludedNegativeZ(el)) { this.checkedBackdropSig.set(el, curSrc); continue; }
 
-      if (tag === 'IMG' || tag === 'CANVAS') {
+      if (tag === 'IMG' || tag === 'CANVAS' || tag === 'VIDEO') {
         if (tag === 'IMG' && (!el.complete || el.naturalWidth <= 4 || el.naturalHeight <= 4)) {
           this._attachBackdropImgLoadListener(el, container);
           continue;
         }
+        if (tag === 'VIDEO' && (el.readyState < 2 || el.videoWidth <= 4 || el.videoHeight <= 4)) continue;
         const meanLum = this._sampleMediaLuminance(el, bRect, overlaid.textRects);
         if (tag === 'CANVAS' && (meanLum === -1 || meanLum === -2)) {
           watchPendingCanvasBackdrop(this, el, container);
@@ -94,9 +96,10 @@ export const inlineBackdropScanMethods = {
         }
         this.checkedBackdropSig.set(el, curSrc);
         if (meanLum === null) {
-          const region = tag === 'IMG' ? this._buildOverlapRegion(bRect, overlaid.textRects) : null;
+          const region = (tag === 'IMG' || tag === 'VIDEO') ? this._buildOverlapRegion(bRect, overlaid.textRects) : null;
           needsOrigTextCheck.push({ kind: tag === 'CANVAS' ? 'canvas' : 'img', el, textEls: overlaid.textEls, region });
         } else if (meanLum >= 0.32) {
+          if (typeof this._rememberLightMedia === 'function') this._rememberLightMedia(el, bRect);
           if (typeof this.withoutOwnSheets === 'function') {
             needsOrigTextCheck.push({ kind: tag === 'CANVAS' ? 'canvas' : 'img', el, textEls: overlaid.textEls, knownBright: true });
           } else if (tag === 'CANVAS') {
@@ -215,6 +218,10 @@ export const inlineBackdropScanMethods = {
     if (needsOrigTextCheck.length > 0) {
       this._evaluateOrigTextAndDim(needsOrigTextCheck);
     }
+
+    if (typeof this._scanOverlaysOverLightMedia === 'function') {
+      this._scanOverlaysOverLightMedia(scope);
+    }
   },
 
   /**
@@ -247,5 +254,233 @@ export const inlineBackdropScanMethods = {
         applyBackdropFilterClause(this, el, CANVAS_DARK_FILTER);
       }
     }
+  },
+
+  _rememberLightMedia(el, rect) {
+    if (!el || !rect) return;
+    if (!this._lightMediaRects) this._lightMediaRects = [];
+    if (this._lightMediaRects.length >= 12) return;
+    for (let i = 0; i < this._lightMediaRects.length; i++) {
+      if (this._lightMediaRects[i].el === el) {
+        this._lightMediaRects[i].rect = rect;
+        return;
+      }
+    }
+    this._lightMediaRects.push({ el, rect });
+  },
+
+  _overlapArea(a, b) {
+    if (!a || !b) return 0;
+    const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+    const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    return ix * iy;
+  },
+
+  _hasOpaqueAncestorSurface(el, stopEl) {
+    let cur = el && el.parentElement;
+    for (let depth = 0; cur && cur.nodeType === 1 && depth < 8; depth++, cur = cur.parentElement) {
+      if (cur.tagName === 'HTML' || cur.tagName === 'BODY') break;
+      let cs;
+      try { cs = window.getComputedStyle(cur); } catch { break; }
+      const bg = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      if (bg && bg[3] >= 0.72) return true;
+      if (stopEl && cur === stopEl) break;
+    }
+    return false;
+  },
+
+  _ctrlSitsOnLightMedia(el) {
+    const rects = this._lightMediaRects;
+    if (!el || !el.getBoundingClientRect) return false;
+    if (typeof el.closest === 'function') {
+      try { if (el.closest('[data-dl-media-under="1"]')) return true; } catch {}
+    }
+    if (!rects || rects.length === 0) return false;
+    let r;
+    try { r = el.getBoundingClientRect(); } catch { return false; }
+    if (!r || r.width < 8 || r.height < 8) return false;
+    const area = r.width * r.height;
+    for (let i = 0; i < rects.length; i++) {
+      const hit = rects[i];
+      if (!hit || !hit.rect) continue;
+      if (this._overlapArea(r, hit.rect) < area * 0.5) continue;
+      if (this._hasOpaqueAncestorSurface(el, hit.el)) continue;
+      return true;
+    }
+    return false;
+  },
+
+  _markMediaUnder(el) {
+    if (!el || el.getAttribute('data-dl-media-under') === '1') return;
+    el.setAttribute('data-dl-media-under', '1');
+    if (!this.mediaUnderEls) this.mediaUnderEls = new Set();
+    this.mediaUnderEls.add(new WeakRef(el));
+  },
+
+  _uninvertControlsOnLightMedia() {
+    if (!this.invCtrlEls || this.invCtrlEls.size === 0) return;
+    const pending = [];
+    for (const ref of this.invCtrlEls) {
+      const el = ref.deref();
+      if (!el || !el.isConnected) continue;
+      if (this._ctrlSitsOnLightMedia(el)) pending.push(el);
+    }
+    for (let i = 0; i < pending.length; i++) {
+      const el = pending[i];
+      this._unmarkInvertedCtrl(el);
+      if (this.invCtrlState) {
+        this.invCtrlState.set(el, { sig: this._invCtrlSig ? this._invCtrlSig(el) : '', sheetGen: this.sheetGen, inverted: false });
+      }
+    }
+  },
+
+  _collectOverlayContrastText(overlay) {
+    const hits = [];
+    if (!overlay || typeof overlay.querySelectorAll !== 'function') return hits;
+    let found;
+    try { found = overlay.querySelectorAll('a,button,[role="button"],[role="link"],span,p,h1,h2,h3,h4,li'); } catch { return hits; }
+    const lim = Math.min(found.length, 24);
+    for (let i = 0; i < lim; i++) {
+      const t = found[i];
+      if (!t || !t.isConnected) continue;
+      if (t.getAttribute && t.getAttribute('data-dl-inv-ctrl') === '1') continue;
+      let cs;
+      try { cs = window.getComputedStyle(t); } catch { continue; }
+      const bg = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      if (bg && bg[3] >= 0.65) continue;
+      hits.push(t);
+    }
+    return hits;
+  },
+
+  _considerBgMedia(el, media) {
+    if (!el || !el.isConnected || !el.getBoundingClientRect || media.length >= 16) return;
+    let cs;
+    try { cs = window.getComputedStyle(el); } catch { return; }
+    const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
+    if (!bgImg || bgImg === 'none' || bgImg.indexOf('url(') === -1) return;
+    let rect;
+    try { rect = el.getBoundingClientRect(); } catch { return; }
+    if (!rect || rect.width < 120 || rect.height < 64) return;
+    for (let i = 0; i < media.length; i++) if (media[i].el === el) return;
+    media.push({ el, rect, bg: true });
+  },
+
+  _scanOverlaysOverLightMedia(scope) {
+    if (!scope || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    const doc = scope.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const root = (doc && doc.body) || scope;
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+
+    const media = [];
+    const mediaFound = root.querySelectorAll('img,video,canvas');
+    const mediaLim = Math.min(mediaFound.length, 24);
+    for (let i = 0; i < mediaLim && media.length < 12; i++) {
+      const el = mediaFound[i];
+      if (!el || !el.isConnected || !el.getBoundingClientRect) continue;
+      const tag = el.tagName;
+      if (tag !== 'IMG' && tag !== 'VIDEO' && tag !== 'CANVAS') continue;
+      if (tag === 'IMG' && el.complete === false) continue;
+      if (tag === 'VIDEO' && el.readyState < 2) continue;
+      if (tag === 'IMG' || tag === 'VIDEO') {
+        const wA = el.getAttribute ? (el.getAttribute('width') || '') : '';
+        const hA = el.getAttribute ? (el.getAttribute('height') || '') : '';
+        if (wA && hA && !wA.includes('%') && !hA.includes('%') && parseFloat(wA) > 0 && parseFloat(hA) > 0 && (parseFloat(wA) < 100 || parseFloat(hA) < 50)) {
+          continue;
+        }
+      }
+      let rect;
+      try { rect = el.getBoundingClientRect(); } catch { continue; }
+      if (!rect || rect.width < 120 || rect.height < 64) continue;
+      media.push({ el, rect });
+    }
+
+    const known = this._lightMediaRects || [];
+    for (let i = 0; i < known.length && media.length < 16; i++) {
+      const hit = known[i];
+      if (!hit || !hit.el || !hit.rect) continue;
+      let already = false;
+      for (let j = 0; j < media.length; j++) if (media[j].el === hit.el) { already = true; break; }
+      if (!already) media.push({ el: hit.el, rect: hit.rect, bg: hit.el.tagName !== 'IMG' && hit.el.tagName !== 'VIDEO' && hit.el.tagName !== 'CANVAS' });
+    }
+
+    const overlays = [];
+    const overlayFound = root.querySelectorAll('header,nav,[role="banner"],[role="navigation"]');
+    const overlayLim = Math.min(overlayFound.length, 8);
+    for (let i = 0; i < overlayLim; i++) {
+      const ov = overlayFound[i];
+      if (!ov || ov.nodeType !== 1) continue;
+      const role = ov.getAttribute ? (ov.getAttribute('role') || '').toLowerCase() : '';
+      if (ov.tagName !== 'HEADER' && ov.tagName !== 'NAV' && role !== 'banner' && role !== 'navigation') continue;
+      overlays.push(ov);
+    }
+
+    for (let o = 0; o < overlays.length; o++) {
+      const overlay = overlays[o];
+      this._considerBgMedia(overlay.parentElement, media);
+      let sib = overlay.nextElementSibling;
+      for (let hop = 0; sib && hop < 4; hop++, sib = sib.nextElementSibling) this._considerBgMedia(sib, media);
+    }
+    if (media.length === 0) {
+      this._uninvertControlsOnLightMedia();
+      return;
+    }
+
+    const sampleMediaLum = (item, sampleRect) => {
+      const el = item.el;
+      if (item.bg) {
+        const rec = this._lightMediaRects || [];
+        for (let k = 0; k < rec.length; k++) if (rec[k].el === el) return 0.5;
+        if (el.getAttribute && el.getAttribute('data-dl-dim') === '1') return 0.5;
+        return null;
+      }
+      return this._sampleMediaLuminance(el, item.rect, sampleRect ? [sampleRect] : null);
+    };
+
+    for (let m = 0; m < media.length; m++) {
+      const item = media[m];
+      const lum = sampleMediaLum(item, item.rect);
+      if (typeof lum === 'number' && lum >= 0.32) this._rememberLightMedia(item.el, item.rect);
+    }
+
+    for (let o = 0; o < overlays.length; o++) {
+      const overlay = overlays[o];
+      if (!overlay || !overlay.isConnected || !overlay.getBoundingClientRect) continue;
+      let oRect;
+      try { oRect = overlay.getBoundingClientRect(); } catch { continue; }
+      if (!oRect || oRect.width < 80 || oRect.height < 24 || oRect.height > 220) continue;
+      let ocs;
+      try { ocs = window.getComputedStyle(overlay); } catch { continue; }
+      const obg = ocs && ocs.backgroundColor ? parseColor(ocs.backgroundColor) : null;
+      if (obg && obg[3] >= 0.45) continue;
+
+      let lightHit = null;
+      const oArea = Math.max(1, oRect.width * oRect.height);
+      for (let m = 0; m < media.length; m++) {
+        const item = media[m];
+        if (this._overlapArea(oRect, item.rect) < oArea * 0.35) continue;
+        const lum = sampleMediaLum(item, oRect);
+        if (typeof lum === 'number' && lum >= 0.32) {
+          lightHit = item;
+          this._rememberLightMedia(item.el, item.rect);
+          break;
+        }
+      }
+      if (!lightHit) continue;
+
+      this._markMediaUnder(overlay);
+      this._uninvertControlsOnLightMedia();
+      const collected = this._collectOverlayContrastText(overlay);
+      const overlaid = this._findOverlaidLightText(overlay, oRect, overlay, false);
+      const textEls = collected.slice();
+      if (overlaid && overlaid.textEls) {
+        for (let t = 0; t < overlaid.textEls.length; t++) {
+          if (textEls.indexOf(overlaid.textEls[t]) === -1) textEls.push(overlaid.textEls[t]);
+        }
+      }
+      if (textEls.length > 0) this._markOnLight(textEls, lightHit.el);
+    }
+
+    this._uninvertControlsOnLightMedia();
   },
 };

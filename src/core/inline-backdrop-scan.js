@@ -482,5 +482,7 @@ export const inlineBackdropScanMethods = {
     }
 
     this._uninvertControlsOnLightMedia();
-  },
-};
+    if (typeof this._restoreAuthorInvertOnLightMedia === 'function') {
+      this._restoreAuthorInvertOnLightMedia();
+    }
+  },};

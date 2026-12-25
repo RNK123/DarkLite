@@ -140,3 +140,58 @@ export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWo
 
   return true;
 }
+
+/**
+ * Decide whether a 16x16 RGBA buffer is a flat, light/white monochrome logo or icon
+ * on a transparent background. Used to undo author `filter: invert()` that painted
+ * those assets black for a light header, once DarkLite has darkened the surface.
+ */
+export function isLightMonochromeRasterData(data, isSmallIcon, isSvgImg) {
+  let transparent = 0;
+  let visible = 0;
+  let lightNeutral = 0;
+  let colorful = 0;
+  let opaque = 0;
+  let sumL = 0;
+  let sumL2 = 0;
+  let minL = 255;
+  let maxL = 0;
+
+  for (let idx = 0; idx < data.length; idx += 4) {
+    const a = data[idx + 3];
+    if (a < 20) {
+      transparent++;
+      continue;
+    }
+    visible++;
+    const r = data[idx];
+    const g = data[idx + 1];
+    const b = data[idx + 2];
+    const luma = r * 0.299 + g * 0.587 + b * 0.114;
+    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const spread = maxC - minC;
+    const sat = maxC > 0 ? spread / maxC : 0;
+    if (spread > 108 || (spread > 48 && luma > 76) || (spread > 24 && sat > 0.32 && luma > 48)) {
+      colorful++;
+    }
+    if (luma > 165 && spread <= 40) lightNeutral++;
+    if (a >= 200) {
+      opaque++;
+      sumL += luma;
+      sumL2 += luma * luma;
+      if (luma < minL) minL = luma;
+      if (luma > maxL) maxL = luma;
+    }
+  }
+
+  const minTransparent = isSvgImg && isSmallIcon ? 8 : 32;
+  if (visible < 6 || transparent < minTransparent) return false;
+  if (lightNeutral / visible < 0.84 || colorful / visible > 0.12) return false;
+  if (!isSvgImg && opaque >= 24) {
+    const meanL = sumL / opaque;
+    const stdL = Math.sqrt(Math.max(0, sumL2 / opaque - meanL * meanL));
+    if (stdL > 11 && (maxL - minL) > 42) return false;
+  }
+  return true;
+}

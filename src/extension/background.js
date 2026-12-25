@@ -20,7 +20,7 @@ import {
   syncContextMenus,
   toggleSiteForTab,
 } from './bg-sync.js';
-import /*@lazy*/ { isDarkMonochromeRasterData } from '../core/raster-logo.js';
+import /*@lazy*/ { isDarkMonochromeRasterData, isLightMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang, canonicalJson } from './storage.js';
 import /*@lazy*/ { ingestTelemetryEvent, ingestTelemetryUpdate, trackConfigUserSignals, recordBackgroundError, getTelemetryReport, clearTelemetry, flushTelemetryNow } from './bg-telemetry.js';
 import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
@@ -393,7 +393,8 @@ async function probeRemoteImage(msg) {
           const data = ctx.getImageData(0, 0, sz, sz).data;
           const isWideWordmark = !isSmallIcon && bitmap.height > 0 && bitmap.width >= bitmap.height * 2.2;
           const invert = isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWordmark);
-          const verdict = { kind: 'logo', invert };
+          const lightMono = !invert && isLightMonochromeRasterData(data, isSmallIcon, isSvgImg);
+          const verdict = { kind: 'logo', invert, lightMono };
           putImgCache(probeKey, verdict, true);
           return verdict;
         } else {

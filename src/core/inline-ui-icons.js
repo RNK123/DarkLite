@@ -778,6 +778,7 @@ export const inlineUiIconMethods = {
 
     // Author `filter: invert()` on a light/white icon (or its wrapper) paints it black.
     // Once DarkLite darkens the header/surface, undo that invert so the light glyph stays visible.
+    // Also pin `hover:invert` / `group-hover:invert` hosts before interaction applies the filter.
     if (!this._findAuthorInvertHost && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
     if (this._svgComputedPaintIsLightMono && this._svgComputedPaintIsLightMono(svg)) {
       this._maybeNeutralizeLightAuthorInvert(svg, surfaceCache);
@@ -832,5 +833,38 @@ export const inlineUiIconMethods = {
         else this._writeInlineProp(sh, 'stroke', this.transformer.textCss, 'important');
       }
     }
+  },
+
+  // Re-check header/nav glyphs after `:hover` / `:focus-within` applies invert or dark fill.
+  _refreshHeaderGlyphContrast(root) {
+    if (!root || !this.smartIcons || !this.transformer) return;
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    if (!this._findAuthorInvertHost && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
+    if (!this._inspectUiSvgIcon) this._ensurePostPaintMixins();
+    const scope = root.nodeType === 1 ? root : null;
+    if (!scope || !scope.isConnected || typeof scope.querySelectorAll !== 'function') return;
+    const surfaceCache = new Map();
+    const writes = [];
+    const svgs = scope.querySelectorAll('svg');
+    const svgLim = Math.min(svgs.length, 48);
+    for (let i = 0; i < svgLim; i++) this._inspectUiSvgIcon(svgs[i], surfaceCache, writes);
+    const imgs = scope.querySelectorAll('img');
+    const imgLim = Math.min(imgs.length, 24);
+    for (let i = 0; i < imgLim; i++) {
+      const img = imgs[i];
+      if (!img || !img.isConnected) continue;
+      const src = img.currentSrc || (img.getAttribute && img.getAttribute('src')) || '';
+      const isSvgSrc = /\.svg(?:[?#]|$)/i.test(src);
+      const lightCached = typeof this._isCachedLightMonoLogo === 'function' && this._isCachedLightMonoLogo(src, false, isSvgSrc);
+      let pinned = false;
+      if (!lightCached && this.authorInvertNeutralized) {
+        for (const ref of this.authorInvertNeutralized) {
+          const host = ref.deref();
+          if (host && (host === img || (host.contains && host.contains(img)))) { pinned = true; break; }
+        }
+      }
+      if (lightCached || pinned) this._maybeNeutralizeLightAuthorInvert(img, surfaceCache);
+    }
+    this._flushUiWrites(writes);
   },
 };

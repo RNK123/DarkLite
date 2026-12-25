@@ -348,6 +348,13 @@ export const inlineLogoMethods = {
     return Number.isFinite(n) ? n : 0;
   },
 
+  _classHasInvertUtility(el) {
+    if (!el) return false;
+    const raw = el.className;
+    const s = typeof raw === 'string' ? raw : (raw && raw.baseVal) || (el.getAttribute && el.getAttribute('class')) || '';
+    return /(?:^|[:\s])invert(?:$|\s)/.test(s);
+  },
+
   _findAuthorInvertHost(el) {
     if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
     let cur = el;
@@ -357,6 +364,20 @@ export const inlineLogoMethods = {
       try { cs = window.getComputedStyle(cur); } catch { return null; }
       const filt = `${(cs && cs.filter) || ''} ${(cs && cs.webkitFilter) || ''}`;
       if (this._filterInvertAmount(filt) >= 0.5) return cur;
+      const tag = cur.tagName;
+      if (tag === 'HEADER' || tag === 'NAV' || tag === 'BODY' || tag === 'HTML') break;
+    }
+    return null;
+  },
+
+  // `:hover` / `:focus-within` / `group-hover:invert` stay inert until interaction, so the
+  // computed-style walk above misses them at load. Pin those hosts before the invert paints.
+  _findAuthorInvertClassHost(el) {
+    if (!el) return null;
+    let cur = el;
+    for (let depth = 0; cur && cur.nodeType === 1 && depth < 6; depth++, cur = cur.parentElement) {
+      if (cur.getAttribute && cur.getAttribute('data-dl-inv') === '1') return null;
+      if (this._classHasInvertUtility(cur)) return cur;
       const tag = cur.tagName;
       if (tag === 'HEADER' || tag === 'NAV' || tag === 'BODY' || tag === 'HTML') break;
     }
@@ -373,7 +394,7 @@ export const inlineLogoMethods = {
 
   _maybeNeutralizeLightAuthorInvert(el, surfaceCache = null) {
     if (!el || !this.smartIcons) return false;
-    const host = this._findAuthorInvertHost(el);
+    const host = this._findAuthorInvertHost(el) || this._findAuthorInvertClassHost(el);
     if (!host) return false;
     if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
     if (!this._isOnDarkSurface(el, false, surfaceCache)) return false;

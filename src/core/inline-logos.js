@@ -143,6 +143,11 @@ export const inlineLogoMethods = {
     const ih = attrH || img.naturalHeight;
     const isSmallUiIcon = (iw > 0 && ih > 0 && iw <= 48 && ih <= 48) ||
       (isSvgSrc && iw > 0 && ih > 0 && iw <= 64 && ih <= 64);
+    if (src && !isSvgSrc && !this.probeImage && this._corsTaintedLogoUrls && this._corsTaintedLogoUrls.has(src)) {
+      this.probedImgs.add(img);
+      return;
+    }
+
     const cachedUrlVerdict = this._getCachedLogoVerdict(src, isSmallUiIcon, isSvgSrc);
     if (cachedUrlVerdict !== undefined) {
       if (!cachedUrlVerdict) {
@@ -454,6 +459,21 @@ export const inlineLogoMethods = {
     this.probedImgs.add(img);
     this.probeCount++;
     try {
+      if (resolvedSrc && this._corsTaintedLogoUrls && this._corsTaintedLogoUrls.has(resolvedSrc)) {
+        if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
+        if (this._isOnDarkSurface(img, false, surfaceCache)) {
+          if (isSvgImg || (isSmallIcon && inUiChrome && !RASTER_EXT_RE.test(resolvedSrc))) {
+            if (this.probedBgSvgs.get(img) !== resolvedSrc) {
+              this.probedBgSvgs.set(img, resolvedSrc);
+              this._inspectExternalSvgAndInvert(img, resolvedSrc, '');
+            }
+          } else if (this.probeImage && !/^data:|^blob:/i.test(resolvedSrc)) {
+            this._probeRemoteLogo(img, resolvedSrc, isSmallIcon, isSvgImg);
+          }
+        }
+        return;
+      }
+
       if (!this.probeCanvas) {
         this.probeCanvas = document.createElement('canvas');
         this.probeCanvas.width = PROBE_SIZE;
@@ -478,12 +498,14 @@ export const inlineLogoMethods = {
           this.probedImgs.delete(img);
         }
       }
-    } catch {
+    } catch (err) {
       // Reset shared probeCanvas/probeCtx on error (especially SecurityError from cross-origin tainting)
       // so one tainted image never breaks all subsequent same-origin logo probes.
       this.probeCanvas = null;
       this.probeCtx = null;
       if (resolvedSrc) {
+        const isCorsTaint = !err || err.name === 'SecurityError' || /tainted|cross-origin|security/i.test(String(err.message || err));
+        if (isCorsTaint) this._markCorsTaintedLogoUrl(resolvedSrc);
         if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
         if (this._isOnDarkSurface(img, false, surfaceCache)) {
           if (isSvgImg || (isSmallIcon && inUiChrome && !RASTER_EXT_RE.test(resolvedSrc))) {
@@ -494,11 +516,22 @@ export const inlineLogoMethods = {
           } else if (this.probeImage && !/^data:|^blob:/i.test(resolvedSrc)) {
             this._probeRemoteLogo(img, resolvedSrc, isSmallIcon, isSvgImg);
           }
-        } else {
+        } else if (!isCorsTaint || this.probeImage || isSvgImg) {
           this.probedImgs.delete(img);
         }
       }
     }
+  },
+
+  _markCorsTaintedLogoUrl(url) {
+    if (!url) return;
+    if (!this._corsTaintedLogoUrls) this._corsTaintedLogoUrls = new Set();
+    if (this._corsTaintedLogoUrls.has(url)) return;
+    if (this._corsTaintedLogoUrls.size >= 512) {
+      const oldest = this._corsTaintedLogoUrls.values().next().value;
+      if (oldest !== undefined) this._corsTaintedLogoUrls.delete(oldest);
+    }
+    this._corsTaintedLogoUrls.add(url);
   },
 
   _flushEagerLogos() {

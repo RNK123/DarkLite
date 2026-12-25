@@ -1,7 +1,7 @@
 // Shared DOM visual & contrast auditor for DarkLite.
 // Reusable by both the automated multi-site CDP crawler and the live extension audit overlay.
 import { parseColor, clamp, rgb255ToHsl, relativeLuminance, contrastRatio, formatCssColor, compositeOver } from './color-parse.js';
-import { runExtraVisualChecks, auditSameOriginIframes } from './visual-audit-extra.js';
+import { runExtraVisualChecks, auditSameOriginIframes, checkDarkSvgImg, checkExtraPseudos, checkExtraFrames } from './visual-audit-extra.js';
 
 const SKIP_TEXT_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH', 'DEFS',
@@ -200,6 +200,11 @@ export function runVisualAudit(doc = document, options = {}) {
   const maxY = options.viewportOnly ? vh : Math.max(vh * (options.maxViewports || 3), 2400);
   const maxElements = options.maxElements || 4500;
   const maxIssuesPerType = options.maxIssuesPerType || 40;
+  const maxMs = options.maxMs === undefined ? 2500 : options.maxMs;
+  const now = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+  const auditStart = now();
+  const deadline = maxMs > 0 ? auditStart + maxMs : Infinity;
+  let timedOut = false;
 
   const csCache = new WeakMap();
   const getCS = (el) => {
@@ -235,9 +240,10 @@ export function runVisualAudit(doc = document, options = {}) {
   // Collect elements across light DOM and open Shadow DOMs
   const elements = [];
   const walkRoot = (root) => {
-    if (!root || elements.length >= maxElements) return;
+    if (!root || elements.length >= maxElements || timedOut) return;
     const iter = root.querySelectorAll ? root.querySelectorAll('*') : [];
     for (let i = 0; i < iter.length && elements.length < maxElements; i++) {
+      if ((i & 63) === 63 && now() >= deadline) { timedOut = true; break; }
       const el = iter[i];
       if (el.hasAttribute && el.hasAttribute('data-dl-audit-ui')) continue;
       elements.push(el);
@@ -247,10 +253,13 @@ export function runVisualAudit(doc = document, options = {}) {
   if (bodyEl) walkRoot(bodyEl);
   else if (htmlEl) walkRoot(htmlEl);
 
-  // Pre-collect visible media rectangles so text-on-photo overlays are detected accurately
+  // Pre-collect visible media rectangles with Y-range spatial bucketing (avoids O(E*M) scans)
+  const MEDIA_BUCKET_H = 256;
   const mediaRects = [];
+  const mediaBuckets = new Map();
   const photoRects = [];
-  for (let i = 0; i < elements.length; i++) {
+  for (let i = 0; i < elements.length && !timedOut; i++) {
+    if ((i & 63) === 63 && now() >= deadline) { timedOut = true; break; }
     const el = elements[i];
     const tag = el.tagName;
     if (tag !== 'IMG' && tag !== 'VIDEO' && tag !== 'CANVAS' && tag !== 'PICTURE') continue;
@@ -260,7 +269,15 @@ export function runVisualAudit(doc = document, options = {}) {
     if (isVisuallyHidden(cs, rect)) continue;
     if (rect.bottom < 0 || rect.top > maxY || rect.right < 0 || rect.left > vw) continue;
     if (rect.width >= 40 && rect.height >= 40) {
-      mediaRects.push({ el, rect });
+      const m = { id: mediaRects.length, el, rect };
+      mediaRects.push(m);
+      const b0 = Math.floor(rect.top / MEDIA_BUCKET_H);
+      const b1 = Math.floor(rect.bottom / MEDIA_BUCKET_H);
+      for (let b = b0; b <= b1; b++) {
+        let arr = mediaBuckets.get(b);
+        if (!arr) { arr = []; mediaBuckets.set(b, arr); }
+        arr.push(m);
+      }
       const src = (el.currentSrc || el.getAttribute('src') || '').toLowerCase();
       const isSvgOrDataIcon = /\.svg(?:[?#]|$)|^data:image\/svg/.test(src);
       const isLoadedImg = tag !== 'IMG' || (el.complete !== false && (el.naturalWidth === undefined || el.naturalWidth > 0));
@@ -331,9 +348,8 @@ export function runVisualAudit(doc = document, options = {}) {
         const bg = parseColor(cs.backgroundColor);
         const bgImg = cs.backgroundImage;
         if (bgImg && bgImg !== 'none') {
-          if (/url\(/i.test(bgImg)) {
-            if (!hasSolidOwnBg) overBgImage = true;
-          } else if (/gradient\(/i.test(bgImg)) {
+          if (/url\(/i.test(bgImg) && !hasSolidOwnBg) overBgImage = true;
+          if (/gradient\(/i.test(bgImg)) {
             const gCol = estimateGradientColor(bgImg);
             if (gCol && gCol[3] > 0.05) {
               targetLayers.push({ color: gCol, isGradient: true, el: cur });
@@ -377,21 +393,32 @@ export function runVisualAudit(doc = document, options = {}) {
     // Check if sitting directly over an overlapping media element without an opaque backing layer above that media
     let overMedia = overBgImage;
     if (!overMedia && !hasSolidOwnBg && mediaRects.length > 0) {
-      for (let i = 0; i < mediaRects.length; i++) {
-        const m = mediaRects[i];
-        if (m.el === el || el.contains(m.el) || !rectIntersects(elRect, m.rect, 0.4)) continue;
-        let hasOpaqueBgAboveMedia = false;
-        for (let k = 0; k < ancestorLayers.length; k++) {
-          const layer = ancestorLayers[k];
-          if (layer.el === htmlEl || layer.el === bodyEl) continue;
-          if (layer.color[3] >= 0.75 && (!layer.el.contains || !layer.el.contains(m.el))) {
-            hasOpaqueBgAboveMedia = true;
-            break;
+      const b0 = Math.floor(elRect.top / MEDIA_BUCKET_H);
+      const b1 = Math.floor(elRect.bottom / MEDIA_BUCKET_H);
+      const seen = b1 > b0 ? new Set() : null;
+      outer: for (let b = b0; b <= b1; b++) {
+        const bucket = mediaBuckets.get(b);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const m = bucket[i];
+          if (seen) {
+            if (seen.has(m.id)) continue;
+            seen.add(m.id);
           }
-        }
-        if (!hasOpaqueBgAboveMedia) {
-          overMedia = true;
-          break;
+          if (m.el === el || el.contains(m.el) || !rectIntersects(elRect, m.rect, 0.4)) continue;
+          let hasOpaqueBgAboveMedia = false;
+          for (let k = 0; k < ancestorLayers.length; k++) {
+            const layer = ancestorLayers[k];
+            if (layer.el === htmlEl || layer.el === bodyEl) continue;
+            if (layer.color[3] >= 0.75 && (!layer.el.contains || !layer.el.contains(m.el))) {
+              hasOpaqueBgAboveMedia = true;
+              break;
+            }
+          }
+          if (!hasOpaqueBgAboveMedia) {
+            overMedia = true;
+            break outer;
+          }
         }
       }
     }
@@ -433,6 +460,7 @@ export function runVisualAudit(doc = document, options = {}) {
   let checkedSurfaces = 0;
   let checkedIcons = 0;
   let checkedMedia = 0;
+  const wcag = { checked: 0, aaPass: 0, aaFail: 0, aaaPass: 0, aaaFail: 0 };
 
   const extraEnv = {
     getCS,
@@ -445,7 +473,8 @@ export function runVisualAudit(doc = document, options = {}) {
     pushIssue,
   };
 
-  for (let i = 0; i < elements.length; i++) {
+  for (let i = 0; i < elements.length && !timedOut; i++) {
+    if ((i & 15) === 15 && now() >= deadline) { timedOut = true; break; }
     const el = elements[i];
     const tag = el.tagName;
     const cs = getCS(el);
@@ -466,6 +495,10 @@ export function runVisualAudit(doc = document, options = {}) {
     // ------------------------------------------------------------------
     // 1. CORRUPTED / INVERTED MEDIA CHECK
     // ------------------------------------------------------------------
+    if (tag === 'IMG' && rect.width >= 12 && rect.height >= 12) {
+      const imgSrc = (el.currentSrc || el.getAttribute('src') || '');
+      if (/^data:image\/svg\+xml/i.test(imgSrc)) checkDarkSvgImg(el, imgSrc, rBox, extraEnv);
+    }
     if ((tag === 'IMG' || tag === 'VIDEO' || tag === 'CANVAS') && rect.width >= 64 && rect.height >= 64) {
       const src = (el.currentSrc || el.getAttribute('src') || '').toLowerCase();
       const isSvg = /\.svg(?:[?#]|$)|^data:image\/svg/.test(src);
@@ -589,15 +622,16 @@ export function runVisualAudit(doc = document, options = {}) {
     }
 
     // ------------------------------------------------------------------
-    // 3. TEXT WCAG CONTRAST CHECK
+    // 3. TEXT WCAG CONTRAST CHECK (incl. inline SVG <text>/<tspan> & gradient-backed overlays)
     // ------------------------------------------------------------------
     if (!SKIP_TEXT_TAGS.has(tag) && hasDirectText(el)) {
       const fontSize = parseFloat(cs.fontSize) || 14;
       if (fontSize >= 8) {
         checkedText++;
         const ctx = getVisualContext(el);
-        if (ctx.visible && !ctx.overMedia && !ctx.inactiveSubtree && ctx.opacity >= 0.55) {
-          const fgCol = parseColor(cs.color);
+        if (ctx.visible && (!ctx.overMedia || ctx.hasGradient) && !ctx.inactiveSubtree && ctx.opacity >= 0.55) {
+          const isSvgText = (tag === 'TEXT' || tag === 'TSPAN') && (el.namespaceURI === 'http://www.w3.org/2000/svg' || (el.closest && !!el.closest('svg')));
+          const fgCol = parseColor(isSvgText && cs.fill && cs.fill !== 'none' ? cs.fill : cs.color);
           if (fgCol && fgCol[3] > 0.1) {
             const fgAlpha = fgCol[3] * (ctx.hasSolidOwnBg ? ctx.ownOpacity : ctx.opacity);
             const effFgRaw = compositeOver([fgCol[0], fgCol[1], fgCol[2], fgAlpha], ctx.rawBg);
@@ -606,6 +640,9 @@ export function runVisualAudit(doc = document, options = {}) {
             const fgLum = relativeLuminance(effFg[0], effFg[1], effFg[2]);
             const fw = parseInt(cs.fontWeight, 10) || 400;
             const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fw >= 600);
+            wcag.checked++;
+            if (cr >= (isLarge ? 3.0 : 4.5)) wcag.aaPass++; else wcag.aaFail++;
+            if (cr >= (isLarge ? 4.5 : 7.0)) wcag.aaaPass++; else wcag.aaaFail++;
             const shadowBonus = hasStrongTextShadow(cs) ? 0.8 : 0;
             const highThresh = (isLarge ? 2.0 : 2.5) - shadowBonus;
             const medThresh = (isLarge ? 2.8 : 3.8) - shadowBonus;
@@ -747,59 +784,13 @@ export function runVisualAudit(doc = document, options = {}) {
       }
     }
 
-    // 5. EXTRA FRAMES / DOUBLE BORDERS / HARSH SYNTHETIC RIMS CHECK
-    if (rect.width >= 32 && rect.height >= 16) {
-      const bs = cs.boxShadow || '';
-      const rimM = bs && bs !== 'none' ? SYNTH_RIM_RE.exec(bs) : null;
-      const bStyle = cs.borderTopStyle || 'none';
-      const bWidth = parseFloat(cs.borderTopWidth) || 0;
-      const bCol = bStyle !== 'none' && bStyle !== 'hidden' && bWidth >= 0.5 && cs.borderTopColor ? parseColor(cs.borderTopColor) : null;
-      const hasVisibleBorder = !!(bCol && bCol[3] >= 0.12);
-      if (rimM) {
-        const rimAlpha = parseFloat(rimM[1] || rimM[2] || '0');
-        if (hasVisibleBorder) {
-          pushIssue({
-            type: 'extra-frame',
-            severity: 'medium',
-            pattern: 'double-frame',
-            selector: buildReadableSelector(el),
-            rect: rBox,
-            details: { tag: tag.toLowerCase(), border: formatCssColor(bCol[0], bCol[1], bCol[2], 1), rimAlpha, boxShadow: bs.slice(0, 100) },
-          });
-        } else if (NON_CARD_FRAME_TAGS.has(tag) || rimAlpha >= 0.13) {
-          pushIssue({
-            type: 'extra-frame',
-            severity: 'medium',
-            pattern: 'harsh-synthetic-rim',
-            selector: buildReadableSelector(el),
-            rect: rBox,
-            details: { tag: tag.toLowerCase(), rimAlpha, boxShadow: bs.slice(0, 100) },
-          });
-        }
-      } else if (hasVisibleBorder && bCol[3] >= 0.8 && rect.width * rect.height >= 1600 && el.getAttribute('data-dl-inv-ctrl') !== '1') {
-        const bLum = relativeLuminance(bCol[0], bCol[1], bCol[2]);
-        const bHsl = rgb255ToHsl(bCol[0], bCol[1], bCol[2]);
-        const fgCol = cs.color ? parseColor(cs.color) : null;
-        const isCurrentColorOutline = !!(fgCol && (tag === 'BUTTON' || tag === 'A' || cs.cursor === 'pointer') &&
-          Math.abs(fgCol[0] - bCol[0]) <= 2 && Math.abs(fgCol[1] - bCol[1]) <= 2 && Math.abs(fgCol[2] - bCol[2]) <= 2);
-        if (!isCurrentColorOutline && bLum >= 0.78 && bHsl[1] <= 20 && pageBgLum < 0.15) {
-          const ctx = getVisualContext(el);
-          if (ctx.visible && !ctx.overMedia && ctx.renderedBgLum < 0.20) {
-            pushIssue({
-              type: 'extra-frame',
-              severity: 'medium',
-              pattern: 'phantom-white-border',
-              selector: buildReadableSelector(el),
-              rect: rBox,
-              details: { tag: tag.toLowerCase(), border: formatCssColor(bCol[0], bCol[1], bCol[2], 1), borderLum: +bLum.toFixed(3), bg: formatCssColor(ctx.renderedBg[0], ctx.renderedBg[1], ctx.renderedBg[2], 1) },
-            });
-          }
-        }
-      }
-    }
+    checkExtraPseudos(el, tag, rect, rBox, win, extraEnv);
+    checkExtraFrames(el, tag, cs, rect, rBox, pageBgLum, SYNTH_RIM_RE, NON_CARD_FRAME_TAGS, extraEnv);
   }
 
-  auditSameOriginIframes(doc, runVisualAudit, options, pushIssue);
+  const iframeStats = timedOut
+    ? { sameOrigin: 0, crossOrigin: 0 }
+    : auditSameOriginIframes(doc, runVisualAudit, { ...options, maxMs: Number.isFinite(deadline) ? Math.max(50, deadline - now()) : options.maxMs }, pushIssue);
 
   // Group issues by root-cause pattern
   const byPattern = {};
@@ -837,6 +828,10 @@ export function runVisualAudit(doc = document, options = {}) {
       media: checkedMedia,
     },
     byPattern,
+    wcag,
+    iframes: iframeStats,
+    timedOut,
+    elapsedMs: Math.round(now() - auditStart),
     photoRects: photoRects.slice(0, 40),
     issues,
   };

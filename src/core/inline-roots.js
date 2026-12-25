@@ -55,13 +55,20 @@ export function coalesceUiRoots(rawRoots) {
       // Compute Lowest Common Ancestor (LCA) of the burst so a localized chart/table update
       // stays scoped to its container instead of rescanning the entire `document.body`!
       const chain = [];
-      for (let p = roots[0]; p && p.nodeType === 1; p = p.parentElement) chain.push(p);
+      const chainIdx = new Map();
+      for (let p = roots[0]; p && p.nodeType === 1; p = p.parentElement) {
+        chainIdx.set(p, chain.length);
+        chain.push(p);
+      }
       let lcaIdx = 0;
       for (let i = 1; i < roots.length && lcaIdx < chain.length - 1; i++) {
         let cur = roots[i];
         while (cur && cur.nodeType === 1) {
-          const hit = chain.indexOf(cur, lcaIdx);
-          if (hit !== -1) { lcaIdx = hit; break; }
+          const hit = chainIdx.get(cur);
+          if (hit !== undefined) {
+            if (hit > lcaIdx) lcaIdx = hit;
+            break;
+          }
           cur = cur.parentElement;
         }
       }

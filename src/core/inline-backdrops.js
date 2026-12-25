@@ -712,15 +712,17 @@ export const inlineBackdropMethods = {
       } else if (c.kind === 'bg') {
         if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
           if (this.probeImage && c.bgUrl && /^https?:\/\//i.test(c.bgUrl)) {
-            pendingWrites.push({ op: 'probeBg', c, els: eligibleEls });
+            const canFallbackScrim = !!(c.isGradientOverlay || c.isCoverBg) && !/data:image\/svg|\.svg(?:[?#")']|$)/i.test(c.bgImg);
+            pendingWrites.push({ op: 'probeBg', c, els: eligibleEls, fallbackOnNull: canFallbackScrim });
           } else if ((c.isGradientOverlay || (!this.probeImage && c.isCoverBg)) && !/data:image\/svg|\.svg(?:[?#")']|$)/i.test(c.bgImg)) {
             pendingWrites.push({ op: 'scrim', c, els: eligibleEls });
           }
         }
       } else if (c.kind === 'img') {
-        if (this.probeImage && !this.probedRemoteBackdrops.has(c.el) && eligibleEls.length > 0 && (validCount === 0 || darkCount / validCount >= 0.5 || minOrigLum < 0.55)) {
-          pendingWrites.push({ op: 'probeImg', c, els: eligibleEls });
-        } else if (!this.probeImage && validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
+        const hasMajorityDarkText = validCount > 0 && darkCount / validCount >= 0.5;
+        if (this.probeImage && !this.probedRemoteBackdrops.has(c.el) && eligibleEls.length > 0 && (validCount === 0 || hasMajorityDarkText || minOrigLum < 0.55)) {
+          pendingWrites.push({ op: 'probeImg', c, els: eligibleEls, fallbackOnNull: hasMajorityDarkText });
+        } else if (!this.probeImage && hasMajorityDarkText && eligibleEls.length > 0) {
           pendingWrites.push({ op: 'dim', el: c.el, els: eligibleEls });
         }
       } else if (validCount > 0 && darkCount / validCount >= 0.5 && eligibleEls.length > 0) {
@@ -733,8 +735,8 @@ export const inlineBackdropMethods = {
       if (w.op === 'canvas') applyBackdropFilterClause(this, w.el, CANVAS_DARK_FILTER);
       else if (w.op === 'dim') { this._applyBackdropDimFilter(w.el); this._markOnLight(w.els, w.el); }
       else if (w.op === 'scrim') { this._applyBgImageScrim(w.c.el, w.c.bgImg, 0.12); this._markOnLight(w.els, w.c.el); }
-      else if (w.op === 'probeBg') this._probeRemoteBackdrop(w.c.el, w.els, w.c.region, w.c.bgUrl, w.c.bgImg);
-      else if (w.op === 'probeImg') this._probeRemoteBackdrop(w.c.el, w.els, w.c.region);
+      else if (w.op === 'probeBg') this._probeRemoteBackdrop(w.c.el, w.els, w.c.region, w.c.bgUrl, w.c.bgImg, w.fallbackOnNull);
+      else if (w.op === 'probeImg') this._probeRemoteBackdrop(w.c.el, w.els, w.c.region, null, null, w.fallbackOnNull);
     }
   },
 
@@ -750,7 +752,7 @@ export const inlineBackdropMethods = {
     };
   },
 
-  _probeRemoteBackdrop(el, textEls, region, overrideUrl = null, bgImgForScrim = null) {
+  _probeRemoteBackdrop(el, textEls, region, overrideUrl = null, bgImgForScrim = null, fallbackOnNull = false) {
     if (!this.probeImage || !el || !el.isConnected) return;
     const rawUrl = overrideUrl || el.currentSrc || el.getAttribute('src') || '';
     if (!rawUrl || /^data:|^blob:/i.test(rawUrl)) return;
@@ -763,7 +765,8 @@ export const inlineBackdropMethods = {
       if (gen !== this._gen || !this.transformer || !el.isConnected) return;
       if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') return;
       const opaqueOk = res && (res.opaqueRatio === undefined || res.opaqueRatio >= 0.28);
-      if (res && opaqueOk && typeof res.meanLum === 'number' && res.meanLum >= 0.32) {
+      const shouldApply = (res && opaqueOk && typeof res.meanLum === 'number' && res.meanLum >= 0.32) || (res == null && fallbackOnNull);
+      if (shouldApply) {
         if (bgImgForScrim) {
           this._applyBgImageScrim(el, bgImgForScrim, 0.12);
         } else {

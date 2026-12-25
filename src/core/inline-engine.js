@@ -22,10 +22,7 @@ const COLOR_STYLE_ATTR_RE = /(?:color|background|border|outline|shadow|fill|stro
 const FRAME_BUDGET_MS = 3.5;
 const WEAKREF_PRUNE_THRESHOLD = 2048;
 
-let _styleMixed = false;
-let _svgMixed = false;
-let _logoMixed = false;
-let _postPaintMixed = false;
+let _styleMixed = false, _svgMixed = false, _logoMixed = false, _postPaintMixed = false;
 
 export class InlineEngine {
   constructor(transformer, varGraph, opts = {}) {
@@ -53,8 +50,8 @@ export class InlineEngine {
     this.dimmedEls = new Set();
     this.onLightEls = new Set();
     this.keepColorEls = new Set();
-    // Inverted monochrome selected controls (`data-dl-inv-ctrl="1"`)
-    this.invCtrlEls = new Set();
+    // Inverted monochrome selected controls (`data-dl-inv-ctrl="1"`) and light-media overlays
+    this.invCtrlEls = new Set(); this.mediaUnderEls = new Set(); this._lightMediaRects = [];
     this._invCtrlRefMap = new WeakMap();
     this._hasLightZone = false;
     this._hasExtMutated = false;
@@ -784,6 +781,7 @@ export class InlineEngine {
     if (this.svgSizeCache) this.svgSizeCache = new WeakMap();
     if (this.svgExplicitPaintCache) this.svgExplicitPaintCache = new WeakMap();
     this._invCtrlRefMap = new WeakMap();
+    this._lightMediaRects = [];
     this.pendingUiRoots.clear();
     this.pendingUiControlRoots.clear();
     this.queue.length = 0;
@@ -841,6 +839,7 @@ export class InlineEngine {
     clearAttrRefs(this.onLightEls, 'data-dl-on-light', 'data-dl-on-light-bd');
     clearAttrRefs(this.keepColorEls, 'data-dl-keep-color');
     clearAttrRefs(this.invCtrlEls, 'data-dl-inv-ctrl', 'data-dl-inv-bd');
+    clearAttrRefs(this.mediaUnderEls, 'data-dl-media-under'); this.mediaUnderEls = new Set();
     clearAttrRefs(this.pseudoBarEls, 'data-dl-pseudo-bar');
     clearAttrRefs(this.blendNormEls, 'data-dl-blend-norm');
 
@@ -893,7 +892,6 @@ export class InlineEngine {
     this._hasLightZone = false;
     return false;
   }
-
   _pruneDeadRefs() { this._ensureStyleMixin(); return this._pruneDeadRefs(); }
   _normalizeInvertBlend(root) { this._ensureStyleMixin(); return this._normalizeInvertBlend(root); }
 }

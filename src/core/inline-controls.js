@@ -326,6 +326,11 @@ export const inlineControlMethods = {
       let cs;
       try { cs = getElWin(el).getComputedStyle(el); } catch { return; }
       if (!cs || cs.visibility === 'hidden') return;
+      if (typeof this._ctrlSitsOnLightMedia === 'function' && this._ctrlSitsOnLightMedia(el)) {
+        if (strippedMark || el.getAttribute('data-dl-inv-ctrl') === '1') queueUnmark(el);
+        reject();
+        return;
+      }
 
       // Visual fingerprint fast-skip: if this element was already verified non-inverted at this sheetGen
       // and neither its rendered bg/fg colors nor any positive selection attribute changed (e.g. hover/focus/

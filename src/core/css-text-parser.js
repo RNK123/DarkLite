@@ -4,7 +4,8 @@
 // and computes geometry & special-property bitmasks inline in a single O(1) Map lookup per declaration.
 import { PROP_ROLE } from './constants.js';
 import { mightBeColorVarValue } from './css-value.js';
-import { parseDimFlag, isPrefersDarkMedia, isForcedColorsOnlyMedia, MASK_ICON_VAL_RE, PRINT_MEDIA_RE, trimImpEnd } from './sheet-decl.js';
+import { parseDimFlag, isPrefersDarkMedia, isForcedColorsOnlyMedia, MASK_ICON_VAL_RE, trimImpEnd } from './sheet-decl.js';
+import { stripPrintFromMedia } from './sheet-decl-helpers.js';
 import { isDarkDestructiveBlend } from './sheet-blend.js';
 function skipStrOrComment(css, q, limit) {
   const ch = css.charCodeAt(q);
@@ -665,7 +666,7 @@ export function scanCssText(css, streamHooks = null) {
             if (m) {
               const url = (m[1] || m[2] || '').trim();
               const rest = (m[3] || '').trim();
-              if (url && !/\bprint\b/i.test(rest)) imports.push({ url, media: rest });
+              if (url && stripPrintFromMedia(rest) !== null) imports.push({ url, media: rest });
             }
           } else if (name === 'layer' && prelude) {
             layerStatements.push(`@layer ${prelude};`);
@@ -687,11 +688,12 @@ export function scanCssText(css, streamHooks = null) {
           continue;
         }
         if (SKIP_AT_BLOCKS.has(name)) { i = blockEnd; continue; }
-        if (name === 'media' && ((PRINT_MEDIA_RE.test(prelude) && prelude.indexOf(',') === -1) ||
-            (streamHooks && (isPrefersDarkMedia(prelude) || (streamHooks.skipForcedColors && isForcedColorsOnlyMedia(prelude)))))) {
-          i = blockEnd; continue;
+        let effPrelude = name === 'media' ? stripPrintFromMedia(prelude) : prelude;
+        if (name === 'media' && (effPrelude === null || (streamHooks && (isPrefersDarkMedia(effPrelude) || (streamHooks.skipForcedColors && isForcedColorsOnlyMedia(effPrelude)))))) { i = blockEnd; continue; }
+        if (name === 'scope' && !effPrelude && streamHooks) {
+          if (streamHooks.scopeAttr) effPrelude = `([${streamHooks.scopeAttr}])`;
+          else { i = blockEnd; continue; }
         }
-        if (name === 'scope' && streamHooks && !prelude) { i = blockEnd; continue; }
         if (KEYFRAMES_AT_BLOCKS.has(name)) {
           if (prelude) {
             const kfFrames = parseKeyframesBlock(k + 1, blockEnd - 1);
@@ -706,18 +708,18 @@ export function scanCssText(css, streamHooks = null) {
         }
         if (WRAP_AT_BLOCKS.has(name)) {
           if (peekColorHit(k) >= blockEnd && !hasCommentBefore(k, blockEnd) && !hasAtBefore(k + 1, blockEnd)) { i = blockEnd; continue; }
-          const h = prelude ? `@${name} ${prelude}` : `@${name}`;
+          const h = effPrelude ? `@${name} ${effPrelude}` : `@${name}`;
           if (streamHooks) {
             const innerOut = [];
             parseBlock(k + 1, blockEnd - 1, [...wrappers, h], innerOut);
             if (innerOut.length > 0) {
               const innerCss = innerOut.length === 1 ? innerOut[0] : innerOut.join('');
-              if (h === openAtHdr) openAtBody += innerCss;
+              if (h === openAtHdr && h !== '@layer') openAtBody += innerCss;
               else { flushAt(); openAtHdr = h; openAtBody = innerCss; }
             }
           } else {
             const inner = parseBlock(k + 1, blockEnd - 1);
-            if (inner.length > 0) nodes.push({ t: 'a', name, prelude, h, c: inner });
+            if (inner.length > 0) nodes.push({ t: 'a', name, prelude: effPrelude, h, c: inner });
           }
         }
         i = blockEnd;
@@ -813,15 +815,15 @@ export function scanCssText(css, streamHooks = null) {
         if (k < end && css.charCodeAt(k) === 123) {
           const blockEnd = skipBalancedFast(k, end);
           const prelude = flatVal(stripInlineComments(css.slice(j, k)).trim());
-          const skipPrint = name === 'media' && PRINT_MEDIA_RE.test(prelude) && prelude.indexOf(',') === -1;
-          if (!skipPrint && WRAP_AT_BLOCKS.has(name)) {
+          const effPrelude = name === 'media' ? stripPrintFromMedia(prelude) : prelude;
+          if (effPrelude !== null && WRAP_AT_BLOCKS.has(name)) {
             const sub = parseStyleBody(k + 1, blockEnd - 1);
             const subNodes = [];
             if (sub.decls.length > 0) subNodes.push({ t: 'd', d: sub.decls, f: sub.dFlags });
             if (sub.children) subNodes.push(...sub.children);
             if (subNodes.length > 0) {
               if (!children) children = [];
-              children.push({ t: 'a', name, prelude, h: prelude ? `@${name} ${prelude}` : `@${name}`, c: subNodes });
+              children.push({ t: 'a', name, prelude: effPrelude, h: effPrelude ? `@${name} ${effPrelude}` : `@${name}`, c: subNodes });
             }
           }
           i = blockEnd;

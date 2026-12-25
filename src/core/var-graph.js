@@ -6,8 +6,52 @@
 import { ROLE, shadowVarName, isShadowVar } from './constants.js';
 import { transformCustomPropValue } from './css-value.js';
 
-const VAR_DEP_RE = /var\(\s*(--[a-zA-Z0-9_-]+)/gi;
-const WRAPPED_VAR_RE = /\b(rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\(\s*var\(\s*(--[a-zA-Z0-9_-]+)/gi;
+const VAR_DEP_RE = /var\(\s*(--(?:\\.|[^\s,()\\])+)/gi;
+const WRAPPED_FN_RE = /\b(rgba?|hsla?|oklch|oklab)\(/gi;
+const LEADING_VAR_RE = /^var\(\s*(--(?:\\.|[^\s,()\\])+)/i;
+
+function extractWrappedDeps(raw, selfName) {
+  let wrappedDeps = null;
+  WRAPPED_FN_RE.lastIndex = 0;
+  let fm;
+  while ((fm = WRAPPED_FN_RE.exec(raw)) !== null) {
+    const fn = fm[1].toLowerCase();
+    const open = fm.index + fm[0].length - 1;
+    let depth = 1, p = open + 1;
+    while (p < raw.length && depth > 0) {
+      const ch = raw.charCodeAt(p);
+      if (ch === 40) depth++;
+      else if (ch === 41) depth--;
+      p++;
+    }
+    if (depth !== 0) continue;
+    const body = raw.slice(open + 1, p - 1).trim();
+    const kind = (fn === 'rgb' || fn === 'rgba') ? 1 : (fn === 'hsl' || fn === 'hsla') ? 2 : 3;
+    let targetTok = body;
+    if (kind === 2) {
+      // Split top-level args to distinguish 3-channel `hsl(h, s, l)` from triplet `hsl(var(--hsl) / a)`
+      const args = [];
+      let d = 0, s = 0, hasComma = false;
+      for (let i = 0; i < body.length; i++) {
+        const ch = body.charCodeAt(i);
+        if (ch === 40) d++;
+        else if (ch === 41 && d > 0) d--;
+        else if (d === 0 && ch === 44) { hasComma = true; args.push(body.slice(s, i).trim()); s = i + 1; }
+      }
+      if (hasComma) {
+        args.push(body.slice(s).trim());
+        if (args.length >= 3) targetTok = args[2];
+      }
+    }
+    const vm = LEADING_VAR_RE.exec(targetTok);
+    if (!vm) continue;
+    const dep = vm[1];
+    if (dep === selfName || isShadowVar(dep)) continue;
+    if (!wrappedDeps) wrappedDeps = [];
+    wrappedDeps.push(kind, dep);
+  }
+  return wrappedDeps;
+}
 const ROOT_SEL_RE = /^(?::root|html|body|:host)(?:\s*,\s*(?::root|html|body|:host))*$/i;
 const WRAPPED_ROLES = [
   null,
@@ -68,33 +112,32 @@ export class VarGraph {
     let wrappedDeps = null;
     const firstParen = raw.indexOf('(');
     if (firstParen !== -1 && (raw.indexOf('v') !== -1 || raw.indexOf('V') !== -1)) {
-      let depSet = this.deps.get(name);
-      VAR_DEP_RE.lastIndex = 0;
-      let m;
-      let foundVar = false;
-      while ((m = VAR_DEP_RE.exec(raw)) !== null) {
-        foundVar = true;
-        const dep = m[1];
-        if (dep !== name && !isShadowVar(dep)) {
-          if (!depSet) {
-            depSet = new Set();
-            this.deps.set(name, depSet);
-          }
-          depSet.add(dep);
+      let skipPlainDeps = false;
+      if (raw.lastIndexOf('(') !== firstParen) {
+        wrappedDeps = extractWrappedDeps(raw, name);
+        // Only skip plain deps for Bulma-style 3-channel `hsla?(h, s, l)` where H/S are never rewritten.
+        const rt = raw.trim();
+        if (wrappedDeps && /^hsla?\(/i.test(rt) && rt.endsWith(')') && rt.indexOf(',') !== -1 && rt.indexOf(',', rt.indexOf(',') + 1) !== -1) {
+          skipPlainDeps = true;
         }
       }
-      // Pre-extract wrapped triplet dependencies once at addDef time (never re-run regex during propagate/re-theme)
-      if (foundVar && raw.lastIndexOf('(') !== firstParen) {
-        WRAPPED_VAR_RE.lastIndex = 0;
-        let fm;
-        while ((fm = WRAPPED_VAR_RE.exec(raw)) !== null) {
-          const dep = fm[2];
-          if (dep === name || isShadowVar(dep)) continue;
-          const fn = fm[1].toLowerCase();
-          const kind = (fn === 'rgb' || fn === 'rgba') ? 1 : (fn === 'hsl' || fn === 'hsla') ? 2 : fn === 'oklch' ? 3 : 0;
-          if (kind) {
-            if (!wrappedDeps) wrappedDeps = [];
-            wrappedDeps.push(kind, dep);
+      let depSet = this.deps.get(name);
+      if (skipPlainDeps) {
+        for (let w = 1; w < wrappedDeps.length; w += 2) {
+          if (!depSet) { depSet = new Set(); this.deps.set(name, depSet); }
+          depSet.add(wrappedDeps[w]);
+        }
+      } else {
+        VAR_DEP_RE.lastIndex = 0;
+        let m;
+        while ((m = VAR_DEP_RE.exec(raw)) !== null) {
+          const dep = m[1];
+          if (dep !== name && !isShadowVar(dep)) {
+            if (!depSet) {
+              depSet = new Set();
+              this.deps.set(name, depSet);
+            }
+            depSet.add(dep);
           }
         }
       }
@@ -415,11 +458,12 @@ export class VarGraph {
         parts.push(`${entry.selector}{${entry.body}}`);
         i++;
       } else {
-        // Merge strictly adjacent rules sharing identical wrapper stack (100% cascade-preserving)
+        // Merge strictly adjacent rules sharing identical wrapper stack (NEVER merge anonymous @layer!)
         const wk = entry.wKey;
+        const hasAnonLayer = entry.wrappers.includes('@layer');
         let inner = `${entry.selector}{${entry.body}}`;
         let j = i + 1;
-        while (j < ordered.length && ordered[j].wKey === wk) {
+        while (!hasAnonLayer && j < ordered.length && ordered[j].wKey === wk) {
           inner += `\n${ordered[j].selector}{${ordered[j].body}}`;
           j++;
         }

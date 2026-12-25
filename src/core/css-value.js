@@ -2,15 +2,8 @@
 // var() with demand-driven role tracking, light-dark(), color-mix(), and SVG data URIs.
 import { ROLE, KEYWORD_PASSTHROUGH, shadowVarName, isShadowVar } from './constants.js';
 import {
-  getNamedColors,
-  parseColor,
-  findMatchingParen,
-  splitTopLevel,
-  splitWhitespaceTopLevel,
-  parseBareRgbTriplet,
-  parseBareHslTriplet,
-  parseBareOklchTriplet,
-  parseLowAlphaTransparentMix,
+  getNamedColors, parseColor, findMatchingParen, splitTopLevel, splitWhitespaceTopLevel,
+  parseBareRgbTriplet, parseBareHslTriplet, parseBareOklchTriplet, parseLowAlphaTransparentMix,
 } from './color-parse.js';
 import { formatCssColor, formatTriplet, relativeLuminance } from './color-math.js';
 const COLOR_FN_HINT_RE = /(?:hsl|okl|(?:lab|lch|hwb|color|color-mix|light-dark|gradient)\(|data:image\/svg)/;
@@ -41,9 +34,7 @@ function rewriteLowAlphaTransparentMix(parts, tokenRole, transformer, onVarUse, 
   const [cOut, tOut] = info.applyPct(rw.value);
   return info.colorIdx === 1 ? `color-mix(${parts[0]}, ${cOut}, ${tOut})` : `color-mix(${parts[0]}, ${tOut}, ${cOut})`;
 }
-function isIdentChar(cc) {
-  return (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || (cc >= 48 && cc <= 57) || cc === 45 || cc === 95;
-}
+function isIdentChar(cc) { return (cc >= 97 && cc <= 122) || (cc >= 65 && cc <= 90) || (cc >= 48 && cc <= 57) || cc === 45 || cc === 95; }
 function getValCacheBucket(transformer, key) {
   let b = transformer.valCache.get(key);
   if (!b) { b = new Map(); transformer.valCache.set(key, b); }
@@ -57,7 +48,7 @@ function tripletRoleFor(fn, role) {
     'B';
   if (fn === 'rgb' || fn === 'rgba') return base === 'T' ? ROLE.RGB_TEXT : base === 'S' ? ROLE.RGB_SHADOW : base === 'R' ? ROLE.RGB_BORDER : ROLE.RGB_BG;
   if (fn === 'hsl' || fn === 'hsla') return base === 'T' ? ROLE.HSL_TEXT : base === 'S' ? ROLE.HSL_SHADOW : base === 'R' ? ROLE.HSL_BORDER : ROLE.HSL_BG;
-  if (fn === 'oklch') return base === 'T' ? ROLE.OKLCH_TEXT : base === 'S' ? ROLE.OKLCH_SHADOW : base === 'R' ? ROLE.OKLCH_BORDER : ROLE.OKLCH_BG;
+  if (fn === 'oklch' || fn === 'oklab') return base === 'T' ? ROLE.OKLCH_TEXT : base === 'S' ? ROLE.OKLCH_SHADOW : base === 'R' ? ROLE.OKLCH_BORDER : ROLE.OKLCH_BG;
   return role;
 }
 /**
@@ -360,38 +351,35 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
+        if (lident === 'image-set' || lident === '-webkit-image-set') {
+          const rwSet = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
+          if (rwSet.changed) { out += trimmed.slice(last, i) + `${ident}(${rwSet.value})`; last = close + 1; changed = true; }
+          i = close + 1; continue;
+        }
         if (lident === 'light-dark') {
           const parts = splitTopLevel(body, ',');
           if (parts.length === 2) {
-            const lightBranch = parts[0].trim();
-            const darkBranch = parts[1].trim();
-            const lDark = darkBranch.toLowerCase();
+            const lightBranch = parts[0].trim(), darkBranch = parts[1].trim(), lDark = darkBranch.toLowerCase();
             let resolved = darkBranch;
-            let needsRewrite = lDark.indexOf('var(') !== -1 || lDark.indexOf('light-dark(') !== -1 ||
-              lightBranch.toLowerCase() === lDark;
-            let parsedDark = null;
-            if (!needsRewrite) {
-              parsedDark = parseColor(darkBranch);
-              if (parsedDark) {
-                const lum = relativeLuminance(parsedDark[0], parsedDark[1], parsedDark[2]);
-                const isTextLike = tokenRole === ROLE.TEXT || tokenRole === ROLE.LINK || tokenRole === ROLE.SVG_STROKE;
-                if (isTextLike ? lum < 0.15 : lum > 0.35) needsRewrite = true;
-              }
+            const hasDyn = lDark.indexOf('var(') !== -1 || lDark.indexOf('light-dark(') !== -1;
+            const same = lightBranch.toLowerCase() === lDark;
+            const isTextLike = tokenRole === ROLE.TEXT || tokenRole === ROLE.LINK || tokenRole === ROLE.SVG_STROKE;
+            const parsedDark = hasDyn ? null : parseColor(darkBranch);
+            const keepVivid = same && !hasDyn && !isTextLike && parsedDark &&
+              (Math.max(parsedDark[0], parsedDark[1], parsedDark[2]) - Math.min(parsedDark[0], parsedDark[1], parsedDark[2])) >= 60;
+            let needsRewrite = hasDyn || (same && !keepVivid);
+            if (!needsRewrite && !keepVivid && parsedDark) {
+              const lum = relativeLuminance(parsedDark[0], parsedDark[1], parsedDark[2]);
+              if (isTextLike ? lum < 0.15 : lum > 0.35) needsRewrite = true;
             }
             if (needsRewrite) {
               const rwDark = rewriteCssValue(darkBranch, tokenRole, transformer, onVarUse, opts);
               if (rwDark.changed) resolved = rwDark.value;
-              else if (parsedDark) {
-                const directDark = transformer.transformCss(darkBranch, tokenRole);
-                if (directDark !== null) resolved = directDark;
-              }
+              else if (parsedDark) { const d = transformer.transformCss(darkBranch, tokenRole); if (d !== null) resolved = d; }
             }
-            out += trimmed.slice(last, i) + resolved;
-            last = close + 1;
-            changed = true;
+            out += trimmed.slice(last, i) + resolved; last = close + 1; changed = true;
           }
-          i = close + 1;
-          continue;
+          i = close + 1; continue;
         }
         if (lident === 'color-mix') {
           let direct = null;
@@ -437,33 +425,34 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
               let nextBody = body;
               const rwRel = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
               if (rwRel.changed) nextBody = rwRel.value;
-              if (lident === 'oklch' || lident === 'oklab') {
+              const isTextLike = tokenRole === ROLE.TEXT || tokenRole === ROLE.LINK || tokenRole === ROLE.SVG_STROKE;
+              if (lident === 'oklch' || lident === 'oklab' || lident === 'lch' || lident === 'lab') {
+                const isLab100 = lident === 'lch' || lident === 'lab';
                 const mFrom = nextBody.match(/^(\s*from\s+(?:var\((?:[^()]|\([^()]*\))*\)|[a-z0-9#.-]+|\([^()]*\))\s+)(-?\d*\.?\d+(%?))(\s+)/i);
                 if (mFrom) {
-                  const rawLit = parseFloat(mFrom[2]);
-                  const isPct = mFrom[3] === '%';
-                  const L = isPct ? rawLit / 100 : rawLit;
-                  const isTextLike = tokenRole === ROLE.TEXT || tokenRole === ROLE.LINK || tokenRole === ROLE.SVG_STROKE;
-                  let mapped = null;
-                  if (!isTextLike && L >= 0.55 && L <= 1.0) {
-                    mapped = Math.min(0.42, (transformer.bgL || 0.217) + Math.max(0.03, (1 - L) * 0.55));
-                  } else if (isTextLike && L >= 0 && L <= 0.45) {
-                    mapped = Math.max(0.72, Math.min(0.93, 0.92 - L * 0.35));
-                  }
+                  const isPct = mFrom[3] === '%', L = (isPct || isLab100) ? parseFloat(mFrom[2]) / 100 : parseFloat(mFrom[2]);
+                  const mapped = (!isTextLike && L >= 0.55 && L <= 1.0) ? Math.min(0.42, (transformer.bgL || 0.217) + Math.max(0.03, (1 - L) * 0.55))
+                    : (isTextLike && L >= 0 && L <= 0.45) ? Math.max(0.72, Math.min(0.93, 0.92 - L * 0.35)) : null;
                   if (mapped !== null) {
-                    const fmt = isPct ? `${(mapped * 100).toFixed(1)}%` : mapped.toFixed(3);
+                    const fmt = isPct ? `${(mapped * 100).toFixed(1)}%` : isLab100 ? (mapped * 100).toFixed(1) : mapped.toFixed(3);
                     nextBody = mFrom[1] + fmt + mFrom[4] + nextBody.slice(mFrom[0].length);
                   }
+                } else if (nextBody === body && !isTextLike) {
+                  const mCalc = nextBody.match(/^(\s*from\s+(?:var\((?:[^()]|\([^()]*\))*\)|[a-z0-9#.-]+)\s+)(calc\([^)]*\))(\s+)/i);
+                  if (mCalc && /\bl\b/i.test(mCalc[2])) nextBody = mCalc[1] + `min(0.42, ${mCalc[2]})` + mCalc[3] + nextBody.slice(mCalc[0].length);
+                }
+              } else if (lident === 'hsl' || lident === 'hsla') {
+                const mHsl = nextBody.match(/^(\s*from\s+(?:var\((?:[^()]|\([^()]*\))*\)|[a-z0-9#.-]+|\([^()]*\))\s+\S+\s+\S+\s+)(-?\d*\.?\d+)%(\s*(?:\/.*)?)$/i);
+                if (mHsl) {
+                  const L = parseFloat(mHsl[2]) / 100;
+                  const mapped = (!isTextLike && L >= 0.55 && L <= 1.0) ? Math.min(0.35, 0.10 + (1 - L) * 0.45)
+                    : (isTextLike && L >= 0 && L <= 0.45) ? Math.max(0.72, Math.min(0.92, 0.90 - L * 0.35)) : null;
+                  if (mapped !== null) nextBody = mHsl[1] + `${(mapped * 100).toFixed(1)}%` + mHsl[3];
                 }
               }
-              if (nextBody !== body) {
-                out += trimmed.slice(last, i) + `${ident}(${nextBody})`;
-                last = close + 1;
-                changed = true;
-              }
+              if (nextBody !== body) { out += trimmed.slice(last, i) + `${ident}(${nextBody})`; last = close + 1; changed = true; }
             }
-            i = close + 1;
-            continue;
+            i = close + 1; continue;
           }
           const whole = trimmed.slice(i, close + 1);
           const direct = bodyHasVar
@@ -700,8 +689,46 @@ function rewriteGradientBody(body, role, transformer, onVarUse, opts) {
   }
   return { value: out.join(', '), changed };
 }
+const SCALAR_PCT_RE = /^(?:100(?:\.0+)?|\d{1,2}(?:\.\d+)?|\.\d+)%$/;
+const SCALAR_UNIT_RE = /^(?:0?\.\d+|1(?:\.0+)?)$/;
+
+function wrapSingleChannelVar(tok, tripletRole, transformer, onVarUse) {
+  const t = tok.trim();
+  if (!t.toLowerCase().startsWith('var(')) return null;
+  const close = findMatchingParen(t, 3);
+  if (close !== t.length - 1) return null;
+  const parts = splitTopLevel(t.slice(4, close), ','), varName = parts[0].trim();
+  if (!varName.startsWith('--') || isShadowVar(varName)) return null;
+  if (onVarUse) onVarUse(varName, tripletRole);
+  let fb = `var(${varName})`;
+  if (parts.length >= 2) {
+    const rawFb = parts.slice(1).join(',').trim();
+    fb = `var(${varName}, ${(transformer ? transformCustomPropValue(rawFb, tripletRole, transformer, onVarUse) : null) || rawFb})`;
+  }
+  return `var(${shadowVarName(varName, tripletRole)}, ${fb})`;
+}
+
 function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onVarUse, opts) {
   const trimmed = body.trim();
+  if (fn === 'hsl' || fn === 'hsla') {
+    const cParts = splitTopLevel(trimmed, ',');
+    if (cParts.length >= 3) {
+      const rwL = wrapSingleChannelVar(cParts[2], tripletRole, transformer, onVarUse);
+      if (!rwL) return null;
+      cParts[2] = rwL;
+      return cParts.map((p) => p.trim()).join(', ');
+    }
+  }
+  if (fn === 'oklch' || fn === 'oklab') {
+    const slashIdx = trimmed.indexOf('/'), main = slashIdx !== -1 ? trimmed.slice(0, slashIdx).trim() : trimmed;
+    const wParts = splitWhitespaceTopLevel(main);
+    if (wParts.length >= 3) {
+      const rwL = wrapSingleChannelVar(wParts[0], tripletRole, transformer, onVarUse);
+      if (!rwL) return null;
+      wParts[0] = rwL;
+      return wParts.join(' ') + (slashIdx !== -1 ? ` ${trimmed.slice(slashIdx).trim()}` : '');
+    }
+  }
   if (!trimmed.toLowerCase().startsWith('var(')) return null;
   const close = findMatchingParen(trimmed, 3);
   if (close === -1) return null;
@@ -710,8 +737,6 @@ function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onV
   const parts = splitTopLevel(trimmed.slice(4, close), ',');
   const varName = parts[0].trim();
   if (!varName.startsWith('--') || isShadowVar(varName)) return null;
-  // Low-alpha static hairline/tint over single-def :root triplet var (e.g. `rgba(var(--grey-1000-rgb), .06)`):
-  // transform with the true alpha so dark hairlines lift to light hairlines instead of invisible dark-on-dark.
   if (rest && opts && opts.varGraph && transformer && (role === ROLE.BORDER || role === ROLE.BG || role === ROLE.BG_IMG)) {
     const aRaw = rest.slice(1).trim();
     const alpha = aRaw.endsWith('%') ? parseFloat(aRaw.slice(0, -1)) / 100 : (/^(?:\d+\.?\d*|\.\d+)$/.test(aRaw) ? parseFloat(aRaw) : NaN);
@@ -786,6 +811,21 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
       const out = formatTriplet(r, g, b, role);
       return isHsl && parsed.comma ? out.replace(/ /g, ', ') : out;
     }
+    if (isHsl && SCALAR_PCT_RE.test(trimmed)) {
+      const v = Math.round((parseFloat(trimmed) / 100) * 255);
+      const [r, g, b] = transformer.transformRgba(v, v, v, 1, role);
+      return `${(((Math.max(r, g, b) + Math.min(r, g, b)) / 510) * 100).toFixed(1).replace(/\.0$/, '')}%`;
+    }
+    if (isOklch && (SCALAR_PCT_RE.test(trimmed) || SCALAR_UNIT_RE.test(trimmed))) {
+      const isPct = trimmed.endsWith('%');
+      const L = isPct ? parseFloat(trimmed) / 100 : parseFloat(trimmed);
+      const gray = parseColor(`oklch(${L} 0 0)`);
+      if (gray) {
+        const [r, g, b] = transformer.transformRgba(gray[0], gray[1], gray[2], 1, role);
+        const outL = parseFloat(formatTriplet(r, g, b, role).split(' ')[0]);
+        if (Number.isFinite(outL)) return isPct ? `${(outL * 100).toFixed(1)}%` : outL.toFixed(3);
+      }
+    }
     if (trimmed.toLowerCase().startsWith('var(')) { const rw = rewriteCssValue(trimmed, role, transformer, onVarUse, opts); return rw.changed ? rw.value : null; }
     return null;
   }
@@ -810,14 +850,15 @@ export function transformCustomPropValue(raw, role, transformer, onVarUse = null
 export function mightBeColorVarValue(val) {
   const s = (val.charCodeAt(0) <= 32 || val.charCodeAt(val.length - 1) <= 32) ? val.trim() : val;
   const len = s.length;
-  if (len < 3) return false;
+  if (len < 2) return false;
   const c0 = s.charCodeAt(0);
-  if (c0 === 35) return true; // #hex
+  if (c0 === 35) return len >= 3; // #hex
   const hasParen = s.indexOf('(') !== -1;
-  // Ultra-fast rejection of single-token numeric/dimension tokens (e.g. `12px`, `1.5rem`, `400`, `100%`)
   if (!hasParen && ((c0 >= 48 && c0 <= 57) || c0 === 45 || c0 === 43 || c0 === 46) && s.indexOf(' ') === -1 && s.indexOf(',') === -1) {
+    if (SCALAR_PCT_RE.test(s) || SCALAR_UNIT_RE.test(s)) return true;
     if (NON_COLOR_UNIT_RE.test(s)) return false;
   }
+  if (len < 3) return false;
   if (s.indexOf('#') !== -1) return true;
   if (hasParen) {
     const sl = s.toLowerCase();

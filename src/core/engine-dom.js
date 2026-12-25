@@ -180,6 +180,8 @@ export const domMethods = {
   // --- MutationObserver & MAIN-world hook event handling ---
 
   _disconnectObservers() {
+    this._headerGlyphHoverWatch = false;
+    this._headerGlyphHoverRaf = 0;
     if (this.domObserver) {
       this.domObserver.disconnect();
       this.domObserver = null;
@@ -686,6 +688,7 @@ export const domMethods = {
       attributes: true,
       attributeFilter: SUBTREE_OBSERVE_ATTRS,
     });
+    this._ensureHeaderGlyphHoverWatch();
     if (this.isSubframe && !this._onSubframeResize && this.win && typeof this.win.addEventListener === 'function') {
       this._onSubframeResize = () => {
         if (!this.active || this.mode !== 'dynamic') return;
@@ -699,6 +702,40 @@ export const domMethods = {
         }, 60);
       };
       try { this.win.addEventListener('resize', this._onSubframeResize, { passive: true }); } catch {}
+    }
+  },
+
+  _ensureHeaderGlyphHoverWatch() {
+    if (this._headerGlyphHoverWatch || !this.doc || typeof this.doc.addEventListener !== 'function') return;
+    this._headerGlyphHoverWatch = true;
+    const onInteract = (ev) => {
+      if (!this.active || this.mode !== 'dynamic' || !this.inlineEngine || !this.inlineEngine.smartIcons) return;
+      const t = ev && ev.target;
+      if (!t || t.nodeType !== 1 || typeof t.closest !== 'function') return;
+      let chrome = null;
+      try { chrome = t.closest('header,nav,aside'); } catch { return; }
+      if (!chrome) return;
+      if (this._headerGlyphHoverRaf) return;
+      const sched = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+      this._headerGlyphHoverRaf = sched(() => {
+        this._headerGlyphHoverRaf = 0;
+        if (!this.active || this.mode !== 'dynamic' || !this.inlineEngine) return;
+        if (typeof this.inlineEngine._refreshHeaderGlyphContrast !== 'function') {
+          this.inlineEngine._ensurePostPaintMixins();
+          this.inlineEngine._ensureLogoMixin();
+        }
+        if (typeof this.inlineEngine._refreshHeaderGlyphContrast === 'function') {
+          this.inlineEngine._refreshHeaderGlyphContrast(chrome);
+        }
+      });
+    };
+    const opts = this._listenerAbort ? { capture: true, passive: true, signal: this._listenerAbort.signal } : { capture: true, passive: true };
+    try {
+      this.doc.addEventListener('pointerover', onInteract, opts);
+      this.doc.addEventListener('focusin', onInteract, opts);
+    } catch {
+      this.doc.addEventListener('pointerover', onInteract, true);
+      this.doc.addEventListener('focusin', onInteract, true);
     }
   },
 

@@ -205,4 +205,159 @@ describe('author invert() light monochrome header logos and icons', () => {
     const black = fillPixels((x, y) => (x >= 4 && x <= 11 && y >= 4 && y <= 11 ? [0, 0, 0, 255] : [0, 0, 0, 0]));
     assert.equal(isLightMonochromeRasterData(black, true, true), false);
   });
+
+  it('pins group-hover invert on a light dropdown chevron before header hover applies the filter', () => {
+    const prevWin = globalThis.window;
+    const ie = new InlineEngine(tr, null, { smartIcons: true });
+    ie._ensureLogoMixin();
+    ie._ensurePostPaintMixins();
+
+    const header = makeEl('nav');
+    const button = makeEl('button', { parentElement: header });
+    const wrap = makeEl('span', { parentElement: button, className: 'lg:group-hover:invert text-black group-hover:text-white' });
+    const path = makeEl('path', { parentElement: null });
+    const svg = makeEl('svg', {
+      parentElement: wrap,
+      rect: { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 },
+      querySelectorAll: (sel) => (String(sel).includes('path') ? [path] : []),
+    });
+    path.parentElement = svg;
+    path.closest = () => null;
+    wrap.children = [svg];
+    header.parentElement = makeEl('body');
+    header.querySelectorAll = (sel) => (String(sel) === 'svg' ? [svg] : []);
+
+    const styles = new Map();
+    styles.set(path, { fill: 'none', stroke: 'rgb(232, 230, 227)', strokeWidth: '1.6' });
+    styles.set(svg, { filter: 'none', backgroundColor: 'rgba(0,0,0,0)' });
+    styles.set(wrap, { filter: 'none', webkitFilter: 'none', backgroundColor: 'rgba(0,0,0,0)' });
+    styles.set(button, { filter: 'none', backgroundColor: 'rgba(0,0,0,0)' });
+    styles.set(header, { filter: 'none', backgroundColor: 'rgb(18, 19, 19)' });
+    styles.set(header.parentElement, { filter: 'none', backgroundColor: 'rgb(18, 19, 19)' });
+    globalThis.window = { getComputedStyle: (el) => styles.get(el) || { filter: 'none', fill: 'none', stroke: 'none', backgroundColor: 'rgba(0,0,0,0)' } };
+
+    try {
+      assert.equal(ie._classHasInvertUtility(wrap), true);
+      assert.equal(ie._findAuthorInvertHost(svg), null);
+      assert.equal(ie._findAuthorInvertClassHost(svg), wrap);
+      ie._inspectUiSvgIcon(svg, new Map(), []);
+      assert.equal(wrap.style.getPropertyValue('filter'), 'none');
+      assert.equal(wrap.style.getPropertyPriority('filter'), 'important');
+
+      // Hover then applies invert(); the pinned host must stay uninverted on the dark header.
+      styles.set(wrap, { filter: 'invert(1)', webkitFilter: 'invert(1)', backgroundColor: 'rgba(0,0,0,0)' });
+      ie._refreshHeaderGlyphContrast(header);
+      assert.equal(wrap.style.getPropertyValue('filter'), 'none');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  });
+
+  it('neutralizes hover invert() on a light header logo after the darkened header hover state', () => {
+    const prevWin = globalThis.window;
+    const ie = new InlineEngine(tr, null, { smartIcons: true });
+    ie._ensureLogoMixin();
+    ie._ensurePostPaintMixins();
+
+    const header = makeEl('header');
+    const img = makeEl('img', {
+      parentElement: header,
+      className: 'hover:invert',
+      rect: { left: 16, top: 12, right: 112, bottom: 44, width: 96, height: 32 },
+    });
+    header.parentElement = makeEl('body');
+    img.currentSrc = 'https://cdn.example/logo-white.svg';
+    ie._setCachedLightMonoLogo(img.currentSrc, false, true, true);
+
+    const styles = new Map();
+    styles.set(img, { filter: 'none', webkitFilter: 'none', backgroundColor: 'rgba(0,0,0,0)' });
+    styles.set(header, { filter: 'none', backgroundColor: 'rgb(24, 26, 27)' });
+    styles.set(header.parentElement, { filter: 'none', backgroundColor: 'rgb(24, 26, 27)' });
+    globalThis.window = { getComputedStyle: (el) => styles.get(el) || { filter: 'none', backgroundColor: 'rgba(0,0,0,0)' } };
+
+    header.querySelectorAll = (sel) => (String(sel) === 'img' ? [img] : (String(sel) === 'svg' ? [] : []));
+
+    try {
+      ie._maybeNeutralizeLightAuthorInvert(img);
+      assert.equal(img.style.getPropertyValue('filter'), 'none');
+      styles.set(img, { filter: 'invert(1)', webkitFilter: 'invert(1)', backgroundColor: 'rgba(0,0,0,0)' });
+      ie._refreshHeaderGlyphContrast(header);
+      assert.equal(img.style.getPropertyValue('filter'), 'none');
+      assert.equal(img.style.getPropertyPriority('filter'), 'important');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  });
+
+  it('lifts a dark dropdown chevron stroke on a darkened header', () => {
+    const prevWin = globalThis.window;
+    const ie = new InlineEngine(tr, null, { smartIcons: true });
+    ie._ensureLogoMixin();
+    ie._ensurePostPaintMixins();
+
+    const header = makeEl('nav');
+    const path = makeEl('path');
+    const svg = makeEl('svg', {
+      parentElement: header,
+      rect: { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 },
+      querySelectorAll: (sel) => (String(sel).includes('path') ? [path] : []),
+    });
+    path.parentElement = svg;
+    path.closest = () => null;
+    header.parentElement = makeEl('body');
+
+    const styles = new Map();
+    styles.set(path, { fill: 'none', stroke: 'rgb(0, 0, 0)', strokeWidth: '1.6' });
+    styles.set(svg, { filter: 'none', backgroundColor: 'rgba(0,0,0,0)' });
+    styles.set(header, { filter: 'none', backgroundColor: 'rgb(18, 19, 19)' });
+    styles.set(header.parentElement, { filter: 'none', backgroundColor: 'rgb(18, 19, 19)' });
+    globalThis.window = { getComputedStyle: (el) => styles.get(el) || { filter: 'none', fill: 'none', stroke: 'none', strokeWidth: '0', backgroundColor: 'rgba(0,0,0,0)' } };
+
+    try {
+      ie._inspectUiSvgIcon(svg, new Map(), null);
+      assert.equal(path.style.getPropertyValue('stroke'), tr.textCss);
+      assert.equal(path.style.getPropertyPriority('stroke'), 'important');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  });
+
+  it('keeps group-hover invert on a light chevron over an uninverted light hero photo', () => {
+    const prevWin = globalThis.window;
+    const ie = new InlineEngine(tr, null, { smartIcons: true });
+    ie._ensureLogoMixin();
+    ie._ensurePostPaintMixins();
+
+    const header = makeEl('header', { attrs: { 'data-dl-media-under': '1' } });
+    const wrap = makeEl('span', { parentElement: header, className: 'group-hover:invert' });
+    const path = makeEl('path');
+    const svg = makeEl('svg', {
+      parentElement: wrap,
+      rect: { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 },
+      querySelectorAll: (sel) => (String(sel).includes('path') ? [path] : []),
+    });
+    path.parentElement = svg;
+    path.closest = () => null;
+    header.parentElement = makeEl('body');
+    ie._hasLiveLightZones = () => true;
+
+    const styles = new Map();
+    styles.set(path, { fill: 'none', stroke: 'rgb(255, 255, 255)', strokeWidth: '1.6' });
+    styles.set(svg, { filter: 'none', backgroundColor: 'rgba(0,0,0,0)' });
+    styles.set(wrap, { filter: 'none', backgroundColor: 'rgba(0,0,0,0)' });
+    styles.set(header, { filter: 'none', backgroundColor: 'rgba(0,0,0,0)' });
+    styles.set(header.parentElement, { filter: 'none', backgroundColor: 'rgb(24, 26, 27)' });
+    globalThis.window = { getComputedStyle: (el) => styles.get(el) || { filter: 'none', fill: 'none', stroke: 'none', backgroundColor: 'rgba(0,0,0,0)' } };
+
+    try {
+      ie._inspectUiSvgIcon(svg, new Map(), []);
+      assert.equal(wrap.style.getPropertyValue('filter'), '');
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  });
 });

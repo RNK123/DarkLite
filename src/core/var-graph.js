@@ -10,6 +10,22 @@ const VAR_DEP_RE = /var\(\s*(--(?:\\.|[^\s,()\\])+)/gi;
 const WRAPPED_FN_RE = /\b(rgba?|hsla?|oklch|oklab)\(/gi;
 const LEADING_VAR_RE = /^var\(\s*(--(?:\\.|[^\s,()\\])+)/i;
 
+function splitTopWsBeforeSlash(body) {
+  const out = [];
+  let d = 0, start = -1;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body.charCodeAt(i);
+    if (ch === 40) { if (start === -1) start = i; d++; }
+    else if (ch === 41) { if (d > 0) d--; }
+    else if (d === 0 && ch === 47) { if (start !== -1) { out.push(body.slice(start, i)); start = -1; } break; }
+    else if (d === 0 && (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12)) {
+      if (start !== -1) { out.push(body.slice(start, i)); start = -1; }
+    } else if (start === -1) start = i;
+  }
+  if (start !== -1) out.push(body.slice(start));
+  return out;
+}
+
 function extractWrappedDeps(raw, selfName) {
   let wrappedDeps = null;
   WRAPPED_FN_RE.lastIndex = 0;
@@ -29,7 +45,7 @@ function extractWrappedDeps(raw, selfName) {
     const kind = (fn === 'rgb' || fn === 'rgba') ? 1 : (fn === 'hsl' || fn === 'hsla') ? 2 : 3;
     let targetTok = body;
     if (kind === 2) {
-      // Split top-level args to distinguish 3-channel `hsl(h, s, l)` from triplet `hsl(var(--hsl) / a)`
+      // Split top-level args to distinguish 3-channel `hsl(h, s, l)` / `hsl(h s l)` from triplet `hsl(var(--hsl) / a)`
       const args = [];
       let d = 0, s = 0, hasComma = false;
       for (let i = 0; i < body.length; i++) {
@@ -41,6 +57,9 @@ function extractWrappedDeps(raw, selfName) {
       if (hasComma) {
         args.push(body.slice(s).trim());
         if (args.length >= 3) targetTok = args[2];
+      } else {
+        const wParts = splitTopWsBeforeSlash(body);
+        if (wParts.length >= 3) targetTok = wParts[2];
       }
     }
     const vm = LEADING_VAR_RE.exec(targetTok);
@@ -53,6 +72,8 @@ function extractWrappedDeps(raw, selfName) {
   return wrappedDeps;
 }
 const ROOT_SEL_RE = /^(?::root|html|body|:host)(?:\s*,\s*(?::root|html|body|:host))*$/i;
+const SCALAR_L_MASK = ROLE.HSL_BG | ROLE.HSL_TEXT | ROLE.HSL_BORDER | ROLE.HSL_SHADOW
+  | ROLE.OKLCH_BG | ROLE.OKLCH_TEXT | ROLE.OKLCH_BORDER | ROLE.OKLCH_SHADOW;
 const WRAPPED_ROLES = [
   null,
   [ROLE.RGB_BG, ROLE.RGB_TEXT, ROLE.RGB_BORDER, ROLE.RGB_SHADOW],
@@ -115,17 +136,21 @@ export class VarGraph {
       let skipPlainDeps = false;
       if (raw.lastIndexOf('(') !== firstParen) {
         wrappedDeps = extractWrappedDeps(raw, name);
-        // Only skip plain deps for Bulma-style 3-channel `hsla?(h, s, l)` where H/S are never rewritten.
+        // Never pollute H/S or C/H scalar vars as plain color deps for 3-channel hsl()/oklch()/oklab().
         const rt = raw.trim();
-        if (wrappedDeps && /^hsla?\(/i.test(rt) && rt.endsWith(')') && rt.indexOf(',') !== -1 && rt.indexOf(',', rt.indexOf(',') + 1) !== -1) {
-          skipPlainDeps = true;
+        if (/^(?:hsla?|oklch|oklab)\(/i.test(rt) && rt.endsWith(')')) {
+          const inner = rt.slice(rt.indexOf('(') + 1, -1).trim();
+          const has2Commas = inner.indexOf(',') !== -1 && inner.indexOf(',', inner.indexOf(',') + 1) !== -1;
+          if (has2Commas || splitTopWsBeforeSlash(inner).length >= 3) skipPlainDeps = true;
         }
       }
       let depSet = this.deps.get(name);
       if (skipPlainDeps) {
-        for (let w = 1; w < wrappedDeps.length; w += 2) {
-          if (!depSet) { depSet = new Set(); this.deps.set(name, depSet); }
-          depSet.add(wrappedDeps[w]);
+        if (wrappedDeps) {
+          for (let w = 1; w < wrappedDeps.length; w += 2) {
+            if (!depSet) { depSet = new Set(); this.deps.set(name, depSet); }
+            depSet.add(wrappedDeps[w]);
+          }
         }
       } else {
         VAR_DEP_RE.lastIndex = 0;
@@ -341,6 +366,37 @@ export class VarGraph {
     const mBit = this._mBit || (this._mBit = []);
     const mVal = this._mVal || (this._mVal = []);
     const mReset = this._mReset || (this._mReset = []);
+    const invariantMemo = new Map();
+    const isInvariantVar = (varName) => {
+      const cached = invariantMemo.get(varName);
+      if (cached !== undefined) return cached;
+      const dList = this.defs.get(varName);
+      if (!dList || dList.length <= 1) { invariantMemo.set(varName, true); return true; }
+      let rootRaw = null;
+      const lastByGKey = new Map();
+      for (let i = 0; i < dList.length; i++) {
+        const d = dList[i];
+        const prev = lastByGKey.get(d.gKey);
+        if (!prev || d.important || !prev.important) lastByGKey.set(d.gKey, d);
+        if (d.wrappers.length === 0 && ROOT_SEL_RE.test(d.selector.trim()) && (!prev || d.important || !prev.important)) rootRaw = d.raw.trim();
+      }
+      if (rootRaw === null) { invariantMemo.set(varName, false); return false; }
+      let inv = true;
+      for (const d of lastByGKey.values()) {
+        if (d.raw.trim() !== rootRaw) { inv = false; break; }
+      }
+      invariantMemo.set(varName, inv);
+      return inv;
+    };
+    const hasOnlyInvariantDeps = (rawStr) => {
+      if (rawStr.indexOf('var(') === -1) return true;
+      VAR_DEP_RE.lastIndex = 0;
+      let vm;
+      while ((vm = VAR_DEP_RE.exec(rawStr)) !== null) {
+        if (!isInvariantVar(vm[1])) return false;
+      }
+      return true;
+    };
 
     for (const [name, list] of this.defs) {
       const mask = this.roles.get(name) || 0;
@@ -359,6 +415,7 @@ export class VarGraph {
         let declStr = '';
         let declCount = 0;
         let lr = null;
+        const rawTrim = def.raw.trim();
         const singleBit = (mask & (mask - 1)) === 0;
         let rem = mask;
         while (rem) {
@@ -368,8 +425,10 @@ export class VarGraph {
             ? transformCustomPropValue(def.raw, bit, transformer, null, emitOpts)
             : evalDefBit(def, bit);
           if (outVal !== null) {
-            declStr += `${shadowVarName(name, bit)}:${outVal}${def.important ? '!important' : ''};`;
-            declCount++;
+            if ((bit & SCALAR_L_MASK) === 0 || outVal !== rawTrim) {
+              declStr += `${shadowVarName(name, bit)}:${outVal}${def.important ? '!important' : ''};`;
+              declCount++;
+            }
           } else if (bit <= ROLE.SHADOW) {
             if (lr === null) lr = def.raw.trim().toLowerCase();
             if (lr === 'transparent' || lr === 'currentcolor') {
@@ -429,13 +488,80 @@ export class VarGraph {
         }
       }
 
+      // Prune dead same-gKey overrides, no-op scalar roles, same-selector wrapped dupes (`@supports`/`@media`),
+      // and static `:root` duplicates (`.theme-light`, `[data-theme=light]`).
+      let pruneMask = realMask;
+      while (pruneMask) {
+        const bit = pruneMask & -pruneMask;
+        pruneMask ^= bit;
+        // 1. Same-gKey last-wins (all defs with same gKey merge into one CSS rule block).
+        for (let k = 0; k < mLen; k++) {
+          if (mBit[k] !== bit || mVal[k] === null) continue;
+          const d1 = list[mDef[k]];
+          for (let j = k + 1; j < mLen; j++) {
+            if (mBit[j] !== bit || mVal[j] === null) continue;
+            const d2 = list[mDef[j]];
+            if (d2.gKey === d1.gKey && (d2.important || !d1.important)) { mVal[k] = null; break; }
+          }
+        }
+        let anyChanged = false;
+        let rootK = -1;
+        for (let k = 0; k < mLen; k++) {
+          if (mBit[k] !== bit || mVal[k] === null) continue;
+          const def = list[mDef[k]];
+          if (!mReset[k] && mVal[k] !== def.raw.trim()) anyChanged = true;
+          if (!mReset[k] && def.wrappers.length === 0 && ROOT_SEL_RE.test(def.selector.trim())) rootK = k;
+        }
+        if (!anyChanged && (bit & SCALAR_L_MASK) !== 0) {
+          for (let k = 0; k < mLen; k++) if (mBit[k] === bit) mVal[k] = null;
+          continue;
+        }
+        // 2. Same-selector unconditional def makes identical wrapped def (`@media`/`@supports`) redundant
+        // whenever no differing def for `bit` lies between them in source order.
+        for (let k = 0; k < mLen; k++) {
+          if (mBit[k] !== bit || mVal[k] === null) continue;
+          const def = list[mDef[k]];
+          if (def.wrappers.length === 0) continue;
+          const sel = def.selector.trim(), val = mVal[k], imp = def.important;
+          for (let u = 0; u < mLen; u++) {
+            if (u === k || mBit[u] !== bit || mVal[u] === null) continue;
+            const uDef = list[mDef[u]];
+            if (uDef.wrappers.length !== 0 || uDef.selector.trim() !== sel || mVal[u] !== val || uDef.important !== imp) continue;
+            const lo = u < k ? u : k, hi = u < k ? k : u;
+            let blocked = false;
+            for (let j = lo + 1; j < hi; j++) {
+              if (mBit[j] === bit && mVal[j] !== null && (mVal[j] !== val || list[mDef[j]].important !== imp)) { blocked = true; break; }
+            }
+            if (!blocked) { mVal[k] = null; break; }
+          }
+        }
+        // 3. Unconditional `:root` def with static value (or only invariant var() deps) makes
+        // identical non-root theme-reset defs (e.g. `.theme-light,[data-theme=light]`) redundant
+        // whenever no differing def for `bit` precedes them.
+        if (rootK !== -1 && mVal[rootK] !== null) {
+          const rootVal = mVal[rootK];
+          const rootDef = list[mDef[rootK]];
+          const rootImp = rootDef.important;
+          if (hasOnlyInvariantDeps(rootDef.raw)) {
+            let allSame = true;
+            for (let k = 0; k < mLen; k++) {
+              if (mBit[k] !== bit || mVal[k] === null) continue;
+              if (mVal[k] !== rootVal || list[mDef[k]].important !== rootImp) { allSame = false; break; }
+            }
+            if (allSame) {
+              for (let k = 0; k < mLen; k++) if (mBit[k] === bit && k !== rootK) mVal[k] = null;
+            }
+          }
+        }
+      }
+
       for (let k = 0; k < mLen; ) {
         const idx = mDef[k];
         const def = list[idx];
         const imp = def.important ? '!important' : '';
         let declStr = '';
         while (k < mLen && mDef[k] === idx) {
-          if (!mReset[k] || (realMask & mBit[k]) !== 0) {
+          if (mVal[k] !== null && (!mReset[k] || (realMask & mBit[k]) !== 0)) {
             declStr += `${shadowVarName(name, mBit[k])}:${mVal[k]}${imp};`;
             count++;
           }

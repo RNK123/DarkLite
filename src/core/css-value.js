@@ -708,25 +708,33 @@ function wrapSingleChannelVar(tok, tripletRole, transformer, onVarUse) {
   return `var(${shadowVarName(varName, tripletRole)}, ${fb})`;
 }
 
+function rewriteLightnessChannel(tok, role, tripletRole, isHsl, transformer, onVarUse) {
+  const rwVar = wrapSingleChannelVar(tok, tripletRole, transformer, onVarUse);
+  if (rwVar) return rwVar;
+  const t = tok.trim();
+  if (t.length <= 6 || !t.toLowerCase().startsWith('calc(') || findMatchingParen(t, 4) !== t.length - 1) return null;
+  const inner = t.slice(5, -1).trim();
+  if (!inner || /(?:^|[\s(])(?:1(?:\.0+)?|100%)\s*-\s*\(/i.test(inner)) return null;
+  const pct = isHsl || inner.indexOf('%') !== -1;
+  if (role === ROLE.TEXT || role === ROLE.LINK || role === ROLE.SVG_STROKE) return pct ? `clamp(68%, max(${t}, calc(100% - (${inner}))), 94%)` : `clamp(0.68, max(${t}, calc(1 - (${inner}))), 0.94)`;
+  if (isHsl) return null;
+  if (role === ROLE.BG || role === ROLE.BG_IMG) return pct ? `clamp(14%, min(${t}, calc(108% - (${inner}))), 30%)` : `clamp(0.16, min(${t}, calc(1.12 - (${inner}))), 0.34)`;
+  return role === ROLE.BORDER ? (pct ? `clamp(24%, min(${t}, calc(104% - (${inner}))), 42%)` : `clamp(0.26, min(${t}, calc(1.08 - (${inner}))), 0.45)`) : null;
+}
 function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onVarUse, opts) {
-  const trimmed = body.trim();
-  if (fn === 'hsl' || fn === 'hsla') {
+  const trimmed = body.trim(), isHsl = fn === 'hsl' || fn === 'hsla';
+  if (isHsl) {
     const cParts = splitTopLevel(trimmed, ',');
     if (cParts.length >= 3) {
-      const rwL = wrapSingleChannelVar(cParts[2], tripletRole, transformer, onVarUse);
-      if (!rwL) return null;
-      cParts[2] = rwL;
-      return cParts.map((p) => p.trim()).join(', ');
+      const rwL = rewriteLightnessChannel(cParts[2], role, tripletRole, true, transformer, onVarUse);
+      return rwL ? (cParts[2] = rwL, cParts.map((p) => p.trim()).join(', ')) : null;
     }
   }
-  if (fn === 'oklch' || fn === 'oklab') {
-    const slashIdx = trimmed.indexOf('/'), main = slashIdx !== -1 ? trimmed.slice(0, slashIdx).trim() : trimmed;
-    const wParts = splitWhitespaceTopLevel(main);
+  if (isHsl || fn === 'oklch' || fn === 'oklab') {
+    const sParts = splitTopLevel(trimmed, '/'), wParts = splitWhitespaceTopLevel(sParts[0].trim());
     if (wParts.length >= 3) {
-      const rwL = wrapSingleChannelVar(wParts[0], tripletRole, transformer, onVarUse);
-      if (!rwL) return null;
-      wParts[0] = rwL;
-      return wParts.join(' ') + (slashIdx !== -1 ? ` ${trimmed.slice(slashIdx).trim()}` : '');
+      const idx = isHsl ? 2 : 0, rwL = rewriteLightnessChannel(wParts[idx], role, tripletRole, isHsl, transformer, onVarUse);
+      return rwL ? (wParts[idx] = rwL, wParts.join(' ') + (sParts.length > 1 ? ` / ${sParts.slice(1).join('/').trim()}` : '')) : null;
     }
   }
   if (!trimmed.toLowerCase().startsWith('var(')) return null;
@@ -734,39 +742,25 @@ function rewriteTripletVarInsideFn(fn, body, role, tripletRole, transformer, onV
   if (close === -1) return null;
   const rest = trimmed.slice(close + 1).trim();
   if (rest && rest[0] !== '/' && rest[0] !== ',') return null;
-  const parts = splitTopLevel(trimmed.slice(4, close), ',');
-  const varName = parts[0].trim();
+  const parts = splitTopLevel(trimmed.slice(4, close), ','), varName = parts[0].trim();
   if (!varName.startsWith('--') || isShadowVar(varName)) return null;
   if (rest && opts && opts.varGraph && transformer && (role === ROLE.BORDER || role === ROLE.BG || role === ROLE.BG_IMG)) {
-    const aRaw = rest.slice(1).trim();
-    const alpha = aRaw.endsWith('%') ? parseFloat(aRaw.slice(0, -1)) / 100 : (/^(?:\d+\.?\d*|\.\d+)$/.test(aRaw) ? parseFloat(aRaw) : NaN);
+    const aRaw = rest.slice(1).trim(), alpha = aRaw.endsWith('%') ? parseFloat(aRaw.slice(0, -1)) / 100 : (/^(?:\d+\.?\d*|\.\d+)$/.test(aRaw) ? parseFloat(aRaw) : NaN);
     if (alpha > 0.002 && alpha < (role === ROLE.BORDER ? 0.52 : 0.22)) {
       const rawDef = opts.varGraph.getSingleRootDef(varName);
-      const parsed = rawDef && (fn === 'rgb' || fn === 'rgba' ? parseBareRgbTriplet(rawDef)
-        : fn === 'hsl' || fn === 'hsla' ? parseBareHslTriplet(rawDef)
-          : fn === 'oklch' ? parseBareOklchTriplet(rawDef) : null);
-      if (parsed) {
-        const [r, g, b, outA] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], alpha, role);
-        return '\x00' + formatCssColor(r, g, b, outA);
-      }
+      const parsed = rawDef && (fn === 'rgb' || fn === 'rgba' ? parseBareRgbTriplet(rawDef) : isHsl ? parseBareHslTriplet(rawDef) : fn === 'oklch' ? parseBareOklchTriplet(rawDef) : null);
+      if (parsed) { const [r, g, b, outA] = transformer.transformRgba(parsed.rgb[0], parsed.rgb[1], parsed.rgb[2], alpha, role); return '\x00' + formatCssColor(r, g, b, outA); }
     }
   }
   if (onVarUse) onVarUse(varName, tripletRole);
   const shadow = shadowVarName(varName, tripletRole);
   let fallback = `var(${varName})`;
-  if (parts.length >= 2) {
-    const rawFb = parts.slice(1).join(',').trim();
-    const tFb = transformer ? transformCustomPropValue(rawFb, tripletRole, transformer, onVarUse) : null;
-    fallback = `var(${varName}, ${tFb || rawFb})`;
-  }
+  if (parts.length >= 2) { const rawFb = parts.slice(1).join(',').trim(); fallback = `var(${varName}, ${(transformer ? transformCustomPropValue(rawFb, tripletRole, transformer, onVarUse) : null) || rawFb})`; }
   return `var(${shadow}, ${fallback})${rest ? (rest[0] === ',' ? rest : ' ' + rest) : ''}`;
 }
 function rewriteStaticChannelsDynamicAlpha(fn, body, role, transformer, shadowColorTransform = null) {
-  const resolveBaseRgb = (baseStr) => {
-    if (shadowColorTransform) return shadowColorTransform(baseStr, transformer, true);
-    const parsed = parseColor(baseStr);
-    return parsed ? transformer.transformRgba(parsed[0], parsed[1], parsed[2], 1, role) : null;
-  };
+  const resolveBaseRgb = (baseStr) => shadowColorTransform ? shadowColorTransform(baseStr, transformer, true)
+    : ((p) => p ? transformer.transformRgba(p[0], p[1], p[2], 1, role) : null)(parseColor(baseStr));
   const slashParts = splitTopLevel(body, '/');
   if (slashParts.length === 2) {
     const channels = slashParts[0].trim(), alphaExpr = slashParts[1].trim();
@@ -777,8 +771,7 @@ function rewriteStaticChannelsDynamicAlpha(fn, body, role, transformer, shadowCo
   if (fn === 'rgb' || fn === 'rgba' || fn === 'hsl' || fn === 'hsla') {
     const commaParts = splitTopLevel(body, ',');
     if (commaParts.length === 4) {
-      const ch = `${commaParts[0].trim()}, ${commaParts[1].trim()}, ${commaParts[2].trim()}`;
-      const alphaExpr = commaParts[3].trim();
+      const ch = `${commaParts[0].trim()}, ${commaParts[1].trim()}, ${commaParts[2].trim()}`, alphaExpr = commaParts[3].trim();
       if (!alphaExpr || ch.indexOf('var(') !== -1) return null;
       const rgb = resolveBaseRgb(`${fn.startsWith('hsl') ? 'hsl' : 'rgb'}(${ch})`);
       return rgb ? `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${alphaExpr})` : null;

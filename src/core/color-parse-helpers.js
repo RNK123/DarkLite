@@ -519,15 +519,12 @@ export function rgb255ToOklabLocal(r, g, b) {
 
 export function parseColorFunction(body) {
   const trimmed = body.trim();
-  if (!trimmed || trimmed.indexOf('(') !== -1) return null;
-  const slashIdx = trimmed.indexOf('/');
-  let main = trimmed;
-  let alphaTok;
-  if (slashIdx !== -1) {
-    main = trimmed.slice(0, slashIdx).trim();
-    alphaTok = trimmed.slice(slashIdx + 1).trim();
-  }
-  const parts = main.split(WS_RE);
+  if (!trimmed || FROM_RE.test(trimmed)) return null;
+  const slashParts = splitTopLevel(trimmed, '/');
+  if (slashParts.length > 2) return null;
+  const main = slashParts[0];
+  const alphaTok = slashParts.length === 2 ? slashParts[1] : undefined;
+  const parts = splitWhitespaceTopLevel(main);
   if (parts.length !== 4) return null;
   const space = parts[0].toLowerCase();
   const c1 = parseNumberOrPercent(parts[1], 1, 0);

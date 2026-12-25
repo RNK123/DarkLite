@@ -220,4 +220,67 @@ describe('Phase 2 CSS Compiler & Rendering antifragile regressions', () => {
     assert.ok(vcss.includes('--_dl-b-foo\\/bar:'), `escaped var missing: ${vcss}`);
     assert.ok(vcss.includes('--_dl-b-背景:var(--_dl-b-foo\\/bar, var(--foo\\/bar))'), `unicode var missing: ${vcss}`);
   });
+
+  it('13. parseColorFunction accepts calc() channels/slash and rejects relative color(from ...)', () => {
+    const c = parseColor('color(srgb calc(1 / 2) calc(0.2 + 0.3) 0.5 / 0.8)');
+    assert.ok(c && Math.abs(c[0] - 127.5) < 0.6 && Math.abs(c[1] - 127.5) < 0.6 && Math.abs(c[2] - 127.5) < 0.6 && Math.abs(c[3] - 0.8) < 0.01, `color(srgb calc): ${c}`);
+    const rw = rewriteCssValue('color(srgb calc(0.5 + 0.5) 1 1)', ROLE.BG, tr);
+    assert.equal(rw.changed, true, `expected white color(srgb calc) to darken: ${rw.value}`);
+    assert.equal(parseColor('color(from #ffffff srgb r g b)'), null, 'relative color(from ...) must not parse as static color');
+  });
+
+  it('14. CSS Color 4 space-separated hsl(var(--h) var(--s) var(--l) / a) rewrites ONLY lightness var', () => {
+    const css = [
+      ':root { --h: 220deg; --s: 15%; --bg-l: 98%; --fg-l: 18%;',
+      '--surf: hsl(var(--h) var(--s) var(--bg-l));',
+      '--ink: hsla(var(--h) var(--s) var(--fg-l) / 0.9); }',
+      '.card { background-color: var(--surf); color: var(--ink); }',
+    ].join('\n');
+    const vg = new VarGraph();
+    compileCssText(css, 1, tr, vg);
+    const vcss = vg.emitCss(tr);
+    assert.ok(vcss.includes('--_dl-b-surf:hsl(var(--h) var(--s) var(--_dl-hb-bg-l, var(--bg-l)))'), `space hsl bg: ${vcss}`);
+    assert.ok(vcss.includes('--_dl-t-ink:hsla(var(--h) var(--s) var(--_dl-ht-fg-l, var(--fg-l)) / 0.9)'), `space hsla text: ${vcss}`);
+    assert.ok(vcss.includes('--_dl-hb-bg-l:') && vcss.includes('--_dl-ht-fg-l:'), `missing scalar L vars: ${vcss}`);
+    assert.ok(!/--_dl-[a-z]+-(?:h|s)\b/.test(vcss), `must not emit shadow vars for --h/--s: ${vcss}`);
+  });
+
+  it('15. Dynamic calc() lightness in oklch()/hsl() lifts dark text without darkening light .dark text', () => {
+    const css = [
+      ':root { --surface: .995; --tone-span: -.895; --contrast-text: 1; --foreground-chroma: 0; --surface-hue: 220;',
+      '--foreground: oklch(calc(var(--surface) + var(--tone-span) * var(--contrast-text)) var(--foreground-chroma) var(--surface-hue)); }',
+      'body { color: var(--foreground); }',
+      '.btn { color: hsl(var(--h), var(--s), calc(var(--l) + var(--delta))); }',
+    ].join('\n');
+    const vg = new VarGraph();
+    const { css: out } = compileCssText(css, 1, tr, vg);
+    const vcss = vg.emitCss(tr);
+    assert.ok(vcss.includes('--_dl-t-foreground:oklch(clamp(0.68, max(calc(var(--surface) + var(--tone-span) * var(--contrast-text)), calc(1 - (var(--surface) + var(--tone-span) * var(--contrast-text)))), 0.94)'), `oklch calc text rewrite: ${vcss}`);
+    assert.ok(out.includes('clamp(68%, max(calc(var(--l) + var(--delta)), calc(100% - (var(--l) + var(--delta)))), 94%)'), `hsl calc text rewrite: ${out}`);
+    assert.ok(!/--_dl-[a-z]+-(?:surface-hue|foreground-chroma|tone-span)\b/.test(vcss), `must not pollute oklch calc helper vars: ${vcss}`);
+  });
+
+  it('16. VarGraph prunes redundant same-gKey, @media/@supports wrapped, and invariant .theme-light dupes', () => {
+    const css = [
+      ':root { --p-h: 221; --p-s: 14%; --p-l: 90%; --p-l: 96%; --p-c: hsla(var(--p-h), var(--p-s), var(--p-l), 1); --bd: hsl(var(--p-h), var(--p-s), calc(var(--p-l) - 5%)); }',
+      '@media (prefers-color-scheme: light) { :root { --p-l: 90%; --p-l: 96%; --p-c: hsla(var(--p-h), var(--p-s), var(--p-l), 1); } }',
+      '.theme-light, [data-theme=light] { --p-l: 90%; --p-l: 96%; --p-c: hsla(var(--p-h), var(--p-s), var(--p-l), 1); }',
+      ':root, .light { --gray-11: #646464; }',
+      '@supports (color: color(display-p3 1 1 1)) { :root, .light { --gray-11: color(display-p3 .392 .392 .392); } }',
+      '.box { background-color: var(--p-c); border-color: var(--bd); color: var(--gray-11); }',
+    ].join('\n');
+    const vg = new VarGraph();
+    compileCssText(css, 1, tr, vg);
+    const vcss = vg.emitCss(tr);
+    assert.equal((vcss.match(/--_dl-hb-p-l:/g) || []).length, 1, `expected single deduplicated --_dl-hb-p-l: ${vcss}`);
+    assert.equal((vcss.match(/--_dl-b-p-c:/g) || []).length, 1, `expected single deduplicated --_dl-b-p-c: ${vcss}`);
+    assert.equal((vcss.match(/--_dl-t-gray-11:/g) || []).length, 1, `expected @supports p3 dupe pruned: ${vcss}`);
+    assert.ok(!vcss.includes('theme-light') && !vcss.includes('prefers-color-scheme') && !vcss.includes('@supports'), `redundant blocks should be omitted: ${vcss}`);
+    assert.ok(!/--_dl-[a-z]+-p-[hs]\b/.test(vcss), `hsl calc must not pollute --p-h/--p-s: ${vcss}`);
+  });
+
+  it('17. buildBaseCss resets ::placeholder opacity to 1 with accessible placeholder color', () => {
+    const base = buildBaseCss(tr, THEME);
+    assert.ok(base.includes(':where(input::placeholder,textarea::placeholder){color:') && base.includes(';opacity:1;}'), `placeholder rule: ${base}`);
+  });
 });

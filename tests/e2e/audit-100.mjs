@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AUDIT_SITES_100 } from './audit-sites-100.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -102,6 +102,7 @@ const limit = parseInt(get('limit','0')) || 0;
 const concurrency = parseInt(get('concurrency','3')) || 3;
 const categories = get('category','').split(',').filter(Boolean);
 const siteIds = get('sites','').split(',').filter(Boolean);
+const sitesFile = get('sites-file','');
 const timeout = parseInt(get('timeout','12000')) || 12000;
 const settle = parseInt(get('settle','1400')) || 1400;
 const saveWorst = parseInt(get('save-worst','15')) || 15;
@@ -109,6 +110,10 @@ const noPixels = argv.includes('--no-pixels');
 const forensic = argv.includes('--forensic');
 
 let sites = [...AUDIT_SITES_100];
+if (sitesFile) {
+  const mod = await import(pathToFileURL(path.resolve(sitesFile)).href);
+  sites = [...(mod.AUDIT_SITES_50_EXTRA || mod.AUDIT_SITES_100 || mod.AUDIT_SITES || mod.default || [])];
+}
 if (categories.length) sites = sites.filter(s => categories.includes(s.category));
 if (siteIds.length) sites = sites.filter(s => siteIds.includes(s.id));
 if (limit > 0) sites = sites.slice(0, limit);

@@ -783,7 +783,7 @@ export const inlineLogoMethods = {
   _markInverted(img) {
     if (img.getAttribute('data-dl-inv') === '1') return;
     img.setAttribute('data-dl-inv', '1');
-    this.invertedImgs.add(new WeakRef(img));
+    this._trackInvertedRef(img);
     this.stats.iconsInverted++;
   },
 };

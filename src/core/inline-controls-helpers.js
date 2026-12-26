@@ -1,21 +1,21 @@
 // Extracted inverted-control helper methods for InlineEngine.
 
-const INV_CTRL_EXCLUDED_TAGS = new Set([
+export const INV_CTRL_EXCLUDED_TAGS = new Set([
   'HTML', 'BODY', 'HEADER', 'FOOTER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE',
   'FORM', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'PRE', 'CODE',
   'DIALOG', 'UL', 'OL', 'FIGURE', 'IMG', 'VIDEO', 'CANVAS', 'SVG',
 ]);
-const INV_CTRL_EXCLUDED_ROLES = new Set([
+export const INV_CTRL_EXCLUDED_ROLES = new Set([
   'dialog', 'alertdialog', 'tooltip', 'menu', 'menubar', 'navigation',
   'banner', 'contentinfo', 'main', 'region', 'complementary', 'status', 'alert',
 ]);
-const INV_CTRL_EXCLUDED_HINT_RE = /(?:tooltip|popover|toast|snackbar|navbar|topbar|header|footer|hero|banner|modal|dialog|drawer|sidebar|code|prism|hljs|syntax|terminal|console|player|video)/i;
-const AUTO_ARIA_ID_RE =
+export const INV_CTRL_EXCLUDED_HINT_RE = /(?:tooltip|popover|toast|snackbar|navbar|topbar|header|footer|hero|banner|modal|dialog|drawer|sidebar|code|prism|hljs|syntax|terminal|console|player|video)/i;
+export const AUTO_ARIA_ID_RE =
   /^(?::[rR][0-9a-zA-Z_-]+:|radix-|headlessui-|downshift-|react-select-|react-aria|ariakit-|floating-ui-|cmdk-|mui-|mantine-|chakra-|rc_select_|base-ui-|el-id-|reka-|bits-|combobox-|listbox-)/;
-const INV_NON_COLOR_UTIL_RE =
+export const INV_NON_COLOR_UTIL_RE =
   /^(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][trblxy]?-(?:\d+(?:\.\d+)?|px|auto)|relative|(?:[^:\s]*:)*(?:before|after):\S+)$/;
-const HAS_COLOR_STYLE_RE = /background|color/i;
-const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
+export const HAS_COLOR_STYLE_RE = /background|color/i;
+export const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
 
 export const inlineControlHelperMethods = {
   _isEligibleInvControl(el, vw) {

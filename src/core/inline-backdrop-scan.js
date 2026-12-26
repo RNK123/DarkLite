@@ -7,6 +7,37 @@ const BACKDROP_BUDGET_MS = 12.0;
 const MAX_BACKDROP_CHECKS = 320;
 const BG_CONTAINER_SELECTOR = 'div,section,article,a,header,aside,figure,li';
 
+function collectOpenShadowMedia(scope, mediaNodes) {
+  let seen = null;
+  let rootsChecked = 0;
+  let nodesChecked = 0;
+  const visitRoot = (sr, depth) => {
+    if (!sr || rootsChecked >= 16 || depth > 2) return;
+    rootsChecked++;
+    if (typeof sr.querySelectorAll === 'function') {
+      const found = sr.querySelectorAll('img,svg,canvas,video');
+      if (found.length > 0) {
+        if (!seen) seen = new Set(mediaNodes);
+        for (let i = 0; i < found.length; i++) {
+          if (!seen.has(found[i])) { seen.add(found[i]); mediaNodes.push(found[i]); }
+        }
+      }
+    }
+    if (depth < 2 && sr.children) scanChildren(sr.children, depth + 1);
+  };
+  const scanChildren = (kids, depth) => {
+    for (let i = 0; i < kids.length && nodesChecked < 48 && rootsChecked < 16; i++) {
+      nodesChecked++;
+      const ch = kids[i];
+      if (!ch || ch.nodeType !== 1) continue;
+      if (ch.shadowRoot) visitRoot(ch.shadowRoot, depth);
+      if (depth < 2 && ch.children && ch.children.length > 0) scanChildren(ch.children, depth + 1);
+    }
+  };
+  if (scope.shadowRoot) visitRoot(scope.shadowRoot, 0);
+  if (scope.children && scope.children.length > 0) scanChildren(scope.children, 0);
+}
+
 export const inlineBackdropScanMethods = {
   scanBrightBackdrops(root) {
     if (!this.transformer) return;
@@ -33,6 +64,7 @@ export const inlineBackdropScanMethods = {
       const found = scope.querySelectorAll('img,svg,canvas,video');
       for (let i = 0; i < found.length; i++) mediaNodes.push(found[i]);
     }
+    collectOpenShadowMedia(scope, mediaNodes);
 
     let mediaChecks = 0;
     // Enforce frame budget periodically even when mediaNodes are skipped before reaching 16 checks

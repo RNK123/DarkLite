@@ -12,13 +12,13 @@ import /*@lazy*/ { inlineUiIconMethods } from './inline-ui-icons.js';
 import /*@lazy*/ { inlineControlMethods } from './inline-controls.js';
 import /*@lazy*/ { inlineBackdropMethods } from './inline-backdrops.js';
 import { coalesceUiRoots } from './inline-roots.js';
+import { inlineRefMethods, COLOR_STYLE_ATTR_RE } from './inline-refs.js';
 
 export const LEGACY_COLOR_TAGS = new Set([
   'BODY', 'TABLE', 'TR', 'TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'FONT', 'HR', 'BASEFONT', 'MARQUEE',
 ]);
 export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],summary,label,header,nav,aside';
 const INLINE_SELECTOR = '[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,text,marker,image';
-const COLOR_STYLE_ATTR_RE = /(?:color|background|border|outline|shadow|fill|stroke|--|decoration|column-rule|caret|accent|flood|stop|mask)/i;
 const FRAME_BUDGET_MS = 3.5;
 const WEAKREF_PRUNE_THRESHOLD = 2048;
 
@@ -48,6 +48,8 @@ export class InlineEngine {
     this.invertedImgs = new Set();
     // Dimmed bright-backdrop elements (`data-dl-dim="1"`) & dark-ink overlaid text (`data-dl-on-light="1"`)
     this.dimmedEls = new Set();
+    this._invertedRefMap = new WeakMap();
+    this._dimmedRefMap = new WeakMap();
     this.onLightEls = new Set();
     this.keepColorEls = new Set();
     // Inverted monochrome selected controls (`data-dl-inv-ctrl="1"`) and light-media overlays
@@ -186,49 +188,6 @@ export class InlineEngine {
   scanUiIcons(root) { this._ensurePostPaintMixins(); this._ensureLogoMixin(); return this.scanUiIcons(root); }
   scanInvertedControls(root) { this._ensurePostPaintMixins(); return this.scanInvertedControls(root); }
   scanBrightBackdrops(root) { this._ensurePostPaintMixins(); return this.scanBrightBackdrops(root); }
-
-  _dropWeakRef(set, el) {
-    if (!set || !el) return;
-    for (const ref of set) {
-      const node = ref.deref();
-      if (!node || node === el) set.delete(ref);
-    }
-  }
-
-  /** Drop invert tracking when DarkLite itself removes `data-dl-inv`. */
-  _dropInvertedRef(el) {
-    this._dropWeakRef(this.invertedImgs, el);
-  }
-
-  /**
-   * Re-apply DarkLite invert/dim markers that page hydration stripped
-   * (e.g. Google Wiz `removeAttribute('data-dl-inv')` after first paint).
-   * Intentional DarkLite unmarks drop the tracking ref first, so they stay unmarked.
-   */
-  reapplyStrippedDlMarker(el, attr) {
-    if (!el || !el.isConnected || !this.transformer) return;
-    if (el.getAttribute(attr) === '1') return;
-    if (attr === 'data-dl-inv' && !this.smartIcons) return;
-    const set = attr === 'data-dl-dim' ? this.dimmedEls : this.invertedImgs;
-    if (!set) return;
-    for (const ref of set) {
-      if (ref.deref() !== el) continue;
-      el.setAttribute(attr, '1');
-      if (attr === 'data-dl-dim') {
-        const filt = el.style && el.style.getPropertyValue('filter');
-        if (!filt) {
-          if (this.checkedBackdropSig) this.checkedBackdropSig.delete(el);
-          if (typeof this.scheduleUiIconScan === 'function') this.scheduleUiIconScan(el.parentElement || el);
-        }
-      }
-      return;
-    }
-    if (attr === 'data-dl-inv' && el.tagName === 'IMG' && this.smartIcons && this.probedImgs && this.probedImgs.has(el)) {
-      this.probedImgs.delete(el);
-      if (this.probedBgSvgs) this.probedBgSvgs.delete(el);
-      this.checkImage(el);
-    }
-  }
 
   // Deduplicate and collapse sibling UI scan root bursts into shared parent containers
   _coalesceUiRoots(rawRoots) { return coalesceUiRoots(rawRoots); }
@@ -428,6 +387,7 @@ export class InlineEngine {
         if (el) el.removeAttribute('data-dl-inv');
       }
       this.invertedImgs.clear();
+      this._invertedRefMap = new WeakMap();
       for (const ref of this.pseudoBarEls) {
         const el = ref.deref();
         if (el) el.removeAttribute('data-dl-pseudo-bar');
@@ -836,6 +796,8 @@ export class InlineEngine {
     };
     clearAttrRefs(this.invertedImgs, 'data-dl-inv');
     clearAttrRefs(this.dimmedEls, 'data-dl-dim');
+    this._invertedRefMap = new WeakMap();
+    this._dimmedRefMap = new WeakMap();
     clearAttrRefs(this.onLightEls, 'data-dl-on-light', 'data-dl-on-light-bd');
     clearAttrRefs(this.keepColorEls, 'data-dl-keep-color');
     clearAttrRefs(this.invCtrlEls, 'data-dl-inv-ctrl', 'data-dl-inv-bd');
@@ -874,24 +836,8 @@ export class InlineEngine {
     this._rwOpts = { smartIcons: this.smartIcons };
   }
 
-  _hasLiveLightZones() {
-    if (this.invCtrlEls.size === 0 && this.onLightEls.size === 0) {
-      this._hasLightZone = false;
-      return false;
-    }
-    for (const ref of this.invCtrlEls) {
-      const el = ref.deref();
-      if (!el || !el.isConnected || el.getAttribute('data-dl-inv-ctrl') !== '1') this.invCtrlEls.delete(ref);
-      else { this._hasLightZone = true; return true; }
-    }
-    for (const ref of this.onLightEls) {
-      const el = ref.deref();
-      if (!el || !el.isConnected || el.getAttribute('data-dl-on-light') !== '1') this.onLightEls.delete(ref);
-      else { this._hasLightZone = true; return true; }
-    }
-    this._hasLightZone = false;
-    return false;
-  }
   _pruneDeadRefs() { this._ensureStyleMixin(); return this._pruneDeadRefs(); }
   _normalizeInvertBlend(root) { this._ensureStyleMixin(); return this._normalizeInvertBlend(root); }
 }
+
+Object.assign(InlineEngine.prototype, inlineRefMethods);

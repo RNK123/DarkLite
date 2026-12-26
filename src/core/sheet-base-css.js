@@ -99,6 +99,8 @@ export function buildOverlayCss(transformer, smartIcons = true) {
   let css =
     `[data-dl-pseudo-bar~="before"]::before{background-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="after"]::after{background-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-bg"]::before{background-color:var(--_dl-pb-before,${text})!important;}` +
+    `[data-dl-pseudo-bar~="after-bg"]::after{background-color:var(--_dl-pb-after,${text})!important;}` +
     `[data-dl-pseudo-bar~="before-muted"]::before{background-color:${mutedText}!important;}` +
     `[data-dl-pseudo-bar~="after-muted"]::after{background-color:${mutedText}!important;}` +
     `[data-dl-pseudo-bar~="before-tab"]${activeSel}::before,${activeSel} [data-dl-pseudo-bar~="before-tab"]::before{background-color:${text}!important;}` +
@@ -106,6 +108,16 @@ export function buildOverlayCss(transformer, smartIcons = true) {
     `${activeSel} [data-dl-pseudo-bar~="self-tab"]{background-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="before-bd"]::before{border-color:${text}!important;}` +
     `[data-dl-pseudo-bar~="after-bd"]::after{border-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-bt"]::before{border-top-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-br"]::before{border-right-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-bb"]::before{border-bottom-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-bl"]::before{border-left-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after-bt"]::after{border-top-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after-br"]::after{border-right-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after-bb"]::after{border-bottom-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="after-bl"]::after{border-left-color:${text}!important;}` +
+    `[data-dl-pseudo-bar~="before-inv"]::before{filter:invert(1) hue-rotate(180deg)!important;}` +
+    `[data-dl-pseudo-bar~="after-inv"]::after{filter:invert(1) hue-rotate(180deg)!important;}` +
     `[data-dl-inv-ctrl="1"][data-dl-inv-ctrl="1"][data-dl-inv-ctrl="1"][data-dl-inv-ctrl="1"]{background-color:${invBg}!important;color:${invFg}!important;}` +
     `[data-dl-recheck="1"],[data-dl-recheck="1"] *{transition:none!important;transition-duration:0s!important;transition-delay:0s!important;}` +
     `[data-dl-inv-ctrl="1"] :is(a,span,p,div,strong,b,em,small){background-color:transparent!important;}` +

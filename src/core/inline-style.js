@@ -13,6 +13,7 @@ import {
 import { getMaterialIconFilter } from './sheet-decl.js';
 import { isDarkDestructiveBlend } from './sheet-blend.js';
 import { LEGACY_COLOR_TAGS } from './inline-engine.js';
+import { COLOR_STYLE_ATTR_RE } from './inline-refs.js';
 
 const LEGACY_ATTR_PROPS = [
   ['bgcolor', 'background-color', ROLE.BG],
@@ -102,8 +103,6 @@ function buildCachedInlineWrites(elMap) {
   }
   return writes;
 }
-
-const COLOR_STYLE_ATTR_RE = /(?:color|background|border|outline|shadow|fill|stroke|--|decoration|column-rule|caret|accent|flood|stop|mask)/i;
 
 export const inlineStyleMethods = {
   _processLegacyAttrs(el) {

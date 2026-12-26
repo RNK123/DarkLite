@@ -4,7 +4,7 @@
 import { ROLE } from './constants.js';
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
-import { inlineControlHelperMethods } from './inline-controls-helpers.js';
+import { inlineControlHelperMethods, getElWin, INV_CTRL_EXCLUDED_TAGS } from './inline-controls-helpers.js';
 
 const INV_CTRL_BUDGET_MS = 6.0;
 const INV_CTRL_AMORTIZE_BUDGET_MS = 14.0;
@@ -19,25 +19,6 @@ const INV_CTRL_SELECTOR =
   '[class*="bg-black"],[class*="bg-zinc-9"],[class*="bg-neutral-9"],[class*="bg-gray-9"],[class*="bg-slate-9"],' +
   '[data-dl-inv-ctrl="1"]';
 const HAS_BG_STYLE_RE = /background/i;
-const HAS_COLOR_STYLE_RE = /background|color/i;
-const INV_CTRL_EXCLUDED_TAGS = new Set([
-  'HTML', 'BODY', 'HEADER', 'FOOTER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE',
-  'FORM', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'PRE', 'CODE',
-  'DIALOG', 'UL', 'OL', 'FIGURE', 'IMG', 'VIDEO', 'CANVAS', 'SVG',
-]);
-const INV_CTRL_EXCLUDED_ROLES = new Set([
-  'dialog', 'alertdialog', 'tooltip', 'menu', 'menubar', 'navigation',
-  'banner', 'contentinfo', 'main', 'region', 'complementary', 'status', 'alert',
-]);
-const INV_CTRL_EXCLUDED_HINT_RE = /(?:tooltip|popover|toast|snackbar|navbar|topbar|header|footer|hero|banner|modal|dialog|drawer|sidebar|code|prism|hljs|syntax|terminal|console|player|video)/i;
-// Auto-generated ARIA / component-library IDs (Radix, React useId, HeadlessUI, Downshift, cmdk,
-// MUI, Chakra, Mantine, Ariakit, AntD, Base UI, Reka, Bits UI) are for ARIA wiring, never #id CSS.
-const AUTO_ARIA_ID_RE =
-  /^(?::[rR][0-9a-zA-Z_-]+:|radix-|headlessui-|downshift-|react-select-|react-aria|ariakit-|floating-ui-|cmdk-|mui-|mantine-|chakra-|rc_select_|base-ui-|el-id-|reka-|bits-|combobox-|listbox-)/;
-// Pure layout/typography/pseudo-element Tailwind utilities that never change an element's own background/text color
-const INV_NON_COLOR_UTIL_RE =
-  /^(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][trblxy]?-(?:\d+(?:\.\d+)?|px|auto)|relative|(?:[^:\s]*:)*(?:before|after):\S+)$/;
-const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
 const CTRL_STYLE_PROPS = new Set(['background-color', 'background', 'color']);
 const CTRL_BG_ATTRS = new Set(['bgcolor']);
 const CTRL_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
@@ -174,7 +155,9 @@ export const inlineControlMethods = {
 
   _detectNativeBaseCanvas(el) {
     try {
-      const doc = (el && el.ownerDocument) || document, win = doc.defaultView || window;
+      const doc = (el && el.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+      const win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
+      if (!doc || !win || typeof win.getComputedStyle !== 'function') return [255, 255, 255];
       const pDark = !!(win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches);
       const r = doc.documentElement ? win.getComputedStyle(doc.documentElement) : null, b = doc.body ? win.getComputedStyle(doc.body) : null;
       const cs = ((r && r.colorScheme) || '') + ' ' + ((b && b.colorScheme) || '');
@@ -192,6 +175,7 @@ export const inlineControlMethods = {
     let baseCanvas = null;
     let opaqueAncestor = null;
     while (p && p.nodeType === 1 && depth < 16) {
+      if (layers.length === 0 && this._origSurfLumCache && this._origSurfLumCache.has(p)) return this._origSurfLumCache.get(p);
       let bg = null;
       const smap = this.origStyles && this.origStyles.get(p);
       if (smap && smap.size > 0) {
@@ -328,7 +312,8 @@ export const inlineControlMethods = {
       if (!cs || cs.visibility === 'hidden') return;
       if (typeof this._ctrlSitsOnLightMedia === 'function' && this._ctrlSitsOnLightMedia(el)) {
         if (strippedMark || el.getAttribute('data-dl-inv-ctrl') === '1') queueUnmark(el);
-        reject();
+        this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false });
+        if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
         return;
       }
 

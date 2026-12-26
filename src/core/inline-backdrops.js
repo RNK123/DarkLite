@@ -37,7 +37,7 @@ export const inlineBackdropMethods = {
   _markDimmed(el) {
     if (el.getAttribute('data-dl-dim') === '1') return;
     el.setAttribute('data-dl-dim', '1');
-    this.dimmedEls.add(new WeakRef(el));
+    this._trackDimmedRef(el);
   },
 
   _markOnLight(textEls, backdropEl = null) {

@@ -6,6 +6,7 @@ import { parseColor, formatCssColor } from './color-parse.js';
 import { relativeLuminance, rgb255ToOklab, oklabToRgb255Gamut } from './color-math.js';
 import { rewriteCssValue } from './css-value.js';
 import { UI_CHROME_SELECTOR } from './inline-engine.js';
+import { getElWin, getElCS, liftMaskIconBg, inlinePseudoIconMethods } from './inline-pseudo-icons.js';
 export { UI_CHROME_SELECTOR };
 
 const UI_ICON_BUDGET_MS = 8.0;
@@ -17,9 +18,8 @@ const INDICATOR_DOT_SELECTOR =
   'div:empty[class*="bg-"],span:empty[class*="bg-"],' +
   'div:empty[style*="background"],span:empty[style*="background"]';
 const REPEATING_PATTERN_GRAD_RE = /repeating-(?:conic|linear)-gradient\(/i;
+const MASK_ICON_SELECTOR = '[class*="icon"],[class*="picto"],[class*="mask-"]';
 const GRAD_COLOR_TOKEN_RE = /rgba?\(\s*[^)]+\)|#[0-9a-f]{3,8}\b/gi;
-const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
-
 function liftDarkSwatchColor(r, g, b, a = 1) {
   const [L, oa, ob] = rgb255ToOklab(r, g, b);
   const C = Math.hypot(oa, ob);
@@ -101,7 +101,7 @@ function hasOnlyVisuallyHiddenChildren(el) {
     const kr = k.getBoundingClientRect ? k.getBoundingClientRect() : null;
     if (!kr || (kr.width > 1.5 && kr.height > 1.5)) return false;
     let kcs;
-    try { kcs = window.getComputedStyle(k); } catch { return false; }
+    try { kcs = getElCS(k); } catch { return false; }
     if (!kcs) return false;
     const hidden = kcs.display === 'none' || kcs.visibility === 'hidden' || parseFloat(kcs.opacity) === 0 ||
       kcs.overflow === 'hidden' || (kcs.clip && kcs.clip !== 'auto') || (kcs.clipPath && kcs.clipPath !== 'none');
@@ -144,7 +144,8 @@ export const inlineUiIconMethods = {
   },
 
   _isOnDarkSurface(el, includeSelf = false, cache = null) {
-    if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    const win = getElWin(el);
+    if (!el || !win || typeof win.getComputedStyle !== 'function') {
       return true;
     }
     if (this._hasLiveLightZones() && el.closest && el.closest('[data-dl-inv-ctrl="1"],[data-dl-on-light="1"]')) {
@@ -164,7 +165,7 @@ export const inlineUiIconMethods = {
         continue;
       }
       let cs;
-      try { cs = window.getComputedStyle(cur); } catch { break; }
+      try { cs = getElCS(cur); } catch { break; }
       const p = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
       if (p && p[3] >= 0.45) {
         const isDark = relativeLuminance(p[0], p[1], p[2]) < 0.25;
@@ -177,43 +178,6 @@ export const inlineUiIconMethods = {
     return this.transformer ? this.transformer.bgLum < 0.25 : true;
   },
 
-  _markPseudoBar(el, tokens, replace = false) {
-    if (!el || !tokens) return;
-    if (replace) {
-      const cur = el.getAttribute ? el.getAttribute('data-dl-pseudo-bar') : null;
-      if (tokens.length === 0) {
-        if (cur != null) el.removeAttribute('data-dl-pseudo-bar');
-        return;
-      }
-      const next = tokens.join(' ');
-      if (cur === next) return;
-      if (cur == null) this.pseudoBarEls.add(new WeakRef(el));
-      el.setAttribute('data-dl-pseudo-bar', next);
-      if (this.onNeedOverlay) this.onNeedOverlay();
-      return;
-    }
-    if (tokens.length === 0) return;
-    const prev = (el.getAttribute('data-dl-pseudo-bar') || '').split(/\s+/).filter(Boolean);
-    const set = new Set(prev);
-    let changed = false;
-    for (let i = 0; i < tokens.length; i++) {
-      const tok = tokens[i];
-      const opp = tok === 'before' ? 'before-muted'
-        : tok === 'before-muted' ? 'before'
-        : tok === 'after' ? 'after-muted'
-        : tok === 'after-muted' ? 'after'
-        : null;
-      if (opp && set.delete(opp)) changed = true;
-      if (!set.has(tok)) {
-        set.add(tok);
-        changed = true;
-      }
-    }
-    if (!changed) return;
-    if (prev.length === 0) this.pseudoBarEls.add(new WeakRef(el));
-    el.setAttribute('data-dl-pseudo-bar', [...set].join(' '));
-    if (this.onNeedOverlay) this.onNeedOverlay();
-  },
 
   /**
    * Bounded computed-style pass scoped to interactive UI chrome (`button, a, [role="button"],
@@ -226,10 +190,11 @@ export const inlineUiIconMethods = {
     if (!this.smartIcons || !this.transformer) return;
     if (this.isVeilActive && this.isVeilActive()) return;
     if (!this._markInverted && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
-    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
     const scope = root && root.nodeType === 9 ? root.body : root;
     const isShadow = scope && scope.nodeType === 11 && scope.host && scope.host.isConnected;
     if (!scope || (!isShadow && (scope.nodeType !== 1 || !scope.isConnected))) return;
+    const winScope = getElWin(scope);
+    if (!winScope || typeof winScope.getComputedStyle !== 'function') return;
 
     const containers = [];
     if (scope.matches && scope.matches(UI_CHROME_SELECTOR)) {
@@ -272,6 +237,7 @@ export const inlineUiIconMethods = {
     // Start the UI chrome deadline AFTER the accent-dot pass so an initial layout flush
     // triggered by the first getBoundingClientRect() never starves button/nav icon lifting.
     this._scanUiContainers(scope, containers, 0, visited, surfaceCache, writes, pseudoBatch, checks, 0);
+    this._scanMaskIcons(scope, visited, surfaceCache, writes);
 
     // (g) Empty dark circular indicator dots & chromatic swatches outside UI chrome
     // (e.g. timeline bullets `w-3 h-3 rounded-full bg-brand-plum`, legend squares `w-4 h-4 bg-brand-yellow`).
@@ -376,6 +342,37 @@ export const inlineUiIconMethods = {
     }
   },
 
+  _scanMaskIcons(scope, visited, surfaceCache, writes) {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    const deadline = performance.now() + 1.5;
+    let checks = 0;
+    const nodes = scope.querySelectorAll(MASK_ICON_SELECTOR);
+    for (let i = 0; i < nodes.length; i++) {
+      if (checks >= 96 || ((i & 7) === 7 && performance.now() >= deadline)) break;
+      const el = nodes[i];
+      if (!el || visited.has(el)) continue;
+      if (el.childElementCount > 0) continue;
+      if (el.textContent && el.textContent.trim().length > 0) continue;
+      const tag = el.tagName;
+      if (tag === 'IMG' || tag === 'SVG' || tag === 'INPUT' || tag === 'HR' || tag === 'BR') continue;
+      const cs = getElCS(el);
+      if (!cs) continue;
+      const maskImg = (cs.maskImage || cs.webkitMaskImage || '').toLowerCase();
+      if (!maskImg || maskImg === 'none' || !maskImg.includes('url(')) continue;
+      checks++;
+      const lifted = liftMaskIconBg(this.transformer, cs.backgroundColor);
+      if (!lifted) continue;
+      if (el.getBoundingClientRect) {
+        const rect = el.getBoundingClientRect();
+        if (!(rect.width > 0 && rect.height > 0 && rect.width <= 64 && rect.height <= 64)) continue;
+      }
+      if (this._isOnDarkSurface(el, false, surfaceCache)) {
+        writeUiProp(this, writes, el, 'background-color', lifted);
+        visited.add(el);
+      }
+    }
+  },
+
   _inspectAccentDot(el, surfaceCache, writes) {
     if (!el || !el.getBoundingClientRect) return false;
     const rect = el.getBoundingClientRect();
@@ -385,7 +382,7 @@ export const inlineUiIconMethods = {
     if (this.checkedAccentSpans) this.checkedAccentSpans.add(el);
     if (w < 3 || w > 16 || h < 3 || h > 16 || Math.abs(w - h) > 4) return false;
     let cs;
-    try { cs = window.getComputedStyle(el); } catch { return false; }
+    try { cs = getElCS(el); } catch { return false; }
     if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.02) return false;
     if (cs.backgroundImage && cs.backgroundImage !== 'none') return false;
     if (!isRoundedRadius(cs.borderRadius || '')) return false;
@@ -426,7 +423,7 @@ export const inlineUiIconMethods = {
       if (rect.width < 5 || rect.width > 36 || rect.height < 5 || rect.height > 28) continue;
       dotChecks++;
       let cs;
-      try { cs = window.getComputedStyle(el); } catch { continue; }
+      try { cs = getElCS(el); } catch { continue; }
       if (!cs) continue;
       const bgImg = cs.backgroundImage;
       if (bgImg && bgImg !== 'none') {
@@ -477,117 +474,6 @@ export const inlineUiIconMethods = {
     }
   },
 
-  _readPseudoBarTokens(el, isChromeSelf, surfaceCache, isSelectedTab = false) {
-    const tokens = [];
-    const win = getElWin(el);
-    if (!win || typeof win.getComputedStyle !== 'function') return tokens;
-    for (const [pName, bgTok, bdTok] of [['::before', 'before', 'before-bd'], ['::after', 'after', 'after-bd']]) {
-      let pcs;
-      try { pcs = win.getComputedStyle(el, pName); } catch { continue; }
-      if (!pcs || pcs.content === 'none' || pcs.content === 'normal') continue;
-
-      const pw = parseFloat(pcs.width) || 0;
-      const ph = parseFloat(pcs.height) || 0;
-      // Exclude 1px vertical hairline tree/column dividers on text-bearing controls (e.g. `before:w-px` nested options)
-      const isVerticalHairline = isChromeSelf && pw <= 1.5 && ph >= 16 && !!(el.textContent && el.textContent.trim().length > 0);
-      const isThinPseudo = !isVerticalHairline && isThinBarDim(pw, ph);
-      const pMask = (pcs.maskImage || pcs.webkitMaskImage || '').toLowerCase();
-      const isMaskPseudo = !!pMask && pMask !== 'none' && pMask.includes('url(') && pw <= 48 && ph <= 48;
-      const isEmptyPseudo = pcs.content === '""' || pcs.content === "''";
-      const brStr = pcs.borderRadius || '';
-      const isRoundedPseudo = isRoundedRadius(brStr);
-      const isDotOrPillPseudo = isEmptyPseudo && isRoundedPseudo && pw >= 4 && pw <= 48 && ph >= 4 && ph <= 14;
-
-      if ((isThinPseudo || isMaskPseudo || isDotOrPillPseudo) && this._isDarkNeutralColor(pcs.backgroundColor, 0.18, 38, isDotOrPillPseudo ? 0.22 : 0.4)) {
-        if (this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
-          const p = isDotOrPillPseudo ? parseColor(pcs.backgroundColor.trim()) : null;
-          tokens.push(p && p[3] < 0.72 ? `${bgTok}-muted` : bgTok);
-        }
-        continue;
-      }
-
-      // Active tab / nav indicator bar (`height: 3px; background-color: #fff` darkened to `#181a1b` on dark tab bars,
-      // e.g. Gmail "Principale" `.aAy::before`, Material/YouTube tabs). Reversible via active-state CSS selector!
-      if (isSelectedTab && isEmptyPseudo && !isThinPseudo) {
-        const isRoundedBar = (parseFloat(pcs.borderTopLeftRadius) || 0) >= 1 ||
-          (parseFloat(pcs.borderTopRightRadius) || 0) >= 1 ||
-          (parseFloat(brStr) || 0) >= 1;
-        const isTabIndicator =
-          (ph >= 2 && ph <= 5 && pw >= 16 && pw <= 380 && (ph >= 2.5 || isRoundedBar)) ||
-          (pw >= 2 && pw <= 5 && ph >= 14 && ph <= 72 && (pw >= 2.5 || isRoundedBar));
-        if (isTabIndicator && this._isDarkNeutralColor(pcs.backgroundColor, 0.14, 28, 0.75) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
-          tokens.push(`${bgTok}-tab`);
-          continue;
-        }
-      }
-
-      // Border-drawn pseudo hamburger (`border-top: 2px solid #111; border-bottom: 2px solid #111` or `double`)
-      if (pw >= 6 && pw <= 44 && ph >= 3 && ph <= 24 && isBurgerBorderStyle(pcs)) {
-        if ((this._isDarkNeutralColor(pcs.borderTopColor) || this._isDarkNeutralColor(pcs.borderBottomColor)) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
-          tokens.push(bdTok);
-        }
-      }
-    }
-    return tokens;
-  },
-
-  _flushPseudoBarBatch(batch, surfaceCache, writes) {
-    if (!batch || batch.length === 0) return;
-    const live = [];
-    for (let i = 0; i < batch.length; i++) {
-      const item = batch[i];
-      if (item && item.el && item.el.isConnected !== false) live.push(item);
-    }
-    if (live.length === 0) return;
-    // Phase 1: strip all previously applied data-dl-pseudo-bar attributes in one batch
-    for (let i = 0; i < live.length; i++) {
-      live[i].el.removeAttribute('data-dl-pseudo-bar');
-    }
-    // Phase 2: single read pass across all elements (at most 1 style recalc total)
-    const results = new Array(live.length);
-    try {
-      for (let i = 0; i < live.length; i++) {
-        const item = live[i];
-        results[i] = this._readPseudoBarTokens(item.el, item.isChromeSelf, surfaceCache, item.isSelectedTab);
-      }
-    } finally {
-      // Phase 3: restore attributes in one write batch; changed items are queued for update
-      for (let i = 0; i < live.length; i++) {
-        if (live[i].el.isConnected !== false) {
-          live[i].el.setAttribute('data-dl-pseudo-bar', live[i].prevAttr);
-        }
-      }
-    }
-    for (let i = 0; i < live.length; i++) {
-      if (live[i].el.isConnected === false) continue;
-      const tokens = results[i];
-      if (tokens && tokens.join(' ') !== live[i].prevAttr) {
-        markUiPseudo(this, writes, live[i].el, tokens, true);
-      }
-    }
-  },
-
-  _inspectPseudoBars(el, isChromeSelf, surfaceCache, writes, isSelectedTab = false, pseudoBatch = null) {
-    const prevAttr = el.getAttribute && el.getAttribute('data-dl-pseudo-bar');
-    if (prevAttr && pseudoBatch) {
-      pseudoBatch.push({ el, isChromeSelf, isSelectedTab, prevAttr });
-      return;
-    }
-    // Standalone fallback: temporarily clear an existing pseudo-bar mark to evaluate author's live colors
-    if (prevAttr) el.removeAttribute('data-dl-pseudo-bar');
-    let tokens = [];
-    try {
-      tokens = this._readPseudoBarTokens(el, isChromeSelf, surfaceCache, isSelectedTab);
-    } finally {
-      if (prevAttr) el.setAttribute('data-dl-pseudo-bar', prevAttr);
-    }
-    if (prevAttr) {
-      if (tokens.join(' ') !== prevAttr) markUiPseudo(this, writes, el, tokens, true);
-    } else if (tokens.length > 0) {
-      markUiPseudo(this, writes, el, tokens, false);
-    }
-  },
-
   _inspectUiChromeElement(el, isChromeSelf, surfaceCache, writes, pseudoBatch = null) {
     if (!el || !el.getBoundingClientRect) return;
     // Skip non-chrome leaves with visible text BEFORE touching layout!
@@ -611,7 +497,7 @@ export const inlineUiIconMethods = {
       if (!el.childElementCount && ((h >= 2 && h <= 5 && w >= 16 && w <= 380) || (w >= 2 && w <= 5 && h >= 14 && h <= 72)) &&
           el.closest && el.closest(ACTIVE_TAB_SELECTOR)) {
         let tcs;
-        try { tcs = window.getComputedStyle(el); } catch { tcs = null; }
+        try { tcs = getElCS(el); } catch { tcs = null; }
         if (tcs && tcs.visibility !== 'hidden' && parseFloat(tcs.opacity) > 0.02) {
           const isRoundedBar = (parseFloat(tcs.borderTopLeftRadius) || 0) >= 1 ||
             (parseFloat(tcs.borderTopRightRadius) || 0) >= 1 ||
@@ -632,7 +518,7 @@ export const inlineUiIconMethods = {
     }
 
     let cs;
-    try { cs = window.getComputedStyle(el); } catch { return; }
+    try { cs = getElCS(el); } catch { return; }
     if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.02) return;
 
     // (a) Multi-rule / Tailwind-split thin hamburger / close bar
@@ -687,8 +573,9 @@ export const inlineUiIconMethods = {
     // (c) Multi-rule `mask-image` / `-webkit-mask-image` + separate dark `background-color`
     const maskVal = (cs.maskImage || cs.webkitMaskImage || '').toLowerCase();
     if (maskVal && maskVal !== 'none' && maskVal.includes('url(')) {
-      if (this._isDarkNeutralColor(cs.backgroundColor) && this._isOnDarkSurface(el, false, surfaceCache)) {
-        writeUiProp(this, writes, el, 'background-color', this.transformer.textCss);
+      const liftedMaskBg = liftMaskIconBg(this.transformer, cs.backgroundColor);
+      if (liftedMaskBg && this._isOnDarkSurface(el, false, surfaceCache)) {
+        writeUiProp(this, writes, el, 'background-color', liftedMaskBg);
       }
       return;
     }
@@ -738,7 +625,8 @@ export const inlineUiIconMethods = {
 
   _svgComputedPaintIsLightMono(svg) {
     if (!svg || typeof svg.querySelectorAll !== 'function') return false;
-    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
+    const winSvg = getElWin(svg);
+    if (!winSvg || typeof winSvg.getComputedStyle !== 'function') return false;
     const shapes = svg.querySelectorAll('path,rect,circle,ellipse,line,polyline,polygon');
     const limit = Math.min(shapes.length, 24);
     let light = 0;
@@ -747,7 +635,7 @@ export const inlineUiIconMethods = {
       const sh = shapes[i];
       if (sh.closest && sh.closest('mask,clipPath,defs')) continue;
       let scs;
-      try { scs = window.getComputedStyle(sh); } catch { continue; }
+      try { scs = getElCS(sh); } catch { continue; }
       if (!scs) continue;
       for (const paint of [scs.fill, scs.stroke]) {
         if (!paint || paint === 'none' || paint === 'transparent') continue;
@@ -817,7 +705,7 @@ export const inlineUiIconMethods = {
       const sh = shapes[i];
       if (sh.closest && sh.closest('mask,clipPath,defs')) continue;
       let scs;
-      try { scs = window.getComputedStyle(sh); } catch { continue; }
+      try { scs = getElCS(sh); } catch { continue; }
       if (!scs) continue;
 
       if (this._isDarkNeutralColor(scs.fill, 0.16, 36)) {
@@ -867,4 +755,5 @@ export const inlineUiIconMethods = {
     }
     this._flushUiWrites(writes);
   },
+  ...inlinePseudoIconMethods,
 };

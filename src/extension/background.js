@@ -23,8 +23,20 @@ import {
 import /*@lazy*/ { isDarkMonochromeRasterData, isLightMonochromeRasterData } from '../core/raster-logo.js';
 import { api, STORAGE_KEY, storageGet, storageSet, storageSetLocalOnly, pickLang, canonicalJson } from './storage.js';
 import /*@lazy*/ { ingestTelemetryEvent, ingestTelemetryUpdate, trackConfigUserSignals, recordBackgroundError, getTelemetryReport, clearTelemetry, flushTelemetryNow } from './bg-telemetry.js';
-import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm } from './bg-updater.js';
+import /*@lazy*/ { getUpdateState, checkForUpdates, dismissUpdate, syncUpdateAlarm, UPDATE_ALARM_NAME } from './bg-updater.js';
 import /*@lazy*/ { saveBugCapture, getBugInbox, deleteBugCapture, clearBugInbox, pruneBugInboxOnUpdate } from './bg-bugs.js';
+import {
+  imgProbeCache,
+  persistGet,
+  persistCount,
+  persistClear,
+  lruGet,
+  putCompiledCache,
+  putImgCache,
+  getCacheStats,
+  clearL1Caches,
+  resolveCssRequest,
+} from './bg-cache.js';
 
 try {
   if (typeof globalThis.addEventListener === 'function') {
@@ -38,32 +50,14 @@ try {
 } catch {}
 
 const ALARM_NAME = 'darklite_schedule_tick';
-const UPDATE_ALARM_NAME = 'darklite_update_check';
-const PERSIST_CSS_CACHE_NAME = 'darklite-css-v1';
-const PERSIST_IMG_CACHE_NAME = 'darklite-img-v1';
-const PERSIST_LEGACY_CACHE_NAME = 'darklite-cache-v1';
-const PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const PERSIST_CSS_MAX_ENTRIES = 260;
-const PERSIST_IMG_MAX_ENTRIES = 200;
 
 const SCRIPT_ID_EARLY = 'dl-early-curtain';
 const SCRIPT_ID_HOOK = 'dl-page-hook';
 const SCRIPT_ID_CONTENT = 'dl-z-content';
 const LEGACY_SCRIPT_ID_CONTENT = 'dl-content';
 
-// Tightly capped L1 RAM LRU caches (< 12 MB worst case)
-const MAX_RAW_ENTRIES = 80;
-const MAX_RAW_BYTES = 16 * 1024 * 1024;
-const MAX_SINGLE_SHEET_BYTES = 4 * 1024 * 1024;
-const MAX_COMPILED_ENTRIES = 120;
-const MAX_IMG_ENTRIES = 160;
 const MAX_IMG_BYTES = 2 * 1024 * 1024;
 
-const rawCache = new Map(); // url -> { css: string, bytes: number, ts: number }
-let rawCacheBytes = 0;
-const compiledCache = new Map(); // (url + '\0' + themeHash) -> string
-const imgProbeCache = new Map(); // probeKey -> object | null
-const inFlightFetches = new Map(); // url -> Promise<string|null>
 const inFlightImgProbes = new Map(); // probeKey -> Promise<object|null>
 
 let lastScriptSpecJson = '';
@@ -91,214 +85,6 @@ const LUM_LUT = new Float64Array(256);
 for (let i = 0; i < 256; i++) {
   const v = i / 255;
   LUM_LUT[i] = v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-}
-
-// ---- L2 Persistent Web Cache API (survives MV3 Service Worker idle shutdowns) ----
-
-const persistCachePromises = { css: null, img: null };
-const persistWriteCounters = { css: 0, img: 0 };
-
-function persistBucketForKind(kind) {
-  return kind === 'img' ? 'img' : 'css';
-}
-
-function openPersistCache(bucket) {
-  if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') return Promise.resolve(null);
-  const name = bucket === 'img' ? PERSIST_IMG_CACHE_NAME : PERSIST_CSS_CACHE_NAME;
-  if (!persistCachePromises[bucket]) {
-    persistCachePromises[bucket] = caches.open(name).catch(() => {
-      persistCachePromises[bucket] = null;
-      return null;
-    });
-  }
-  return persistCachePromises[bucket];
-}
-
-function makePersistKey(kind, key) {
-  return `https://darklite.cache/${kind}?k=${encodeURIComponent(key)}`;
-}
-
-async function persistGet(kind, key) {
-  const cache = await openPersistCache(persistBucketForKind(kind));
-  if (!cache) return null;
-  try {
-    const reqUrl = makePersistKey(kind, key);
-    const res = await cache.match(reqUrl);
-    if (!res) return null;
-    const ts = Number(res.headers.get('x-dl-ts') || 0);
-    if (ts > 0 && Date.now() - ts > PERSIST_TTL_MS) {
-      cache.delete(reqUrl).catch(() => {});
-      return null;
-    }
-    return await res.text();
-  } catch {
-    return null;
-  }
-}
-
-async function persistPut(kind, key, text) {
-  if (typeof text !== 'string' || text.length * 2 > MAX_SINGLE_SHEET_BYTES) return;
-  const bucket = persistBucketForKind(kind);
-  const cache = await openPersistCache(bucket);
-  if (!cache) return;
-  try {
-    const reqUrl = makePersistKey(kind, key);
-    const resp = new Response(text, {
-      headers: {
-        'content-type': 'text/plain; charset=utf-8',
-        'x-dl-ts': String(Date.now()),
-      },
-    });
-    await cache.put(reqUrl, resp);
-    persistWriteCounters[bucket]++;
-    // Lazy bounded eviction every 16 writes per bucket so img probes never evict CSS entries
-    if (persistWriteCounters[bucket] % 16 === 0) {
-      const cap = bucket === 'img' ? PERSIST_IMG_MAX_ENTRIES : PERSIST_CSS_MAX_ENTRIES;
-      const keys = await cache.keys();
-      if (keys.length > cap) {
-        const dropCount = keys.length - cap;
-        for (let i = 0; i < dropCount; i++) {
-          cache.delete(keys[i]).catch(() => {});
-        }
-      }
-    }
-  } catch {}
-}
-
-async function persistCount() {
-  const [cssCache, imgCache] = await Promise.all([openPersistCache('css'), openPersistCache('img')]);
-  let total = 0;
-  try { if (cssCache) total += (await cssCache.keys()).length; } catch {}
-  try { if (imgCache) total += (await imgCache.keys()).length; } catch {}
-  return total;
-}
-
-async function persistClear() {
-  persistCachePromises.css = persistCachePromises.img = null;
-  if (typeof caches === 'undefined' || !caches || typeof caches.delete !== 'function') return;
-  try {
-    await Promise.all([PERSIST_CSS_CACHE_NAME, PERSIST_IMG_CACHE_NAME, PERSIST_LEGACY_CACHE_NAME].map((n) => caches.delete(n).catch(() => {})));
-  } catch {} finally { persistCachePromises.css = persistCachePromises.img = null; }
-}
-
-// ---- L1 RAM LRU helpers ----
-
-function putRawCache(url, css, writePersist = true) {
-  const bytes = css.length * 2;
-  if (bytes > MAX_SINGLE_SHEET_BYTES) return;
-  if (rawCache.has(url)) {
-    rawCacheBytes -= rawCache.get(url).bytes;
-    rawCache.delete(url);
-  }
-  while ((rawCache.size >= MAX_RAW_ENTRIES || rawCacheBytes + bytes > MAX_RAW_BYTES) && rawCache.size > 0) {
-    const oldestKey = rawCache.keys().next().value;
-    rawCacheBytes -= rawCache.get(oldestKey).bytes;
-    rawCache.delete(oldestKey);
-  }
-  rawCache.set(url, { css, bytes, ts: Date.now() });
-  rawCacheBytes += bytes;
-  if (writePersist) persistPut('raw', url, css);
-}
-
-function lruGet(map, key) {
-  if (!map.has(key)) return undefined;
-  const hit = map.get(key);
-  map.delete(key);
-  map.set(key, hit);
-  return hit;
-}
-
-function getRawCache(url) {
-  const hit = lruGet(rawCache, url);
-  return hit ? hit.css : null;
-}
-
-function lruPut(map, max, key, val) {
-  if (map.has(key)) map.delete(key);
-  while (map.size >= max) map.delete(map.keys().next().value);
-  map.set(key, val);
-}
-
-function putCompiledCache(key, css, writePersist = true) {
-  if (css.length > 2 * 1024 * 1024) return;
-  lruPut(compiledCache, MAX_COMPILED_ENTRIES, key, css);
-  if (writePersist) persistPut('compiled', key, css);
-}
-
-function putImgCache(key, verdict, writePersist = true) {
-  lruPut(imgProbeCache, MAX_IMG_ENTRIES, key, verdict);
-  if (writePersist && verdict !== undefined) {
-    try { persistPut('img', key, JSON.stringify(verdict)); } catch {}
-  }
-}
-
-// ---- Remote CSS fetch (L1 -> L2 -> Network) ----
-
-async function fetchRemoteCss(url, skipPersist = false) {
-  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null;
-  const cached = getRawCache(url);
-  if (cached !== null) return cached;
-  if (inFlightFetches.has(url)) return inFlightFetches.get(url);
-
-  const p = (async () => {
-    try {
-      if (!skipPersist) {
-        const persisted = await persistGet('raw', url);
-        if (persisted !== null) {
-          putRawCache(url, persisted, false);
-          return persisted;
-        }
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      const res = await fetch(url, {
-        credentials: 'omit',
-        cache: 'default',
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) return null;
-      const cl = Number(res.headers.get('content-length') || 0);
-      if (cl > MAX_SINGLE_SHEET_BYTES) return null;
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct && !ct.includes('css') && !ct.includes('text/') && !ct.includes('octet-stream') && !ct.includes('svg') && !ct.includes('xml')) {
-        return null;
-      }
-      const text = await res.text();
-      if (text.length * 2 > MAX_SINGLE_SHEET_BYTES) return null;
-      putRawCache(url, text, true);
-      return text;
-    } catch {
-      return null;
-    }
-  })();
-
-  inFlightFetches.set(url, p);
-  const out = await p;
-  inFlightFetches.delete(url);
-  return out;
-}
-
-async function resolveCssRequest(url, themeHash) {
-  const key = url + '\0' + (themeHash || '');
-  const compiledL1 = lruGet(compiledCache, key);
-  if (compiledL1 !== undefined) {
-    return { compiledCss: compiledL1, hasVars: compiledL1.charCodeAt(0) === 2 };
-  }
-  const compiledL2 = await persistGet('compiled', key);
-  if (compiledL2 !== null) {
-    putCompiledCache(key, compiledL2, false);
-    return { compiledCss: compiledL2, hasVars: compiledL2.charCodeAt(0) === 2 };
-  }
-  const rawL1Entry = lruGet(rawCache, url);
-  const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
-  const rawL2 = rawL1 !== undefined ? rawL1 : await persistGet('raw', url);
-  if (rawL2 !== null) {
-    if (rawL1 === undefined) putRawCache(url, rawL2, false);
-    return { css: rawL2 };
-  }
-  const css = await fetchRemoteCss(url, true);
-  return css !== null ? { css } : null;
 }
 
 // ---- Cross-origin Image / Logo & Backdrop Probing via OffscreenCanvas ----
@@ -795,15 +581,12 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'GET_CACHE_STATS') {
-    const base = { rawEntries: rawCache.size, rawBytes: rawCacheBytes, compiledEntries: compiledCache.size, imgEntries: imgProbeCache.size };
+    const base = getCacheStats();
     return replyAsync(persistCount().then((persistEntries) => ({ ...base, persistEntries })), sendResponse, { ...base, persistEntries: 0 });
   }
 
   if (msg.type === 'CLEAR_CACHE') {
-    rawCache.clear();
-    rawCacheBytes = 0;
-    compiledCache.clear();
-    imgProbeCache.clear();
+    clearL1Caches();
     return replyAsync(persistClear().then(() => ({ ok: true })), sendResponse, { ok: false });
   }
 

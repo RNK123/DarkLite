@@ -90,36 +90,35 @@ function setHostDarkHint(key, val) {
   pendingNdUpdates.set(key, [val, now]);
   if (!ndFlushTimer) {
     ndFlushTimer = 1;
-    Promise.resolve().then(() => {
-      ndFlushTimer = 0;
-      if (pendingNdUpdates.size === 0) return;
-      const pending = [...pendingNdUpdates.entries()];
-      pendingNdUpdates.clear();
-      queueStorageWrite(() =>
-        storageGetKeys(ND_STORE_KEY)
-          .then((data) => {
-            const fresh = (data && data[ND_STORE_KEY] && typeof data[ND_STORE_KEY] === 'object')
-              ? { ...data[ND_STORE_KEY] }
-              : { ...ndCache };
-            for (const [pKey, pVal] of pending) {
-              delete fresh[pKey];
-              fresh[pKey] = pVal;
-            }
-            const freshKeys = Object.keys(fresh);
-            if (freshKeys.length > ND_MAX_ENTRIES) {
-              for (let i = 0; i < freshKeys.length - ND_MAX_ENTRIES; i++) delete fresh[freshKeys[i]];
-            }
-            ndCache = fresh;
-            return storageSetObj({ [ND_STORE_KEY]: fresh });
-          })
-      ).catch(() => {});
-    });
+    Promise.resolve().then(flushPendingNdHints);
+  }
+}
+
+function readBootState() {
+  try {
+    const raw = (window.wrappedJSObject && window.wrappedJSObject.__dlBootState) || window.__dlBootState;
+    if (!raw || typeof raw !== 'object') return null;
+    const rawCfg = typeof raw.rawCfg === 'string' ? raw.rawCfg : '';
+    let cfg = null;
+    if (rawCfg) {
+      try { cfg = JSON.parse(rawCfg); } catch {}
+    } else if (raw.cfg && typeof raw.cfg === 'object') {
+      try { cfg = JSON.parse(JSON.stringify(raw.cfg)); } catch { cfg = null; }
+    }
+    return {
+      skip: !!raw.skip,
+      reason: raw.reason ? String(raw.reason) : '',
+      rawCfg,
+      cfg,
+    };
+  } catch {
+    return null;
   }
 }
 
 // Lightweight same-tab sessionStorage hint ONLY (zero writes to page localStorage!)
 function readSyncCache() {
-  const bs = window.__dlBootState;
+  const bs = readBootState();
   if (bs && bs.cfg && typeof bs.cfg === 'object') {
     lastSyncCacheRaw = bs.rawCfg || '';
     return bs.cfg;
@@ -408,7 +407,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   };
 
   // 1. Synchronous zero-FOUC curtain + synchronous warm start from sessionStorage (eliminates storage IPC waterfall!)
-  const bootState = window.__dlBootState;
+  const bootState = readBootState();
   const bootSkipReason = bootState && bootState.skip ? String(bootState.reason || '') : '';
   const bootNativeDark = bootSkipReason.startsWith('native-dark');
   const cached = readSyncCache();
@@ -445,7 +444,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     // Apply lightweight anti-flash curtain on fresh HTTP(S) visits without instantiating
     // full DarkLiteEngine / contextmenu listener until loadConfig() confirms the site is active.
     const isWebProto = location.protocol === 'http:' || location.protocol === 'https:';
-    const bootSkip = !!(window.__dlBootState && window.__dlBootState.skip);
+    const bootSkip = !!(bootState && bootState.skip);
     if ((IS_TOP || isWebProto) && !bootSkip && document.readyState !== 'complete' && !resolveSkipState(DEFAULT_CONFIG)) {
       const root = document.documentElement;
       if (root) {

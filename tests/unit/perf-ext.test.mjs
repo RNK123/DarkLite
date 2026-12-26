@@ -169,7 +169,8 @@ describe('Extension Shell & Background Performance Optimizations (perf-ext)', ()
     assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*ingestTelemetryEvent[^}]*\}\s+from\s+'\.\/bg-telemetry\.js'/);
     assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*syncUpdateAlarm[^}]*\}\s+from\s+'\.\/bg-updater\.js'/);
     assert.match(bgSrc, /if\s*\(!force\s*&&\s*lastScriptSpecJson\s*&&\s*specJson\s*===\s*lastScriptSpecJson\)\s*return;/);
-    const m = bgSrc.match(/async function resolveCssRequest\([^)]*\)\s*\{[\s\S]*?\n\}/);
+    const cacheSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-cache.js'), 'utf8');
+    const m = cacheSrc.match(/(?:export\s+)?async function resolveCssRequest\([^)]*\)\s*\{[\s\S]*?\n\}/);
     assert.ok(m, 'resolveCssRequest must exist');
     const compiledIdx = m[0].indexOf("await persistGet('compiled', key)");
     const rawIdx = m[0].indexOf("persistGet('raw', url)");

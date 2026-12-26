@@ -536,12 +536,13 @@ export class VarGraph {
         for (let k = 0; k < mLen; k++) {
           if (mBit[k] !== bit || mVal[k] === null) continue;
           const def = list[mDef[k]];
-          if (def.wrappers.length === 0) continue;
           const sel = def.selector.trim(), val = mVal[k], imp = def.important;
           for (let u = 0; u < mLen; u++) {
             if (u === k || mBit[u] !== bit || mVal[u] === null) continue;
             const uDef = list[mDef[u]];
-            if (uDef.wrappers.length !== 0 || uDef.selector.trim() !== sel || mVal[u] !== val || uDef.important !== imp) continue;
+            const sameWrap = u < k && uDef.wKey === def.wKey && !def.wrappers.includes('@layer');
+            const uncondCovers = def.wrappers.length > 0 && uDef.wrappers.length === 0;
+            if ((!sameWrap && !uncondCovers) || uDef.selector.trim() !== sel || mVal[u] !== val || uDef.important !== imp) continue;
             const lo = u < k ? u : k, hi = u < k ? k : u;
             let blocked = false;
             for (let j = lo + 1; j < hi; j++) {
@@ -585,7 +586,7 @@ export class VarGraph {
         if (declStr) pushGroup(def, declStr);
       }
     }
-    if (mVal.length > 0) mVal.length = 0;
+    if (mVal.length > 0) { mDef.length = 0; mBit.length = 0; mVal.length = 0; mReset.length = 0; }
 
     this.varCount = count;
     this.dirty = false;
@@ -595,13 +596,18 @@ export class VarGraph {
     const parts = [];
     for (let i = 0; i < ordered.length; ) {
       const entry = ordered[i];
+      const hasAnonLayer = entry.wrappers.includes('@layer');
+      // Skip strictly adjacent byte-identical blocks (both wrapped and unwrapped) when no anon layer.
+      if (i > 0 && !hasAnonLayer) {
+        const prev = ordered[i - 1];
+        if (prev.wKey === entry.wKey && prev.selector === entry.selector && prev.body === entry.body) { i++; continue; }
+      }
       if (entry.wrappers.length === 0) {
         parts.push(`${entry.selector}{${entry.body}}`);
         i++;
       } else {
         // Merge strictly adjacent rules sharing identical wrapper stack (NEVER merge anonymous @layer!)
         const wk = entry.wKey;
-        const hasAnonLayer = entry.wrappers.includes('@layer');
         let inner = `${entry.selector}{${entry.body}}`;
         let j = i + 1;
         while (!hasAnonLayer && j < ordered.length && ordered[j].wKey === wk) {

@@ -515,7 +515,10 @@ export class ThemeTransformer {
   transformCss(rawColor, role) {
     const rMap = this._getRoleCache(role);
     const hit = rMap.get(rawColor);
-    if (hit !== undefined) return hit;
+    if (hit !== undefined) {
+      if ((role === ROLE.BG || role === ROLE.TEXT) && rMap.size >= 512) { rMap.delete(rawColor); rMap.set(rawColor, hit); }
+      return hit;
+    }
 
     const parsed = parseColor(rawColor);
     if (!parsed) return null;
@@ -526,19 +529,21 @@ export class ThemeTransformer {
         : formatCssColor(rgba[0], rgba[1], rgba[2], rgba[3]);
 
     if (this._cacheSize >= MAX_CACHE) {
+      const isOtherRole = role > ROLE.SHADOW;
       let drop = MAX_CACHE >> 2;
       // Drain rare/other roles first so inserting a rare role never wipes hot BG/TEXT entries.
       if (this._cOther.size > 0) {
-        for (const pm of this._cOther.values()) {
+        for (const [rk, pm] of this._cOther) {
           for (const k of pm.keys()) {
             pm.delete(k);
             this._cacheSize--;
             if (--drop <= 0) break;
           }
+          if (pm.size === 0) this._cOther.delete(rk);
           if (drop <= 0) break;
         }
       }
-      if (drop > 0) {
+      if (drop > 0 && !isOtherRole) {
         const pools = this._evictPools || (this._evictPools = [this._cShadow, this._cBorder, this._cText, this._cBg]);
         for (let p = 0; p < pools.length && drop > 0; p++) {
           const pm = pools[p];
@@ -549,6 +554,7 @@ export class ThemeTransformer {
           }
         }
       }
+      if (isOtherRole && this._cacheSize >= MAX_CACHE) return out;
     }
     rMap.set(rawColor, out);
     this._cacheSize++;

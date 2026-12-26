@@ -6,7 +6,7 @@ import { parseColor, splitTopLevel, splitWhitespaceTopLevel, findMatchingParen }
 import { relativeLuminance } from './color-math.js';
 import { rewriteCssValue, rewriteScrollbarColor, rewriteTextShadow } from './css-value.js';
 import { BG_IMAGE_FN_RE } from './sheet-url.js';
-import { getSelectorSubject, isSingleGradient, isDarkMaskOrBarColor, isDarkStripedGradientIcon, isDarkOpaqueInk, isBorderColorDarkInk } from './sheet-decl-helpers.js';
+import { getSelectorSubject, isSingleGradient, isDarkMaskOrBarColor, isDarkStripedGradientIcon, isDarkOpaqueInk, isBorderColorDarkInk, hasOversizedSvgDataUri } from './sheet-decl-helpers.js';
 
 const SINGLE_DIM_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?$/i;
 
@@ -574,20 +574,23 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
   if (!role) return '';
 
   const len = val.length;
+  if (len > 8192 && hasOversizedSvgDataUri(val)) return '';
   // Fast path 1: 2-level ready-to-emit declaration cache (caches BOTH static AND var()-bearing declarations!)
   const dCache = transformer.declCache;
   const isBgUrl = (prop === 'background-image' || prop === 'background') && val.indexOf('(') !== -1 && (val.indexOf('url(') !== -1 || val.indexOf('URL(') !== -1);
   if (seen && isBgUrl) seen.bgUrl = true;
   const smartIconsDisabledUrl = !!(opts && opts.smartIcons === false && isBgUrl);
-  const canDeclCache = dCache !== undefined && roleOverride === 0 && len <= 384 && !smartIconsDisabledUrl &&
-    (!opts || (!opts._thinBarShadow && !opts._hasSolidBorder && !opts._skipIconFilter));
+  const optBits = opts ? ((opts._thinBarShadow ? 1 : 0) | (opts._hasSolidBorder ? 2 : 0) | (opts._skipIconFilter ? 4 : 0)) : 0;
+  const canDeclCache = dCache !== undefined && roleOverride === 0 && len <= 1024 && !smartIconsDisabledUrl;
 
   let propMap = null;
+  const cachePropKey = canDeclCache ? (optBits ? prop + '\x01' + optBits : prop) : prop;
   if (canDeclCache) {
-    propMap = dCache.get(prop);
+    propMap = dCache.get(cachePropKey);
     if (propMap) {
       const hit = propMap.get(val);
       if (hit !== undefined) {
+        if (propMap.size >= 512) { propMap.delete(val); propMap.set(val, hit); }
         if (hit === '') return '';
         if (typeof hit === 'string') {
           const hc0 = hit.charCodeAt(0);
@@ -655,7 +658,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       }
     } else {
       propMap = new Map();
-      dCache.set(prop, propMap);
+      dCache.set(cachePropKey, propMap);
     }
   }
 

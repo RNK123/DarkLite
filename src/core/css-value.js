@@ -131,7 +131,7 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
     });
   }
   let finalSvg = replaced;
-  if (!changed && colorCount === 0 && /<(?:path|rect|circle|ellipse|polygon|polyline|line|text)\b/i.test(svgText)) {
+  if (!changed && colorCount === 0 && !/<feTurbulence\b/i.test(svgText) && /<(?:path|rect|circle|ellipse|polygon|polyline|line|text)\b/i.test(svgText)) {
     const openSvg = svgText.match(/<svg\b[^>]*>/i);
     if (openSvg && !/\bfill\s*[:=]/i.test(openSvg[0])) {
       finalSvg = svgText.replace(/<svg\b/i, `<svg fill="${transformer.textCss}"`);
@@ -144,8 +144,10 @@ function rewriteSvgDataUri(urlInner, transformer, smartIcons) {
       const encoded = isBase64
         ? btoa(finalSvg)
         : encodeURIComponent(finalSvg).replace(/[()'"]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
-      const outQuote = quote || (/['"()\s]/.test(meta) ? (meta.indexOf('"') === -1 ? '"' : "'") : '');
-      result = `url(${outQuote}${meta},${encoded}${outQuote})`;
+      if (encoded.length <= 8192) {
+        const outQuote = quote || (/['"()\s]/.test(meta) ? (meta.indexOf('"') === -1 ? '"' : "'") : '');
+        result = `url(${outQuote}${meta},${encoded}${outQuote})`;
+      }
     } catch {
       result = null;
     }
@@ -206,6 +208,9 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
   const trimmed = (raw.charCodeAt(0) <= 32 || raw.charCodeAt(rawLen - 1) <= 32) ? raw.trim() : raw;
   const len = trimmed.length;
   if (len === 0) return { value: raw, changed: false, isReset: false };
+  if (len > 8192 && (trimmed.indexOf('data:image/svg+xml') !== -1 || /data:image\/svg\+xml/i.test(trimmed))) {
+    return { value: trimmed, changed: false, isReset: false };
+  }
   const first = trimmed.charCodeAt(0);
   const lastChar = trimmed.charCodeAt(len - 1);
   const shadowColorTransform = opts && opts._shadowColorTransform ? opts._shadowColorTransform : null;
@@ -485,7 +490,7 @@ export function rewriteCssValue(raw, role, transformer, onVarUse = null, opts = 
           i = close + 1;
           continue;
         }
-        if (role === ROLE.BG_IMG && (lident === 'from' || lident === 'to' || lident === 'color-stop')) {
+        if ((role === ROLE.BG_IMG || role === ROLE.TEXT) && (lident === 'from' || lident === 'to' || lident === 'color-stop')) {
           const rwStop = rewriteCssValue(body, tokenRole, transformer, onVarUse, opts);
           if (rwStop.changed) {
             out += trimmed.slice(last, i) + `${ident}(${rwStop.value})`;

@@ -330,15 +330,11 @@ export function parseColor(input) {
       ca = C * Math.cos(rad); cb = C * Math.sin(rad);
     }
     if (!Number.isFinite(L) || !Number.isFinite(ca) || !Number.isFinite(cb)) return null;
-    // labToRgb255 is moved; but we need it. Import from helpers (not currently imported). Use xyz? 
-    // We'll import labToRgb255 too.
     const rgb = labToRgb255(L, ca, cb);
     return [rgb[0], rgb[1], rgb[2], a];
   }
   return null;
 }
-
-// Oops: need import labToRgb255. Let's add to imports. We'll edit.
 
 export function parseBareRgbTriplet(input) {
   if (!input) return null;

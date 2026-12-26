@@ -79,20 +79,34 @@ export function isBorderColorDarkInk(val) {
 }
 
 const PRINT_PART_RE = /^(?:only\s+)?print\b/i;
+const DEAD_IE_MEDIA_RE = /(?:0\\0|\\0(?![0-9a-f]))/i;
+export const TEXT_GRADIENT_SEL_RE = /(?:^|[._-])(?:text-gradient|gradient-text|bg-clip-text)(?:$|[._\s,:[\]-])/i;
+
+export function hasOversizedSvgDataUri(val) {
+  return val.length > 8192 && (val.indexOf('data:image/svg+xml') !== -1 || /data:image\/svg\+xml/i.test(val));
+}
+
 /**
- * Strip print-only branches from a `@media` prelude.
- * Returns `null` if the entire prelude is print-only, or the cleaned media string otherwise.
+ * Strip print-only and dead IE10/11 (`0\0` / `\0`) hack branches from a `@media` prelude.
+ * Returns `null` if the entire prelude is dead/print-only, or the cleaned media string otherwise.
  */
 export function stripPrintFromMedia(mediaText) {
   if (!mediaText) return mediaText;
-  if (mediaText.indexOf('print') === -1 && mediaText.indexOf('PRINT') === -1 && !/print/i.test(mediaText)) return mediaText;
+  const hasBackslashZero = mediaText.indexOf('\\0') !== -1;
+  const hasPrint = mediaText.indexOf('print') !== -1 || mediaText.indexOf('PRINT') !== -1 || /print/i.test(mediaText);
+  if (!hasBackslashZero && !hasPrint) return mediaText;
   const trimmed = mediaText.trim();
-  if (trimmed.indexOf(',') === -1) return PRINT_PART_RE.test(trimmed) ? null : mediaText;
+  if (trimmed.indexOf(',') === -1) {
+    return (hasPrint && PRINT_PART_RE.test(trimmed)) || (hasBackslashZero && DEAD_IE_MEDIA_RE.test(trimmed)) ? null : mediaText;
+  }
   const parts = trimmed.split(',');
   const kept = [];
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i].trim();
-    if (p && !PRINT_PART_RE.test(p)) kept.push(p);
+    if (!p) continue;
+    if (hasPrint && PRINT_PART_RE.test(p)) continue;
+    if (hasBackslashZero && DEAD_IE_MEDIA_RE.test(p)) continue;
+    kept.push(p);
   }
   return kept.length > 0 ? kept.join(', ') : null;
 }

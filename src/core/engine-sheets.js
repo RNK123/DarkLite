@@ -119,24 +119,39 @@ export const sheetMethods = {
   },
 
   _getOwnedDocSheets() {
-    const list = [];
     if (this.filterSheet) return [this.filterSheet];
+    const list = [];
     if (this.baseSheet) list.push(this.baseSheet);
     if (this.overlaySheet) list.push(this.overlaySheet);
-    for (let i = 0; i < this.orderedEntries.length; i++) {
-      const e = this.orderedEntries[i];
-      // Per CSS Cascade spec, @import sheets always precede the importing sheet's own rules!
+    const ordered = this.orderedEntries;
+    let lastMicroIdx = null;
+    for (let i = 0; i < ordered.length; i++) {
+      const e = ordered[i];
+      if (!e.deltaSheet || !e.css || e.css.length > 512 || e.appendBytes > 0 || (e.importSheets && e.importSheets.length > 0) || e.css.indexOf('@import') !== -1) continue;
+      if (!lastMicroIdx) lastMicroIdx = new Map();
+      lastMicroIdx.set(e.css, i);
+    }
+    let lastDeltaCss = '';
+    for (let i = 0; i < ordered.length; i++) {
+      const e = ordered[i];
       if (e.importSheets) {
-        for (let j = 0; j < e.importSheets.length; j++) {
-          if (e.importSheets[j].css) list.push(e.importSheets[j].sheet);
-        }
+        let hasImp = false;
+        for (let j = 0; j < e.importSheets.length; j++) if (e.importSheets[j].css) { list.push(e.importSheets[j].sheet); hasImp = true; }
+        if (hasImp) lastDeltaCss = '';
       }
-      if (e.deltaSheet && (e.css || e.cssBytes > 0)) list.push(e.deltaSheet);
-      if (e.appendSheet && (e.appendBytes > 0 || this.useAdopted)) list.push(e.appendSheet);
+      if (e.deltaSheet && (e.css || e.cssBytes > 0)) {
+        const hasAppend = !!(e.appendSheet && (e.appendBytes > 0 || this.useAdopted));
+        if (lastMicroIdx && e.css && e.css.length <= 512 && !(e.appendBytes > 0) && (!e.importSheets || e.importSheets.length === 0)) {
+          const lastIdx = lastMicroIdx.get(e.css);
+          if (lastIdx !== undefined && lastIdx !== i) continue;
+        }
+        if (!hasAppend && e.css && e.css === lastDeltaCss) continue;
+        list.push(e.deltaSheet);
+        lastDeltaCss = hasAppend ? '' : (e.css || '');
+      }
+      if (e.appendSheet && (e.appendBytes > 0 || this.useAdopted)) { list.push(e.appendSheet); lastDeltaCss = ''; }
     }
     if (this.varSheet && this._lastVarCss) list.push(this.varSheet);
-    // Keep temporary anti-flash veils/curtain at the END of owned sheets so they override
-    // even `!important` rules in uncompiled cross-origin CSS and are never evicted on sync!
     if (this.remoteVeilSheet) list.push(this.remoteVeilSheet);
     if (this.curtainSheet && !this.curtainRemoved) list.push(this.curtainSheet);
     return list;
@@ -287,15 +302,57 @@ export const sheetMethods = {
     return sources;
   },
 
+  _getSheetLinkKey(src) {
+    const href = src && src.href ? String(src.href).trim() : '';
+    if (!href || (src.ownerNode && src.ownerNode.tagName !== 'LINK')) return '';
+    let media = '';
+    try { media = src.media && src.media.mediaText ? String(src.media.mediaText).trim().toLowerCase() : ''; } catch {}
+    return `${href}|${media}`;
+  },
+
   _syncAllDocumentSheets() {
     const sources = this._collectSourceSheets();
+    // Fast short-circuit: exact same sheet list, rule counts, and no dirty flags
+    if (this._hasMajorSheetSynced && !this._isRetheming && !this._rethemePending && (!this.dirtyCssomSheets || this.dirtyCssomSheets.size === 0) && (!this.dirtyStyleNodes || this.dirtyStyleNodes.size === 0) && this._lastSyncSources && this._lastSyncSources.length === sources.length && this._lastSyncOrderedLen === this.orderedEntries.length) {
+      let unchanged = true;
+      for (let i = 0; i < sources.length; i++) {
+        const s = sources[i];
+        if (!sameSheet(s, this._lastSyncSources[i])) { unchanged = false; break; }
+        const prevLen = this._lastSyncRuleCounts[i];
+        if (prevLen === -2) {
+          const e = this.sheetEntries.get(s);
+          if (!e || (e.crossOrigin && !e.cached && !e.css && !(e.cssBytes > 0))) { unchanged = false; break; }
+          continue;
+        }
+        try { if (s.cssRules.length !== prevLen) { unchanged = false; break; } } catch { unchanged = false; break; }
+      }
+      if (unchanged) { this._lastSyncMajor = false; return false; }
+    }
+
     const seen = new Set(sources);
     let anyChanged = false;
     let majorChanged = !this._hasMajorSheetSynced;
 
-    // Prune removed stylesheets cleanly
+    // Index surviving sheets by normalized href|media for seamless duplicate-<link> handoff
+    const survivingByLinkKey = new Map();
+    for (let i = 0; i < sources.length; i++) {
+      const s = sources[i];
+      const lk = this._getSheetLinkKey(s);
+      if (lk && !survivingByLinkKey.has(lk)) survivingByLinkKey.set(lk, s);
+    }
+
+    // Prune removed stylesheets cleanly (transferring compiled entry if a duplicate <link> survives)
     for (const [src, entry] of this.sheetEntries) {
       if (!seen.has(src)) {
+        const lk = entry.linkKey || this._getSheetLinkKey(src);
+        const successor = lk ? survivingByLinkKey.get(lk) : null;
+        if (successor && !this.sheetEntries.has(successor)) {
+          entry.src = successor;
+          entry.linkKey = lk;
+          this.sheetEntries.delete(src);
+          this.sheetEntries.set(successor, entry);
+          continue;
+        }
         if (entry.sheet) {
           const fb = entry.sheet.__dlFallbackEl;
           if (fb && fb.parentNode) { try { fb.parentNode.removeChild(fb); } catch {} }
@@ -319,6 +376,8 @@ export const sheetMethods = {
     }
 
     const nextOrdered = [];
+    const activeLinkKeys = new Map();
+    const syncRuleCounts = new Array(sources.length);
     const docSeen = { bg: false, bgImg: false, bgImgNone: false, bgUrl: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
     const opts = {
       smartIcons: this.transformer.theme.smartIcons,
@@ -330,6 +389,20 @@ export const sheetMethods = {
 
     for (let i = 0; i < sources.length; i++) {
       const src = sources[i];
+      let srcRuleLen = -2;
+      try { srcRuleLen = src.cssRules.length; } catch { srcRuleLen = -2; }
+      syncRuleCounts[i] = srcRuleLen;
+
+      // Deduplicate duplicate <link> stylesheets sharing normalized href + media
+      const linkKey = this._getSheetLinkKey(src);
+      if (linkKey) {
+        const primary = activeLinkKeys.get(linkKey);
+        if (primary && (srcRuleLen === -2 ? primary.crossOrigin : (primary.ruleCount < 0 || srcRuleLen === primary.ruleCount))) {
+          this.dirtyCssomSheets.delete(src);
+          continue;
+        }
+      }
+
       let entry = this.sheetEntries.get(src);
 
       if (!entry) {
@@ -339,6 +412,7 @@ export const sheetMethods = {
           id: this.nextSheetId++,
           src,
           href: src.href || '',
+          linkKey,
           ruleCount: -1,
           _baseRuleCount: reused ? (reused.baseRuleCount ?? -1) : -1,
           textHash: '',
@@ -427,11 +501,18 @@ export const sheetMethods = {
         hasUnloadedCrossOrigin = true;
         applySeenMask(docSeen, 127);
       }
+      if (linkKey) {
+        entry.linkKey = linkKey;
+        if (!activeLinkKeys.has(linkKey)) activeLinkKeys.set(linkKey, entry);
+      }
       this.dirtyCssomSheets.delete(src);
       nextOrdered.push(entry);
     }
 
     this.orderedEntries = nextOrdered;
+    this._lastSyncSources = sources;
+    this._lastSyncRuleCounts = syncRuleCounts;
+    this._lastSyncOrderedLen = nextOrdered.length;
     this._syncBaseLayerName();
     if (this.inlineEngine) {
       if (docSeen.bgUrl || hasUnloadedCrossOrigin) this.inlineEngine.hasCssBgUrl = true;
@@ -507,14 +588,16 @@ export const sheetMethods = {
                   try { entry.appendRuleCount = entry.appendSheet.cssRules.length; } catch {}
                   entry.appendCss = '';
                 }
+                let inserted = 0;
                 for (let r = 0; r < rlist.length; r++) {
                   try {
                     entry.appendSheet.insertRule(rlist[r], entry.appendRuleCount);
                     entry.appendRuleCount++;
+                    inserted++;
                   } catch {}
                 }
-                entry.appendBytes += delta.css.length;
-              } else {
+                if (inserted > 0) entry.appendBytes += delta.css.length;
+              } else if (entry.appendRuleCount === 0) {
                 entry.appendCss = entry.appendCss ? entry.appendCss + '\n' + delta.css : delta.css;
                 entry.appendBytes = entry.appendCss.length;
                 updateStyleSheet(entry.appendSheet, entry.appendCss);

@@ -115,6 +115,8 @@ export const curtainMethods = {
           !!(this.doc.documentElement && this.doc.documentElement.getAttribute('style'));
         if (!hasAnyStyles) return { kind: 'wait' };
         if (this.doc.body.childElementCount === 0) {
+          const hasInlineBgHint = !!(this.doc.body.getAttribute('style') || this.doc.body.hasAttribute('bgcolor') || (this.doc.documentElement && this.doc.documentElement.getAttribute('style')));
+          if (!hasInlineBgHint && this.doc.readyState === 'loading') return { kind: 'wait' };
           let hasExplicitBg = false;
           try {
             preBodyCs = this.win.getComputedStyle(this.doc.body);

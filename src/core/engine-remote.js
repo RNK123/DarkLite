@@ -118,7 +118,7 @@ export const remoteMethods = {
       themeHash,
       compiledCss: cleanCss,
       hasVars: !!hasVars,
-      isAllSeen: isAllSeen || seenMask === 127,
+      isAllSeen: isAllSeen || (seenMask !== null && (seenMask & 127) === 127),
       seenMask: seenMask !== null ? seenMask : (isAllSeen ? 127 : null),
       varCss: vCss,
     });
@@ -137,7 +137,7 @@ export const remoteMethods = {
     if (!rec || rec.themeHash !== themeHash) return null;
     if (typeof rec.compiledCss !== 'string') return null;
     if (rec.hasVars && !rec.varCss) return null;
-    if (!rec.isAllSeen && hasPriorDelta) return null;
+    if (!rec.isAllSeen && hasPriorDelta && (rec.compiledCss !== "" || rec.hasVars)) return null;
     if (cache.size > 1) {
       cache.delete(url);
       cache.set(url, rec);

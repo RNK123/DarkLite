@@ -557,6 +557,13 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
   if (browserCanvasDark && avgLum < 0.18 && lightContentCount === 0) {
     return { isDark: true, reason: 'meta-color-scheme' };
   }
+  const declaresDarkScheme = browserCanvasDark || /\bdark\b/i.test(metaScheme);
+  if (declaresDarkScheme && bodyLum < 0.14 && (hasExplicitRootBg || hasExplicitBodyBg) && lightContentCount <= 1 && avgLum < 0.24) {
+    const bFg = bodyCs ? parseColor(bodyCs.color) : null;
+    if (bFg && bFg[3] > 0.5 && relativeLuminance(bFg[0], bFg[1], bFg[2]) > 0.55) {
+      return { isDark: true, reason: 'meta-color-scheme' };
+    }
+  }
 
   if (unstyledCanvas && viewportHitCount === 0 && candidates.length <= 1) {
     return { isDark: false, reason: 'unstyled-empty', uncertain: true };

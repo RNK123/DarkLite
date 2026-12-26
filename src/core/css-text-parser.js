@@ -33,7 +33,7 @@ const DIM_DECL_RE = /(?:^|[;{\s])(width|height)\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))
 // Declaration feature bitmask shared with sheet-engine.js
 export const DF_BG_CLIP = 1, DF_MASK = 2, DF_SHADOW = 4, DF_PAINT_ORDER = 8, DF_STROKE = 16;
 export const DF_FILL = 32, DF_BORDER_SIDE = 64, DF_BORDER_FULL = 128, DF_BORDER_COLOR = 256, DF_BG = 512, DF_BORDER_SIDE_MULTI = 1024;
-export const DF_COLOR_SCHEME = 2048, DF_URL = 4096, DF_BLEND = 8192;
+export const DF_COLOR_SCHEME = 2048, DF_URL = 4096, DF_BLEND = 8192, DF_BG_IMG = 16384;
 // Unified O(1) property lookup table for flat scanner:
 // positive = color decl (bits >> 4 = DF_* flag), -1 = width, -2 = height, -3 = meta prop
 const SCAN_PROP = new Map();
@@ -44,6 +44,7 @@ const BORDER_SIDES = new Set([
 ]);
 for (const prop of PROP_ROLE.keys()) {
   const df = (prop === 'background' || prop === 'background-color') ? DF_BG
+    : prop === 'background-image' ? DF_BG_IMG
     : (prop === 'box-shadow' || prop === '-webkit-box-shadow') ? DF_SHADOW
     : prop === 'stroke' ? DF_STROKE : prop === 'fill' ? DF_FILL
     : prop === 'border' ? DF_BORDER_FULL : prop === 'border-color' ? DF_BORDER_COLOR

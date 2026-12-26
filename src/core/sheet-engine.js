@@ -76,14 +76,10 @@ CSSOM_PROP_CODE.set('color-scheme', (F_COLOR_SCHEME << 1) | 1);
 CSSOM_PROP_CODE.set('mix-blend-mode', (F_BLEND << 1) | 1);
 CSSOM_PROP_CODE.set('background-blend-mode', (F_BLEND << 1) | 1);
 const _cssomExtraRules = [];
-CSSOM_PROP_CODE.set('width', -F_DIM);
-CSSOM_PROP_CODE.set('height', -F_DIM);
-CSSOM_PROP_CODE.set('background-clip', -F_BG_CLIP);
-CSSOM_PROP_CODE.set('-webkit-background-clip', -F_BG_CLIP);
-CSSOM_PROP_CODE.set('mask', -F_MASK);
-CSSOM_PROP_CODE.set('mask-image', -F_MASK);
-CSSOM_PROP_CODE.set('-webkit-mask', -F_MASK);
-CSSOM_PROP_CODE.set('-webkit-mask-image', -F_MASK);
+CSSOM_PROP_CODE.set('width', -F_DIM); CSSOM_PROP_CODE.set('height', -F_DIM);
+CSSOM_PROP_CODE.set('background-clip', -F_BG_CLIP); CSSOM_PROP_CODE.set('-webkit-background-clip', -F_BG_CLIP);
+CSSOM_PROP_CODE.set('mask', -F_MASK); CSSOM_PROP_CODE.set('mask-image', -F_MASK);
+CSSOM_PROP_CODE.set('-webkit-mask', -F_MASK); CSSOM_PROP_CODE.set('-webkit-mask-image', -F_MASK);
 CSSOM_PROP_CODE.set('paint-order', -F_PAINT_ORDER);
 
 // Extract last top-level decl value for `propName` from `style.cssText` (ONLY for Blink/Gecko pending-substitution shorthands).
@@ -181,6 +177,7 @@ const NON_COLOR_TW_VARS = new Set([
   '--tw-exit-opacity', '--tw-exit-scale', '--tw-exit-rotate', '--tw-exit-translate-x', '--tw-exit-translate-y',
 ]);
 
+const _cssomMatchOut = { n: 0, f: 0 };
 function collectCssomMatchedProps(style, matchedProps) {
   let n = 0, f = 0;
   for (let j = 0, len = style.length; j < len; j++) {
@@ -194,11 +191,12 @@ function collectCssomMatchedProps(style, matchedProps) {
     }
   }
   matchedProps.length = n;
-  return { n, f };
+  _cssomMatchOut.n = n; _cssomMatchOut.f = f;
+  return _cssomMatchOut;
 }
 
 function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, matchedProps, baseHref = '', rawSel = selector, isNested = false) {
-  const swatchKind = COLOR_SWATCH_HINT_RE.test(selector) ? classifyColorSwatchSelector(selector) : 0;
+  const swatchKind = selector.length >= 6 && COLOR_SWATCH_HINT_RE.test(selector) ? classifyColorSwatchSelector(selector) : 0;
   // Fast path (~80% of matching rules): no shadows, gradients/bg-images, SVG, borders, masks, bg-clip, or bg+dim!
   if (swatchKind === 0 && (flags & F_COMPLEX_MASK) === 0 && !((flags & F_DIM) && (flags & F_BG_COLOR))) {
     let body = '';
@@ -770,6 +768,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
         if (!matchedProps) matchedProps = _cssomPropsPool[depth] = [];
         matchedProps.length = 0;
         const { n: nMatched, f: flags } = collectCssomMatchedProps(style, matchedProps);
+        if ((flags & F_MASK) !== 0) seen.maskImg = true;
 
         let sel = null;
         let fullSel = '';

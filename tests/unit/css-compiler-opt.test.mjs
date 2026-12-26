@@ -140,6 +140,14 @@ describe('background-clip text gradient', () => {
     const res = compileCssText(css, 1, new ThemeTransformer(DEFAULT_CONFIG), new VarGraph());
     assertLiftedStops(res.css);
   });
+  it('sharedBodyCache bg flag does not leak plain background-image into text-gradient selector', () => {
+    const t = new ThemeTransformer(DEFAULT_CONFIG);
+    const body = `background-image: linear-gradient(45deg, #2c3049, #1e2334);`;
+    const res = compileCssText(`.plain-box { ${body} } .has-text-gradient { ${body} }`, 1, t, new VarGraph());
+    const idx = res.css.indexOf('.has-text-gradient');
+    assert.ok(idx !== -1);
+    assertLiftedStops(res.css.slice(idx));
+  });
   it('CSSOM background-clip text detection', () => {
     const mkStyle = (map) => {
       const keys = Object.keys(map);

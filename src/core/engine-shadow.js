@@ -331,6 +331,7 @@ export const shadowMethods = {
       this.shadowRefs.add(new WeakRef(sr));
       this._shadowCount++;
       this.metrics.shadowRoots = this._shadowCount;
+      if (this.inlineEngine) this.inlineEngine.hasShadowRoots = true;
       this._ensureSharedShadowObserver().observe(sr, {
         childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'bgcolor', 'media', 'disabled'],
       });

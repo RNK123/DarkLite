@@ -23,6 +23,7 @@ import {
   DF_COLOR_SCHEME,
   DF_URL,
   DF_BLEND,
+  DF_BG_IMG,
 } from './css-text-parser.js';
 import { appendMediaBlendReset } from './sheet-blend.js';
 import {
@@ -110,13 +111,14 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     const hasMultiBorderOrGeo =
       (dFlags & DF_BORDER_SIDE_MULTI) !== 0 ||
       ((dFlags & DF_BORDER_SIDE) !== 0 && (gFlags !== 0 || (dFlags & DF_BORDER_FULL) !== 0));
-    const swatchKind = COLOR_SWATCH_HINT_RE.test(fullSel) ? classifyColorSwatchSelector(fullSel) : 0;
+    if ((dFlags & DF_MASK) !== 0) seen.maskImg = true;
+    const swatchKind = fullSel.length >= 6 && COLOR_SWATCH_HINT_RE.test(fullSel) ? classifyColorSwatchSelector(fullSel) : 0;
     const needsComplex =
       swatchKind !== 0 ||
       dFlags === -1 ||
       gFlags !== 0 ||
       (dFlags & (DF_BG_CLIP | DF_MASK | DF_PAINT_ORDER | DF_STROKE | DF_FILL | DF_BORDER_COLOR)) !== 0 ||
-      TEXT_GRADIENT_SEL_RE.test(fullSel) ||
+      ((dFlags & (DF_BG | DF_BG_IMG)) !== 0 && fullSel.length >= 12 && fullSel.indexOf('-') !== -1 && TEXT_GRADIENT_SEL_RE.test(fullSel)) ||
       hasShadowAndBorder ||
       hasBgAndBorder ||
       hasMultiBorderOrGeo;
@@ -659,14 +661,13 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             if ((!hit.as || seen._all) &&
                 (!hit.sv || (!SVG_TEXT_HALO_SEL_RE.test(sel) && !SVG_BG_FILL_SEL_RE.test(sel))) &&
                 (!hit.gf || !isThinBarGeometry(hit.gf, sel)) &&
-                (!hit.bg || (!TEXT_GRADIENT_SEL_RE.test(sel) && !COLOR_SWATCH_HINT_RE.test(sel)))) {
+                (!hit.bg || sel.length < 6 || ((!((sel.length >= 12 && sel.indexOf('-') !== -1) && TEXT_GRADIENT_SEL_RE.test(sel))) && !COLOR_SWATCH_HINT_RE.test(sel)))) {
               if (!hit.nc || !isNonCardShadowSelector(sel)) {
                 stats.totalRules++;
                 if (hit.u && onVarUse) {
                   for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
                 }
                 if (hit.m && !seen._all) applySeenMask(seen, hit.m);
-                if (sharedBodyCache.size >= 2048) { sharedBodyCache.delete(rawBody); sharedBodyCache.set(rawBody, hit); }
                 stats.rewrittenRules++;
                 recordPlanRule(rawBody, sel);
                 streamHooks._sel = sel;
@@ -687,13 +688,13 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         const sel = noCmInSel ? css.slice(selStart, se) : stripInlineComments(css.slice(selStart, selEnd)).trim();
         if (!sel) return '';
         const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
-        const hasBg = (flatRes.dFlags & DF_BG) !== 0 || (rawBody !== null && rawBody.indexOf('background') !== -1);
+        const hasBg = (flatRes.dFlags & (DF_BG | DF_BG_IMG | DF_BG_CLIP)) !== 0;
         const canCacheBody = rawBody !== null &&
           !flatRes.hasVarDef &&
           (flatRes.gFlags === 0 || !isThinBarGeometry(flatRes.gFlags, sel)) &&
-          (flatRes.dFlags & (DF_COLOR_SCHEME | DF_URL | DF_BLEND)) === 0 &&
+          (flatRes.dFlags & (DF_COLOR_SCHEME | DF_URL | DF_BLEND | DF_MASK)) === 0 &&
           ((flatRes.dFlags & (DF_STROKE | DF_FILL)) === 0 || (!SVG_TEXT_HALO_SEL_RE.test(sel) && !SVG_BG_FILL_SEL_RE.test(sel))) &&
-          (!hasBg || (!TEXT_GRADIENT_SEL_RE.test(sel) && !COLOR_SWATCH_HINT_RE.test(sel))) &&
+          (!hasBg || sel.length < 6 || ((!((sel.length >= 12 && sel.indexOf('-') !== -1) && TEXT_GRADIENT_SEL_RE.test(sel))) && !COLOR_SWATCH_HINT_RE.test(sel))) &&
           (!hasShadowOnly || !isNonCardShadowSelector(sel));
         let body;
         if (canCacheBody) {
@@ -719,7 +720,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                   nc: hasShadowOnly,
                   sv: (flatRes.dFlags & (DF_STROKE | DF_FILL)) !== 0,
                   gf: flatRes.gFlags,
-                  bg: (flatRes.dFlags & DF_BG) !== 0,
+                  bg: hasBg,
                 });
               }
             }

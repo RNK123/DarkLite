@@ -64,7 +64,7 @@ export const inlineBackdropScanMethods = {
       const found = scope.querySelectorAll('img,svg,canvas,video');
       for (let i = 0; i < found.length; i++) mediaNodes.push(found[i]);
     }
-    collectOpenShadowMedia(scope, mediaNodes);
+    if (scope.shadowRoot || this.hasShadowRoots !== false) collectOpenShadowMedia(scope, mediaNodes);
 
     let mediaChecks = 0;
     // Enforce frame budget periodically even when mediaNodes are skipped before reaching 16 checks

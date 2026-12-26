@@ -155,11 +155,12 @@ describe('bg-telemetry.js — inFlightFlush & retry on failure', () => {
   });
 });
 
-describe('background.js — cache clear, parallel L2 reads, replyAsync', () => {
+describe('background.js / bg-cache.js — cache clear, parallel L2 reads, replyAsync', () => {
   const src = readSrc('src/extension/background.js');
+  const cacheSrc = readSrc('src/extension/bg-cache.js');
 
   it('persistClear() resets split bucket promises before caches.delete and in finally, including legacy cache', () => {
-    const m = src.match(/async function persistClear\(\)\s*\{[\s\S]*?\n\}/);
+    const m = cacheSrc.match(/async function persistClear\(\)\s*\{[\s\S]*?\n\}/);
     assert.ok(m, 'persistClear must exist');
     const body = m[0];
     assert.match(body, /persistCachePromises\.css\s*=\s*persistCachePromises\.img\s*=\s*null;/);
@@ -169,7 +170,7 @@ describe('background.js — cache clear, parallel L2 reads, replyAsync', () => {
   });
 
   it('resolveCssRequest() checks compiledL2 before reading rawL2', () => {
-    const m = src.match(/async function resolveCssRequest\([^)]*\)\s*\{[\s\S]*?\n\}/);
+    const m = cacheSrc.match(/async function resolveCssRequest\([^)]*\)\s*\{[\s\S]*?\n\}/);
     assert.ok(m, 'resolveCssRequest must exist');
     const body = m[0];
     const compiledIdx = body.indexOf("await persistGet('compiled', key)");
@@ -210,10 +211,15 @@ describe('background.js — cache clear, parallel L2 reads, replyAsync', () => {
 describe('content.js — ND hint merge & TOGGLE_CONTEXT_ELEMENT rejection handling', () => {
   const src = readSrc('src/extension/content.js');
 
-  it('setHostDarkHint reads fresh ND_STORE_KEY, merges, persists with storageSetObj, and catches rejections', () => {
-    const m = src.match(/function setHostDarkHint\([^)]*\)\s*\{[\s\S]*?\n\}/);
-    assert.ok(m, 'setHostDarkHint must exist');
-    const body = m[0];
+  it('setHostDarkHint batches updates and flushPendingNdHints reads fresh ND_STORE_KEY, merges, persists with storageSetObj, and catches rejections', () => {
+    const mSet = src.match(/function setHostDarkHint\([^)]*\)\s*\{[\s\S]*?\n\}/);
+    assert.ok(mSet, 'setHostDarkHint must exist');
+    assert.match(mSet[0], /pendingNdUpdates\.set\(key,\s*\[val,\s*now\]\)/);
+    assert.match(mSet[0], /Promise\.resolve\(\)\.then\(flushPendingNdHints\)/);
+
+    const mFlush = src.match(/function flushPendingNdHints\([^)]*\)\s*\{[\s\S]*?\n\}/);
+    assert.ok(mFlush, 'flushPendingNdHints must exist');
+    const body = mFlush[0];
     assert.match(body, /storageGetKeys\(ND_STORE_KEY\)/);
     assert.match(body, /storageSetObj\(\{\s*\[ND_STORE_KEY\]:\s*fresh\s*\}\)/);
     assert.match(body, /\.catch\(\(\)\s*=>\s*\{\s*\}\)/);

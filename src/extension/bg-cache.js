@@ -1,3 +1,16 @@
+const PERSIST_CSS_CACHE_NAME = 'darklite-css-v1';
+const PERSIST_IMG_CACHE_NAME = 'darklite-img-v1';
+const PERSIST_LEGACY_CACHE_NAME = 'darklite-cache-v1';
+const PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PERSIST_CSS_MAX_ENTRIES = 260;
+const PERSIST_IMG_MAX_ENTRIES = 200;
+
+const MAX_RAW_ENTRIES = 80;
+const MAX_RAW_BYTES = 16 * 1024 * 1024;
+const MAX_SINGLE_SHEET_BYTES = 4 * 1024 * 1024;
+const MAX_COMPILED_ENTRIES = 120;
+const MAX_IMG_ENTRIES = 160;
+
 const rawCache = new Map(); // url -> { css: string, bytes: number, ts: number }
 let rawCacheBytes = 0;
 const compiledCache = new Map(); // (url + '\0' + themeHash) -> string

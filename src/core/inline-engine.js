@@ -63,6 +63,7 @@ export class InlineEngine {
     this._lastFullBgScanGen = -1;
     this.probedImgs = new WeakSet();
     this.probedBgSvgs = new WeakMap();
+    this._probedPseudoSvgs = new WeakSet();
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
@@ -807,6 +808,7 @@ export class InlineEngine {
 
     this.probedImgs = new WeakSet();
     this.probedBgSvgs = new WeakMap();
+    this._probedPseudoSvgs = new WeakSet();
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();

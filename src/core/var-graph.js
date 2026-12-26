@@ -533,22 +533,24 @@ export class VarGraph {
         }
         // 2. Same-selector unconditional def makes identical wrapped def (`@media`/`@supports`) redundant
         // whenever no differing def for `bit` lies between them in source order.
-        for (let k = 0; k < mLen; k++) {
-          if (mBit[k] !== bit || mVal[k] === null) continue;
-          const def = list[mDef[k]];
-          const sel = def.selector.trim(), val = mVal[k], imp = def.important;
-          for (let u = 0; u < mLen; u++) {
-            if (u === k || mBit[u] !== bit || mVal[u] === null) continue;
-            const uDef = list[mDef[u]];
-            const sameWrap = u < k && uDef.wKey === def.wKey && !def.wrappers.includes('@layer');
-            const uncondCovers = def.wrappers.length > 0 && uDef.wrappers.length === 0;
-            if ((!sameWrap && !uncondCovers) || uDef.selector.trim() !== sel || mVal[u] !== val || uDef.important !== imp) continue;
-            const lo = u < k ? u : k, hi = u < k ? k : u;
-            let blocked = false;
-            for (let j = lo + 1; j < hi; j++) {
-              if (mBit[j] === bit && mVal[j] !== null && (mVal[j] !== val || list[mDef[j]].important !== imp)) { blocked = true; break; }
+        if (mLen > 1) {
+          for (let k = 0; k < mLen; k++) {
+            if (mBit[k] !== bit || mVal[k] === null) continue;
+            const def = list[mDef[k]];
+            const sel = def.selector.trim(), val = mVal[k], imp = def.important;
+            for (let u = 0; u < mLen; u++) {
+              if (u === k || mBit[u] !== bit || mVal[u] === null) continue;
+              const uDef = list[mDef[u]];
+              const sameWrap = u < k && uDef.wKey === def.wKey && !def.wrappers.includes('@layer');
+              const uncondCovers = def.wrappers.length > 0 && uDef.wrappers.length === 0;
+              if ((!sameWrap && !uncondCovers) || uDef.selector.trim() !== sel || mVal[u] !== val || uDef.important !== imp) continue;
+              const lo = u < k ? u : k, hi = u < k ? k : u;
+              let blocked = false;
+              for (let j = lo + 1; j < hi; j++) {
+                if (mBit[j] === bit && mVal[j] !== null && (mVal[j] !== val || list[mDef[j]].important !== imp)) { blocked = true; break; }
+              }
+              if (!blocked) { mVal[k] = null; break; }
             }
-            if (!blocked) { mVal[k] = null; break; }
           }
         }
         // 3. Unconditional `:root` def with static value (or only invariant var() deps) makes

@@ -237,7 +237,7 @@ export const inlineUiIconMethods = {
     // Start the UI chrome deadline AFTER the accent-dot pass so an initial layout flush
     // triggered by the first getBoundingClientRect() never starves button/nav icon lifting.
     this._scanUiContainers(scope, containers, 0, visited, surfaceCache, writes, pseudoBatch, checks, 0);
-    this._scanMaskIcons(scope, visited, surfaceCache, writes);
+    if (this.hasCssMaskImg !== false) this._scanMaskIcons(scope, visited, surfaceCache, writes);
 
     // (g) Empty dark circular indicator dots & chromatic swatches outside UI chrome
     // (e.g. timeline bullets `w-3 h-3 rounded-full bg-brand-plum`, legend squares `w-4 h-4 bg-brand-yellow`).

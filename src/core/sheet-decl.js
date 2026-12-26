@@ -590,7 +590,6 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
     if (propMap) {
       const hit = propMap.get(val);
       if (hit !== undefined) {
-        if (propMap.size >= 512) { propMap.delete(val); propMap.set(val, hit); }
         if (hit === '') return '';
         if (typeof hit === 'string') {
           const hc0 = hit.charCodeAt(0);

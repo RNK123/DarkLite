@@ -384,7 +384,7 @@ export class DarkLiteEngine {
           ...inlineOpts,
           onVarDirty: () => { if (!this._batchingVars) this._flushVarSheet(); },
           isVeilActive: () => this._hasActiveVeil(),
-        });
+        }); this.inlineEngine.hasShadowRoots = this._shadowCount > 0;
       } else if (isRetheme) {
         this.inlineEngine.retheme(this.transformer, inlineOpts);
         if (theme.smartIcons && !prevSmartIcons && this.doc.body) {

@@ -125,11 +125,12 @@ export const sheetMethods = {
     if (this.overlaySheet) list.push(this.overlaySheet);
     const ordered = this.orderedEntries;
     let lastMicroIdx = null;
-    for (let i = 0; i < ordered.length; i++) {
-      const e = ordered[i];
-      if (!e.deltaSheet || !e.css || e.css.length > 512 || e.appendBytes > 0 || (e.importSheets && e.importSheets.length > 0) || e.css.indexOf('@import') !== -1) continue;
-      if (!lastMicroIdx) lastMicroIdx = new Map();
-      lastMicroIdx.set(e.css, i);
+    if (ordered.length > 1) {
+      for (let i = 0; i < ordered.length; i++) {
+        const e = ordered[i];
+        if (!e.deltaSheet || !e.css || e.css.length > 512 || e.appendBytes > 0 || (e.importSheets && e.importSheets.length > 0) || e.css.indexOf('@import') !== -1) continue;
+        (lastMicroIdx || (lastMicroIdx = new Map())).set(e.css, i);
+      }
     }
     let lastDeltaCss = '';
     for (let i = 0; i < ordered.length; i++) {
@@ -319,6 +320,7 @@ export const sheetMethods = {
         const s = sources[i];
         if (!sameSheet(s, this._lastSyncSources[i])) { unchanged = false; break; }
         const prevLen = this._lastSyncRuleCounts[i];
+        if (prevLen === -3) continue;
         if (prevLen === -2) {
           const e = this.sheetEntries.get(s);
           if (!e || (e.crossOrigin && !e.cached && !e.css && !(e.cssBytes > 0))) { unchanged = false; break; }
@@ -333,40 +335,31 @@ export const sheetMethods = {
     let anyChanged = false;
     let majorChanged = !this._hasMajorSheetSynced;
 
-    // Index surviving sheets by normalized href|media for seamless duplicate-<link> handoff
-    const survivingByLinkKey = new Map();
-    for (let i = 0; i < sources.length; i++) {
-      const s = sources[i];
-      const lk = this._getSheetLinkKey(s);
-      if (lk && !survivingByLinkKey.has(lk)) survivingByLinkKey.set(lk, s);
-    }
-
-    // Prune removed stylesheets cleanly (transferring compiled entry if a duplicate <link> survives)
+    let survivingByLinkKey = null;
     for (const [src, entry] of this.sheetEntries) {
       if (!seen.has(src)) {
-        const lk = entry.linkKey || this._getSheetLinkKey(src);
-        const successor = lk ? survivingByLinkKey.get(lk) : null;
-        if (successor && !this.sheetEntries.has(successor)) {
-          entry.src = successor;
-          entry.linkKey = lk;
-          this.sheetEntries.delete(src);
-          this.sheetEntries.set(successor, entry);
-          continue;
-        }
-        if (entry.sheet) {
-          const fb = entry.sheet.__dlFallbackEl;
-          if (fb && fb.parentNode) { try { fb.parentNode.removeChild(fb); } catch {} }
-          if (entry.sheet.parentNode) { try { entry.sheet.parentNode.removeChild(entry.sheet); } catch {} }
-        }
-        if (entry.importSheets) {
-          for (let j = 0; j < entry.importSheets.length; j++) {
-            const imp = entry.importSheets[j].sheet;
-            if (!imp) continue;
-            const fb = imp.__dlFallbackEl;
-            if (fb && fb.parentNode) { try { fb.parentNode.removeChild(fb); } catch {} }
-            if (imp.parentNode) { try { imp.parentNode.removeChild(imp); } catch {} }
+        const lk = entry.linkKey || (src.href ? this._getSheetLinkKey(src) : '');
+        if (lk && !survivingByLinkKey) {
+          survivingByLinkKey = new Map();
+          for (let i = 0; i < sources.length; i++) {
+            const s = sources[i], slk = s.href ? this._getSheetLinkKey(s) : '';
+            if (slk && !survivingByLinkKey.has(slk)) survivingByLinkKey.set(slk, s);
           }
         }
+        const successor = lk && survivingByLinkKey ? survivingByLinkKey.get(lk) : null;
+        if (successor && !this.sheetEntries.has(successor)) {
+          entry.src = successor; entry.linkKey = lk;
+          this.sheetEntries.delete(src); this.sheetEntries.set(successor, entry);
+          continue;
+        }
+        const rmSheet = (sh) => {
+          if (!sh) return;
+          const fb = sh.__dlFallbackEl;
+          if (fb && fb.parentNode) { try { fb.parentNode.removeChild(fb); } catch {} }
+          if (sh.parentNode) { try { sh.parentNode.removeChild(sh); } catch {} }
+        };
+        rmSheet(entry.sheet);
+        if (entry.importSheets) for (let j = 0; j < entry.importSheets.length; j++) rmSheet(entry.importSheets[j].sheet);
         this.varGraph.clearSheet(entry.id);
         this.sheetEntries.delete(src);
         anyChanged = true;
@@ -378,7 +371,7 @@ export const sheetMethods = {
     const nextOrdered = [];
     const activeLinkKeys = new Map();
     const syncRuleCounts = new Array(sources.length);
-    const docSeen = { bg: false, bgImg: false, bgImgNone: false, bgUrl: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+    const docSeen = { bg: false, bgImg: false, bgImgNone: false, bgUrl: false, maskImg: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
     const opts = {
       smartIcons: this.transformer.theme.smartIcons,
       seen: docSeen,
@@ -394,10 +387,11 @@ export const sheetMethods = {
       syncRuleCounts[i] = srcRuleLen;
 
       // Deduplicate duplicate <link> stylesheets sharing normalized href + media
-      const linkKey = this._getSheetLinkKey(src);
+      const linkKey = src.href ? this._getSheetLinkKey(src) : '';
       if (linkKey) {
         const primary = activeLinkKeys.get(linkKey);
         if (primary && (srcRuleLen === -2 ? primary.crossOrigin : (primary.ruleCount < 0 || srcRuleLen === primary.ruleCount))) {
+          syncRuleCounts[i] = -3;
           this.dirtyCssomSheets.delete(src);
           continue;
         }
@@ -483,6 +477,10 @@ export const sheetMethods = {
         try {
           if (src.cssRules.length === entry.ruleCount) {
             if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) applySeenMask(opts.seen, entry.emittedBgImgNone ? 383 : 127);
+            if (linkKey) {
+              entry.linkKey = linkKey;
+              if (!activeLinkKeys.has(linkKey)) activeLinkKeys.set(linkKey, entry);
+            }
             this.dirtyCssomSheets.delete(src);
             nextOrdered.push(entry);
             continue;
@@ -517,6 +515,8 @@ export const sheetMethods = {
     if (this.inlineEngine) {
       if (docSeen.bgUrl || hasUnloadedCrossOrigin) this.inlineEngine.hasCssBgUrl = true;
       else if (this.inlineEngine.hasCssBgUrl === undefined) this.inlineEngine.hasCssBgUrl = false;
+      if (docSeen.maskImg || hasUnloadedCrossOrigin) this.inlineEngine.hasCssMaskImg = true;
+      else if (this.inlineEngine.hasCssMaskImg === undefined) this.inlineEngine.hasCssMaskImg = false;
     }
     if (anyChanged) {
       this._hasMajorSheetSynced = true;

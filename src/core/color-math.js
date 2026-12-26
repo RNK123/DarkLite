@@ -515,10 +515,7 @@ export class ThemeTransformer {
   transformCss(rawColor, role) {
     const rMap = this._getRoleCache(role);
     const hit = rMap.get(rawColor);
-    if (hit !== undefined) {
-      if ((role === ROLE.BG || role === ROLE.TEXT) && rMap.size >= 512) { rMap.delete(rawColor); rMap.set(rawColor, hit); }
-      return hit;
-    }
+    if (hit !== undefined) return hit;
 
     const parsed = parseColor(rawColor);
     if (!parsed) return null;

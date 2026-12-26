@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { sheetMethods } from '../../src/core/engine-sheets.js';
 import { isPageNativelyDark } from '../../src/core/dark-detect.js';
 import { remoteMethods } from '../../src/core/engine-remote.js';
+import { InlineEngine } from '../../src/core/inline-engine.js';
 
 function makeLinkSheet(href, mediaText, ruleCount) {
   const cssRules = Array.from({ length: ruleCount }, () => ({}));
@@ -86,6 +87,30 @@ describe('duplicate <link> href + media deduplication', () => {
     const changed2 = eng._syncAllDocumentSheets();
     assert.equal(changed2, false);
     assert.equal(calls, 1);
+  });
+
+  it('fast-skip populates activeLinkKeys and dedups duplicate cross-origin with -3 sentinel', () => {
+    const eng = makeEng();
+    const a = makeLinkSheet('https://cdn.example.com/app.css', 'all', 5);
+    const b = makeLinkSheet('https://cdn.example.com/app.css', 'all', 5);
+    eng.doc.styleSheets = [a];
+    eng._syncAllDocumentSheets();
+    // Next sync: a takes fast-skip (ruleCount match), b is newly added duplicate -> must be deduped
+    eng.doc.styleSheets = [a, b];
+    eng._syncAllDocumentSheets();
+    assert.equal(eng.orderedEntries.length, 1);
+    assert.equal(eng._lastSyncRuleCounts[1], -3);
+    // Cross-origin duplicate preserves top short-circuit via -3 sentinel
+    const x1 = { href: 'https://x.example.com/c.css', media: { mediaText: '' }, ownerNode: { tagName: 'LINK' }, get cssRules() { throw new Error('CORS'); } };
+    const x2 = { href: 'https://x.example.com/c.css', media: { mediaText: '' }, ownerNode: { tagName: 'LINK' }, get cssRules() { throw new Error('CORS'); } };
+    eng.doc.styleSheets = [x1, x2];
+    eng._compileEntry = (e) => { e.crossOrigin = true; e.cached = true; return true; };
+    eng._syncAllDocumentSheets();
+    assert.equal(eng._lastSyncRuleCounts[1], -3);
+    let recompiled = 0;
+    eng._compileEntry = () => { recompiled++; return false; };
+    assert.equal(eng._syncAllDocumentSheets(), false);
+    assert.equal(recompiled, 0);
   });
 });
 
@@ -183,15 +208,15 @@ describe('_takeRemoteCompiledRec cache reuse', () => {
     assert.equal(rec.isAllSeen, true);
   });
 
-  it('empty non-var reused', () => {
+  it('empty non-allseen rejected when hasPriorDelta, reused when !hasPriorDelta', () => {
     const eng = Object.create(Object.prototype);
     Object.assign(eng, remoteMethods);
     eng._forcedColors = false;
     eng.isSubframe = false;
     eng.remoteRawCache = new Map();
     eng._setRemoteCompiledCache('u', 'h', '', false, 0, '');
-    const rec = eng._takeRemoteCompiledRec('u', 'h', true);
-    assert.ok(rec);
+    assert.equal(eng._takeRemoteCompiledRec('u', 'h', true), null);
+    assert.ok(eng._takeRemoteCompiledRec('u', 'h', false));
   });
 
   it('non-empty non-allseen rejected', () => {
@@ -219,5 +244,14 @@ describe('_takeRemoteCompiledRec cache reuse', () => {
   it('keeps standalone mixin compatibility', () => {
     assert.equal(typeof remoteMethods._isActiveStyleLink, 'function');
     assert.equal(typeof remoteMethods._hasActiveVeil, 'function');
+  });
+
+  it('InlineEngine.restoreAll resets _probedPseudoSvgs WeakSet', () => {
+    const ie = new InlineEngine(null, null);
+    const el = {};
+    ie._probedPseudoSvgs.add(el);
+    assert.equal(ie._probedPseudoSvgs.has(el), true);
+    ie.restoreAll();
+    assert.equal(ie._probedPseudoSvgs.has(el), false);
   });
 });

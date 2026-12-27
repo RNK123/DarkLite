@@ -16,6 +16,17 @@ const MAX_LOGO_W = 400;
 const MAX_LOGO_H = 120;
 const MAX_LOGO_AREA = 34000;
 const RASTER_EXT_RE = /\.(?:png|jpe?g|webp|gif|avif|bmp|ico)(?:[?#]|$)/i;
+const AD_CONTAINER_RE = /(?:^|[\s_-])(?:footer-ads?|patreon|sponsor(?:ed|s)?|advert(?:isement)?|ad-banner|promo-banner|carbon-img)(?:$|[\s_-])/i;
+
+function isAdOrBannerContainer(img) {
+  let cur = img;
+  for (let depth = 0; cur && cur.nodeType === 1 && depth <= 4; depth++, cur = cur.parentElement) {
+    const cls = typeof cur.className === 'string' ? cur.className : (cur.className && cur.className.baseVal) || '';
+    const id = (cur.getAttribute && cur.getAttribute('id')) || '';
+    if (AD_CONTAINER_RE.test(cls) || AD_CONTAINER_RE.test(id)) return true;
+  }
+  return false;
+}
 
 function parseSvgAttrNum(tag, attr) {
   const m = new RegExp(`(?:^|\\s)${attr}\\s*=\\s*(?:"([\\d.]+)(?:px)?"|'([\\d.]+)(?:px)?'|([\\d.]+)(?:px)?(?=[\\s/>]))`, 'i').exec(tag);
@@ -247,6 +258,11 @@ export const inlineLogoMethods = {
       const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
       // Already-light neutral ink (white/light-gray text or shapes) -> NEVER invert!
       if (lum > 0.35 && spread <= 44) return false;
+      if ((lum < 0.22 && spread < 45) || (lum < 0.065 && spread < 140)) {
+        total++;
+        dark++;
+        continue;
+      }
       if (spread > 92 || (spread > 44 && lum > 0.08) || lum > 0.35) {
         vivid++;
         continue;
@@ -259,12 +275,13 @@ export const inlineLogoMethods = {
     if (total === 0 && vivid === 0) return !hasEmbeddedImg && /<(?:path|circle|rect|polygon|polyline|line|ellipse|text)\b/i.test(clean);
     if (vivid === 0) return dark > 0 && dark === total && (!hasEmbeddedImg || dark >= 3);
     // Allow horizontal brand wordmarks with a colored mark + predominantly dark letters (e.g. SubQ, Suez)
-    if (dark >= 3 && dark / total >= 0.75 && vivid / (dark + vivid) <= 0.52) {
+    const hasStyleBlock = /<style\b/i.test(clean);
+    if ((dark >= 3 || (hasStyleBlock && dark >= 1)) && dark / total >= 0.75 && vivid / (dark + vivid) <= 0.52) {
       const vb = /\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(clean);
       if (vb) {
         const vbW = parseFloat(vb[1]);
         const vbH = parseFloat(vb[2]);
-        if (vbH > 0 && vbW >= vbH * 2.2) return true;
+        if (vbH > 0 && vbW >= vbH * 2.0) return true;
       }
     }
     return false;
@@ -276,10 +293,15 @@ export const inlineLogoMethods = {
     const meta = src.slice(0, comma);
     const payload = src.slice(comma + 1);
     let text;
-    try {
-      text = /;base64$/i.test(meta) ? atob(payload) : decodeURIComponent(payload);
-    } catch {
-      return false;
+    if (/;base64\b/i.test(meta)) {
+      try { text = atob(payload); } catch { return false; }
+    } else {
+      try {
+        text = decodeURIComponent(payload);
+      } catch {
+        if (!/<svg\b/i.test(payload)) return false;
+        text = payload;
+      }
     }
     return this._isDarkMonochromeSvgText(text, '');
   },
@@ -592,11 +614,14 @@ export const inlineLogoMethods = {
         this.probedImgs.add(img);
         return;
       }
-      if (/^data:image\/svg\+xml/i.test(resolvedSrc) && resolvedSrc.length < 8192) {
+      if (/^data:image\/svg\+xml/i.test(resolvedSrc) && resolvedSrc.length < 65536) {
         this.probedImgs.add(img);
         if (this._isDarkMonochromeSvgDataUri(resolvedSrc)) {
-          if (pendingInverts) pendingInverts.push(img);
-          else this._markInverted(img);
+          if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
+          if (this._isOnDarkSurface(img, false, surfaceCache)) {
+            if (pendingInverts) pendingInverts.push(img);
+            else this._markInverted(img);
+          }
         } else if (this._isLightMonochromeSvgDataUri(resolvedSrc)) {
           this._maybeNeutralizeLightAuthorInvert(img, surfaceCache);
         }
@@ -616,6 +641,21 @@ export const inlineLogoMethods = {
     if (nw < 4 || nh < 4 || w > MAX_LOGO_W || h > MAX_LOGO_H || (w * h > MAX_LOGO_AREA)) {
       this.probedImgs.add(img);
       return;
+    }
+    // Skip raster logo inversion on ad/sponsor/banner containers and >=64x64 non-logo raster media
+    if (!isSvgImg) {
+      if (isAdOrBannerContainer(img)) {
+        this.probedImgs.add(img);
+        return;
+      }
+      if (w >= 64 && h >= 64) {
+        const inHeaderNav = !!(img.closest && img.closest('header,nav'));
+        const hint = resolvedSrc + ' ' + (img.alt || '') + ' ' + (typeof img.className === 'string' ? img.className : '');
+        if (!inHeaderNav && !/logo|wordmark|brand|math|tex|formula/i.test(hint)) {
+          this.probedImgs.add(img);
+          return;
+        }
+      }
     }
 
     const cachedVerdict = this._getCachedLogoVerdict(resolvedSrc, isSmallIcon, isSvgImg);

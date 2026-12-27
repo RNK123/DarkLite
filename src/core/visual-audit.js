@@ -160,8 +160,13 @@ function getDirectTextSample(el, maxLen = 64) {
   return s.slice(0, maxLen);
 }
 
+function getRect(el) {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+  try { return el.getBoundingClientRect() || null; } catch { return null; }
+}
+
 function isVisuallyHidden(cs, rect) {
-  if (!cs) return true;
+  if (!cs || !rect) return true;
   if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return true;
   if (parseFloat(cs.opacity) < 0.05) return true;
   if (rect.width < 1 || rect.height < 1) return true;
@@ -265,7 +270,7 @@ export function runVisualAudit(doc = document, options = {}) {
     if (tag !== 'IMG' && tag !== 'VIDEO' && tag !== 'CANVAS' && tag !== 'PICTURE') continue;
     const cs = getCS(el);
     if (!cs) continue;
-    const rect = el.getBoundingClientRect();
+    const rect = getRect(el);
     if (isVisuallyHidden(cs, rect)) continue;
     if (rect.bottom < 0 || rect.top > maxY || rect.right < 0 || rect.left > vw) continue;
     if (rect.width >= 40 && rect.height >= 40) {
@@ -310,7 +315,8 @@ export function runVisualAudit(doc = document, options = {}) {
     let clippedOut = false;
     let cur = el;
     let depth = 0;
-    const elRect = el.getBoundingClientRect();
+    const elRect = getRect(el);
+    if (!elRect) return { visible: false, overMedia: false, inactiveSubtree: false, opacity: 0, ownOpacity: 0, hasGradient: false, hasOpaqueGradient: false, hasSolidOwnBg: false, rawBg: [0, 0, 0, 1], renderedBg: [0, 0, 0, 1], renderedBgLum: 0, filterOps: [] };
 
     while (cur && cur.nodeType === 1 && depth < 40) {
       if (cur.getAttribute && (cur.getAttribute('aria-hidden') === 'true' || cur.hasAttribute('inert'))) {
@@ -338,8 +344,8 @@ export function runVisualAudit(doc = document, options = {}) {
 
         // Check ancestor overflow clipping to zero size
         if (cur !== el && (cs.overflow === 'hidden' || cs.overflow === 'clip')) {
-          const cr = cur.getBoundingClientRect();
-          if (cr.width <= 1 || cr.height <= 1) {
+          const cr = getRect(cur);
+          if (cr && (cr.width <= 1 || cr.height <= 1)) {
             clippedOut = true;
             break;
           }
@@ -485,7 +491,7 @@ export function runVisualAudit(doc = document, options = {}) {
     const tag = el.tagName;
     const cs = getCS(el);
     if (!cs) continue;
-    const rect = el.getBoundingClientRect();
+    const rect = getRect(el);
     if (isVisuallyHidden(cs, rect)) continue;
     if (rect.bottom < 0 || rect.top > maxY || rect.right < 0 || rect.left > vw) continue;
 

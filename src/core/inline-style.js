@@ -152,7 +152,7 @@ export const inlineStyleMethods = {
         }
       } else {
         if (!COLOR_STYLE_ATTR_RE.test(rawAttr)) {
-          if (rawAttr.length <= 256 && this._inlineStyleCache.size < 256) {
+          if (rawAttr.length <= 256 && this._inlineStyleCache.size < 512) {
             this._inlineStyleCache.set(rawAttr, null);
           }
           return;
@@ -200,7 +200,7 @@ export const inlineStyleMethods = {
       }
     }
     if (!hasColorOrVar) {
-      if (cacheKey && this._inlineStyleCache.size < 256) this._inlineStyleCache.set(cacheKey, null);
+      if (cacheKey && this._inlineStyleCache.size < 512) this._inlineStyleCache.set(cacheKey, null);
       return;
     }
 
@@ -436,7 +436,7 @@ export const inlineStyleMethods = {
       const outAttr = el.getAttribute('style') || '';
       this.lastStyleAttr.set(el, outAttr);
       const cacheSafe = cacheKey && !hasBgClip && !hasMask && !isThinBar && !isSmallSwatch && !isMaskIcon && !isTextClip && !inLightZone && !isSvg;
-      if (cacheSafe && this._inlineStyleCache.size < 256) {
+      if (cacheSafe && this._inlineStyleCache.size < 512) {
         const elMap = this.origStyles.get(el);
         if (elMap) {
           elMap._shared = true;
@@ -639,7 +639,9 @@ export const inlineStyleMethods = {
         this.stats.inlineTouched++;
       }
     } else if (map._shared) {
-      map = new Map(map);
+      const cloned = new Map();
+      for (const [k, v] of map) cloned.set(k, { value: v.value, priority: v.priority, written: v.written });
+      map = cloned;
       this.origStyles.set(el, map);
     }
     if (!map.has(prop)) {

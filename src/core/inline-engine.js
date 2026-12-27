@@ -17,7 +17,7 @@ import { inlineRefMethods, COLOR_STYLE_ATTR_RE } from './inline-refs.js';
 export const LEGACY_COLOR_TAGS = new Set([
   'BODY', 'TABLE', 'TR', 'TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'FONT', 'HR', 'BASEFONT', 'MARQUEE',
 ]);
-export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],summary,label,header,nav,aside';
+export const UI_CHROME_SELECTOR = 'button,a,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],[role="radio"],[role="menuitemcheckbox"],[role="menuitemradio"],input[type="checkbox"],input[type="radio"],summary,label,header,nav,aside';
 const INLINE_SELECTOR = '[style],[bgcolor],[text],[color],[fill],[stroke],[flood-color],svg,text,marker,image';
 const FRAME_BUDGET_MS = 3.5;
 const WEAKREF_PRUNE_THRESHOLD = 2048;
@@ -377,8 +377,11 @@ export class InlineEngine {
     this._applyOpts(opts);
     this._inlineStyleCache.clear();
     this._lastFullBgScanGen = -1;
-    if (this.svgSizeCache) this.svgSizeCache = new WeakMap();
-    if (this.svgExplicitPaintCache) this.svgExplicitPaintCache = new WeakMap();
+    const hasSvg = _svgMixed;
+    if (hasSvg) {
+      if (this.svgSizeCache) this.svgSizeCache = new WeakMap();
+      if (this.svgExplicitPaintCache) this.svgExplicitPaintCache = new WeakMap();
+    }
 
     if (prevSmart && !this.smartIcons) {
       for (const ref of this.invertedImgs) {
@@ -395,7 +398,6 @@ export class InlineEngine {
     }
 
     const hasExt = this._hasExtMutated;
-    const hasSvg = _svgMixed;
     let lastSmap = null;
     let lastHit = null;
     this._inRetheme = true;
@@ -438,9 +440,10 @@ export class InlineEngine {
               else el.style.removeProperty(prop);
             }
             this.origStyles.delete(el);
-            if (el.hasAttribute('style')) this._processInlineStyle(el, true);
-            this._processLegacyAttrs(el);
-            this.lastStyleAttr.set(el, el.getAttribute('style') || '');
+            const curRawStyle = el.getAttribute('style');
+            if (curRawStyle) this._processInlineStyle(el, true, curRawStyle, false);
+            if (LEGACY_COLOR_TAGS.has(el.tagName)) this._processLegacyAttrs(el);
+            if (!this.origStyles.has(el)) this.lastStyleAttr.set(el, curRawStyle || '');
           }
         }
         if (hasSvg) {
@@ -640,10 +643,15 @@ export class InlineEngine {
       if (!nonColorOnly) { this.processElement(el, tag); processed++; }
       if (tag === 'IMG' && this.smartIcons) this.checkImage(el);
       if (nonColorOnly || (isSvg && tag.charCodeAt(0) >= 97 && tag !== 'svg' && tag !== 'image')) continue;
-      if (tag === 'IMG' || tag === 'SVG' || tag === 'svg' || tag === 'CANVAS') {
+      const role = el.getAttribute ? (el.getAttribute('role') || '').toLowerCase() : '';
+      const isFormCheck = role === 'checkbox' || role === 'radio' || role === 'switch' ||
+        role === 'menuitemcheckbox' || role === 'menuitemradio' ||
+        (el.hasAttribute && el.hasAttribute('aria-checked')) ||
+        (tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio'));
+      if (tag === 'IMG' || tag === 'SVG' || tag === 'svg' || tag === 'CANVAS' || (this.smartIcons && isFormCheck)) {
         this.scheduleUiIconScan(el, false);
       } else if (this.smartIcons && (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || tag === 'LABEL' ||
-          tag === 'HEADER' || tag === 'NAV' || el.getAttribute('role') === 'button')) {
+          tag === 'HEADER' || tag === 'NAV' || role === 'button')) {
         this.scheduleUiIconScan(el, true);
       }
     }
@@ -738,8 +746,11 @@ export class InlineEngine {
     if (this._deferredThinBarEls) this._deferredThinBarEls.clear();
     this._inlineStyleCache.clear();
     this._lastFullBgScanGen = -1;
-    if (this.svgSizeCache) this.svgSizeCache = new WeakMap();
-    if (this.svgExplicitPaintCache) this.svgExplicitPaintCache = new WeakMap();
+    const hasSvg = _svgMixed;
+    if (hasSvg) {
+      if (this.svgSizeCache) this.svgSizeCache = new WeakMap();
+      if (this.svgExplicitPaintCache) this.svgExplicitPaintCache = new WeakMap();
+    }
     this._invCtrlRefMap = new WeakMap();
     this._lightMediaRects = [];
     this.pendingUiRoots.clear();

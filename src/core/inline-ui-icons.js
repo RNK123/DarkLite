@@ -13,11 +13,13 @@ const UI_ICON_BUDGET_MS = 8.0;
 const MAX_UI_ICON_CHECKS = 650;
 const UI_LEAF_SELECTOR = 'span,i,b,em,div,s,u';
 const INDICATOR_DOT_SELECTOR =
+  '[class*="swatch" i]:empty,[class*="indicator" i]:empty,[class*="circle" i]:empty,' +
   '[class*="rounded-full"],[class*="rounded-circle"],[class*="dot" i],[class*="bullet" i],' +
   '[class*="radio__icon"],[class*="checkbox__icon"],[role="switch"] > span:empty,[class*="thumb" i]:empty,' +
   'div:empty[class*="bg-"],span:empty[class*="bg-"],' +
   'div:empty[style*="background"],span:empty[style*="background"],' +
   'ol[class*="dots"] > li:empty,div:empty[class*="w-["],span:empty[class*="w-["]';
+const FORM_CHECK_SELECTOR = '[role="checkbox"],[role="radio"],[role="switch"],[role="menuitemcheckbox"],[role="menuitemradio"],[aria-checked],input[type="checkbox"],input[type="radio"]';
 const REPEATING_PATTERN_GRAD_RE = /repeating-(?:conic|linear)-gradient\(/i;
 const MASK_ICON_SELECTOR = '[class*="icon"],[class*="picto"],[class*="mask-"]';
 const GRAD_COLOR_TOKEN_RE = /rgba?\(\s*[^)]+\)|#[0-9a-f]{3,8}\b/gi;
@@ -76,6 +78,10 @@ const isBurgerBorderStyle = (cs) => {
 const FORM_CHECK_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio']);
 const isFormCheckControl = (el) => {
   if (!el || !el.getAttribute) return false;
+  if (el.tagName === 'INPUT') {
+    const type = (el.type || el.getAttribute('type') || '').toLowerCase();
+    if (type === 'checkbox' || type === 'radio') return true;
+  }
   const r = el.getAttribute('role');
   return (!!r && FORM_CHECK_ROLES.has(r.toLowerCase())) || (typeof el.hasAttribute === 'function' && el.hasAttribute('aria-checked'));
 };
@@ -86,6 +92,11 @@ const writeUiProp = (self, writes, el, prop, val) => {
 const markUiPseudo = (self, writes, el, tokens, replace = false) => {
   if (writes) writes.push([1, el, tokens, replace]);
   else self._markPseudoBar(el, tokens, replace);
+};
+const markUiCheckedDot = (self, el) => {
+  if (!self.checkedDots) return;
+  if (typeof self.checkedDots.set === 'function') self.checkedDots.set(el, self.sheetGen);
+  else self.checkedDots.add(el);
 };
 
 const SR_ONLY_CLASS_RE = /(?:^|\s)(?:visually[-_]?hidden|sr-only|screen-reader-text|a11y-hidden|u-visually-hidden)(?:\s|$)/i;
@@ -185,6 +196,16 @@ export const inlineUiIconMethods = {
     return this.transformer ? this.transformer.bgLum < 0.25 : true;
   },
 
+  _getDarkSurfaceRgb(el) {
+    let cur = el && el.parentElement;
+    for (let depth = 0; cur && cur.nodeType === 1 && depth < 8; depth++, cur = cur.parentElement) {
+      let cs;
+      try { cs = getElCS(cur); } catch { cs = null; }
+      const p = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      if (p && p[3] >= 0.45) return p;
+    }
+    return this.transformer.bgRgb || [24, 26, 27];
+  },
 
   /**
    * Bounded computed-style pass scoped to interactive UI chrome (`button, a, [role="button"],
@@ -219,6 +240,7 @@ export const inlineUiIconMethods = {
     // Batch all DOM writes until the read phase completes (collapses N interleaved style recalcs to 1!)
     const writes = [];
     const pseudoBatch = [];
+    this._scanFormCheckControls(scope, new Set(), surfaceCache, writes);
     let checks = 0;
 
     // (g) Fast bounded pass for darkened small rounded accent/status indicator dots
@@ -266,6 +288,26 @@ export const inlineUiIconMethods = {
       if (w[0] === 0) this._writeInlineProp(w[1], w[2], w[3], w[4]);
       else if (w[0] === 1) this._markPseudoBar(w[1], w[2], w[3]);
       else this._markInverted(w[1]);
+    }
+  },
+
+  _scanFormCheckControls(scope, visited, surfaceCache, writes) {
+    if (!scope) return;
+    const deadline = performance.now() + 2.5;
+    const list = isFormCheckControl(scope) ? [scope] : [];
+    if (typeof scope.querySelectorAll === 'function') {
+      const found = scope.querySelectorAll(FORM_CHECK_SELECTOR);
+      const lim = Math.min(found.length, 200);
+      for (let i = 0; i < lim; i++) list.push(found[i]);
+    }
+    for (let i = 0; i < list.length; i++) {
+      if ((i & 7) === 7 && performance.now() >= deadline) break;
+      const el = list[i];
+      if (!el || !el.isConnected || visited.has(el) || !el.getBoundingClientRect) continue;
+      const rect = el.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0 && rect.width <= 64 && rect.height <= 64)) continue;
+      visited.add(el);
+      this._ensureFormCheckVisibility(el, surfaceCache, writes);
     }
   },
 
@@ -427,40 +469,45 @@ export const inlineUiIconMethods = {
       rectReads++;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) continue;
-      if (this.checkedDots) {
-        if (typeof this.checkedDots.set === 'function') this.checkedDots.set(el, this.sheetGen);
-        else this.checkedDots.add(el);
+      if (rect.width < 5 || rect.width > 36 || rect.height < 5 || rect.height > 28) {
+        markUiCheckedDot(this, el);
+        continue;
       }
-      if (rect.width < 5 || rect.width > 36 || rect.height < 5 || rect.height > 28) continue;
       dotChecks++;
       let cs;
       try { cs = getElCS(el); } catch { continue; }
       if (!cs) continue;
       const bgImg = cs.backgroundImage;
       if (bgImg && bgImg !== 'none') {
+        markUiCheckedDot(this, el);
         const liftedGrad = liftDarkPatternGradient(bgImg);
         if (liftedGrad && liftedGrad !== bgImg && this._isOnDarkSurface(el, false, surfaceCache)) {
           writeUiProp(this, writes, el, 'background-image', liftedGrad);
         }
         continue;
       }
-      if (rect.width > 26 || rect.height > 26 || Math.abs(rect.width - rect.height) > 8) continue;
+      if (rect.width > 26 || rect.height > 26 || Math.abs(rect.width - rect.height) > 8) {
+        markUiCheckedDot(this, el);
+        continue;
+      }
       const bg = cs.backgroundColor ? parseColor(cs.backgroundColor.trim()) : null;
-      if (!bg || bg[3] < 0.5) continue;
+      if (!bg || bg[3] < 0.45) continue;
+      markUiCheckedDot(this, el);
       const lum = relativeLuminance(bg[0], bg[1], bg[2]);
       const spread = Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]);
       const isChromatic = spread >= 24;
+      if (!this._isOnDarkSurface(el, false, surfaceCache)) continue;
+      const lowContrast = lum < 0.14 && contrastRatio(bg, this._getDarkSurfaceRgb(el)) < 1.85;
       if (isChromatic) {
-        if (lum >= 0.075) continue;
+        if (!(lum < 0.075 || lowContrast)) continue;
       } else {
-        if (lum >= 0.08) continue;
+        if (!(lum < 0.08 || lowContrast)) continue;
         const isSwitchThumb = (el.parentElement && el.parentElement.getAttribute && el.parentElement.getAttribute('role') === 'switch') || /thumb/i.test(cls);
         const maxNeutral = isSwitchThumb ? 24 : 26;
         const brStr = cs.borderRadius || '';
         const isDotItem = tag === 'LI';
         if ((!isRoundedRadius(brStr) && !isDotItem) || rect.width > maxNeutral || rect.height > maxNeutral || Math.abs(rect.width - rect.height) > 4) continue;
       }
-      if (!this._isOnDarkSurface(el, false, surfaceCache)) continue;
       const targetBg = isChromatic
         ? liftDarkSwatchColor(bg[0], bg[1], bg[2], bg[3])
         : this.transformer.textCss;
@@ -490,18 +537,29 @@ export const inlineUiIconMethods = {
   _ensureFormCheckVisibility(el, surfaceCache, writes) {
     let cs;
     try { cs = getElCS(el); } catch { return; }
-    if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.02 || !this._isOnDarkSurface(el, false, surfaceCache)) return;
+    if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.02) return;
+    const bwTop = parseFloat(cs.borderTopWidth) || 0, bwLeft = parseFloat(cs.borderLeftWidth) || 0;
+    const bwRight = parseFloat(cs.borderRightWidth) || 0, bwBottom = parseFloat(cs.borderBottomWidth) || 0;
+    const hasBorder = bwTop >= 0.5 || bwLeft >= 0.5 || bwRight >= 0.5 || bwBottom >= 0.5;
+    if (el.tagName === 'INPUT') {
+      const app = `${cs.appearance || ''} ${cs.webkitAppearance || ''}`.toLowerCase();
+      if (!/\bnone\b/.test(app) && !hasBorder) return;
+    }
+    if (!this._isOnDarkSurface(el, false, surfaceCache)) return;
     const ac = (el.getAttribute && el.getAttribute('aria-checked')) || '', ds = (el.getAttribute && el.getAttribute('data-state')) || '';
-    const isChecked = ac === 'true' || ac === 'mixed' || ds === 'checked' || ds === 'indeterminate';
+    const isChecked = ac === 'true' || ac === 'mixed' || ds === 'checked' || ds === 'indeterminate' ||
+      (el.tagName === 'INPUT' && (!!el.checked || !!el.indeterminate));
     const trgb = this.transformer.textRgb || [232, 230, 227];
     const ctrlBorder = `rgba(${Math.round(trgb[0])},${Math.round(trgb[1])},${Math.round(trgb[2])},0.55)`;
     const bg = cs.backgroundColor ? parseColor(cs.backgroundColor.trim()) : null;
     const bgRef = (bg && bg[3] >= 0.5) ? bg : (this.transformer.bgRgb || [24, 26, 27]);
-    const hasBorder = (parseFloat(cs.borderTopWidth) || 0) >= 0.5 || (parseFloat(cs.borderLeftWidth) || 0) >= 0.5 ||
-      (parseFloat(cs.borderRightWidth) || 0) >= 0.5 || (parseFloat(cs.borderBottomWidth) || 0) >= 0.5;
-    if (hasBorder) {
-      const bd = cs.borderTopColor ? parseColor(cs.borderTopColor.trim()) : null;
-      if (!bd || bd[3] < 0.25 || contrastRatio(bd, bgRef) < 2.2) writeUiProp(this, writes, el, 'border-color', ctrlBorder);
+    const bgSpread = bg && bg[3] >= 0.5 ? Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]) : 0;
+    const isChromaticChecked = isChecked && bg && bg[3] >= 0.5 && bgSpread >= 24;
+    const rawBdColor = bwTop >= 0.5 ? cs.borderTopColor : bwLeft >= 0.5 ? cs.borderLeftColor :
+      bwRight >= 0.5 ? cs.borderRightColor : bwBottom >= 0.5 ? cs.borderBottomColor : null;
+    const rawBd = rawBdColor ? parseColor(rawBdColor.trim()) : null;
+    if (hasBorder && !isChromaticChecked) {
+      if (!rawBd || rawBd[3] < 0.25 || contrastRatio(rawBd, bgRef) < 3.0) writeUiProp(this, writes, el, 'border-color', ctrlBorder);
     }
     if (!isChecked) return;
     const bgLum = bg && bg[3] >= 0.5 ? relativeLuminance(bg[0], bg[1], bg[2]) : (this.transformer.bgLum ?? 0.01);
@@ -512,10 +570,8 @@ export const inlineUiIconMethods = {
     if (bgLum < 0.14) {
       // Dark neutral checked backgrounds need a visible border even when the author's own
       // border is dark (contrast < 3.0 against the background) so the check stays legible.
-      const bgSpread = bg && bg[3] >= 0.5 ? Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]) : 0;
       if (bgSpread < 24 && hasBorder) {
-        const bd = cs.borderTopColor ? parseColor(cs.borderTopColor.trim()) : null;
-        if (!bd || bd[3] < 0.25 || contrastRatio(bd, bgRef) < 3.0) writeUiProp(this, writes, el, 'border-color', this.transformer.textCss);
+        if (!rawBd || rawBd[3] < 0.25 || contrastRatio(rawBd, bgRef) < 3.0) writeUiProp(this, writes, el, 'border-color', this.transformer.textCss);
       }
     }
     // Inner SVG check glyphs: lift dark paint on dark checked backgrounds and darken

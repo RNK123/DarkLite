@@ -24,10 +24,19 @@ export function isThinGradientBar(bgSize, bgRepeat) {
 }
 
 export function isTextClipGradient(cs) {
-  const clip = (cs.backgroundClip || cs.webkitBackgroundClip || '').trim().toLowerCase();
-  if (clip !== 'text' || !cs.webkitTextFillColor) return false;
-  const fc = parseColor(cs.webkitTextFillColor);
-  return !!fc && fc[3] <= 0.1;
+  if (!cs) return false;
+  const clipA = (cs.backgroundClip || '').trim().toLowerCase();
+  const clipB = (cs.webkitBackgroundClip || '').trim().toLowerCase();
+  if (clipA !== 'text' && clipB !== 'text') return false;
+  const wtf = (cs.webkitTextFillColor || '').trim();
+  if (wtf) {
+    const fc = parseColor(wtf);
+    if (fc) return fc[3] <= 0.1;
+  }
+  const col = (cs.color || '').trim();
+  if (!col) return false;
+  const cc = parseColor(col);
+  return !!cc && cc[3] <= 0.1;
 }
 
 const EXTRA_DESTRUCTIVE_BLENDS = new Set(['multiply', 'darken', 'color-burn', 'difference', 'exclusion']);

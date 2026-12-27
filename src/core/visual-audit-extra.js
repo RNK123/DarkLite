@@ -5,6 +5,31 @@
 // 4. Same-origin <iframe> recursive visual audit (v1.4.17 subframe CSSOM class)
 import { parseColor, clamp, rgb255ToHsl, relativeLuminance, contrastRatio, formatCssColor, compositeOver } from './color-parse.js';
 
+export function isThinGradientBar(bgSize, bgRepeat) {
+  if (!bgSize || bgSize === 'auto' || bgSize === 'cover' || bgSize === 'contain') return false;
+  const sizes = bgSize.split(','), repeats = (bgRepeat || '').split(',');
+  let matched = 0;
+  for (let i = 0; i < sizes.length; i++) {
+    const parts = sizes[i].trim().split(/\s+/);
+    const rep = (repeats[i] || repeats[0] || '').trim().toLowerCase();
+    const wTok = parts[0] || '', hTok = parts[1] || 'auto';
+    const wPx = wTok.endsWith('px') ? parseFloat(wTok) : NaN;
+    const hPx = hTok.endsWith('px') ? parseFloat(hTok) : NaN;
+    const isThinH = Number.isFinite(hPx) && hPx <= 6 && (rep === 'no-repeat' || rep === 'repeat-x' || rep === '');
+    const isThinW = Number.isFinite(wPx) && wPx <= 6 && (rep === 'no-repeat' || rep === 'repeat-y' || rep === '');
+    if (!isThinH && !isThinW) return false;
+    matched++;
+  }
+  return matched > 0;
+}
+
+export function isTextClipGradient(cs) {
+  const clip = (cs.backgroundClip || cs.webkitBackgroundClip || '').trim().toLowerCase();
+  if (clip !== 'text' || !cs.webkitTextFillColor) return false;
+  const fc = parseColor(cs.webkitTextFillColor);
+  return !!fc && fc[3] <= 0.1;
+}
+
 const EXTRA_DESTRUCTIVE_BLENDS = new Set(['multiply', 'darken', 'color-burn', 'difference', 'exclusion']);
 const EXTRA_MEDIA_TAGS = new Set(['IMG', 'PICTURE', 'SVG', 'CANVAS', 'VIDEO']);
 const EXTRA_SWATCH_TAGS = new Set(['SPAN', 'DIV', 'I', 'EM', 'B', 'LI']);

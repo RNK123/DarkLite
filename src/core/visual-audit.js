@@ -1,7 +1,7 @@
 // Shared DOM visual & contrast auditor for DarkLite.
 // Reusable by both the automated multi-site CDP crawler and the live extension audit overlay.
 import { parseColor, clamp, rgb255ToHsl, relativeLuminance, contrastRatio, formatCssColor, compositeOver } from './color-parse.js';
-import { runExtraVisualChecks, auditSameOriginIframes, checkDarkSvgImg, checkExtraPseudos, checkExtraFrames } from './visual-audit-extra.js';
+import { runExtraVisualChecks, auditSameOriginIframes, checkDarkSvgImg, checkExtraPseudos, checkExtraFrames, isThinGradientBar, isTextClipGradient } from './visual-audit-extra.js';
 
 const SKIP_TEXT_TAGS = new Set([
   'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH', 'DEFS',
@@ -349,8 +349,9 @@ export function runVisualAudit(doc = document, options = {}) {
         const bg = parseColor(cs.backgroundColor);
         const bgImg = cs.backgroundImage;
         if (bgImg && bgImg !== 'none') {
-          if (/url\(/i.test(bgImg) && !hasSolidOwnBg) overBgImage = true;
-          if (/gradient\(/i.test(bgImg)) {
+          const skipClipGrad = cur === el && isTextClipGradient(cs);
+          if (/url\(/i.test(bgImg) && !hasSolidOwnBg && !skipClipGrad) overBgImage = true;
+          if (/gradient\(/i.test(bgImg) && !skipClipGrad && !isThinGradientBar(cs.backgroundSize, cs.backgroundRepeat)) {
             const gCol = estimateGradientColor(bgImg);
             if (gCol && gCol[3] > 0.05) {
               targetLayers.push({ color: gCol, isGradient: true, el: cur });
@@ -636,7 +637,10 @@ export function runVisualAudit(doc = document, options = {}) {
         const ctx = getVisualContext(el);
         if (ctx.visible && (!ctx.overMedia || ctx.hasOpaqueGradient) && !ctx.inactiveSubtree && ctx.opacity >= 0.55) {
           const isSvgText = (tag === 'TEXT' || tag === 'TSPAN') && (el.namespaceURI === 'http://www.w3.org/2000/svg' || (el.closest && !!el.closest('svg')));
-          const fgCol = parseColor(isSvgText && cs.fill && cs.fill !== 'none' ? cs.fill : cs.color);
+          const isClipGrad = !isSvgText && isTextClipGradient(cs);
+          const fgCol = isClipGrad
+            ? estimateGradientColor(cs.backgroundImage)
+            : parseColor(isSvgText && cs.fill && cs.fill !== 'none' ? cs.fill : cs.color);
           if (fgCol && fgCol[3] > 0.1) {
             const fgAlpha = fgCol[3] * (ctx.hasSolidOwnBg ? ctx.ownOpacity : ctx.opacity);
             const effFgRaw = compositeOver([fgCol[0], fgCol[1], fgCol[2], fgAlpha], ctx.rawBg);

@@ -3,7 +3,7 @@
 
 import { ROLE } from './constants.js';
 import { parseColor, formatCssColor } from './color-parse.js';
-import { relativeLuminance, rgb255ToOklab, oklabToRgb255Gamut } from './color-math.js';
+import { relativeLuminance, contrastRatio, rgb255ToOklab, oklabToRgb255Gamut } from './color-math.js';
 import { rewriteCssValue } from './css-value.js';
 import { UI_CHROME_SELECTOR } from './inline-engine.js';
 import { getElWin, getElCS, liftMaskIconBg, inlinePseudoIconMethods } from './inline-pseudo-icons.js';
@@ -71,6 +71,12 @@ const isBurgerBorderStyle = (cs) => {
   const btW = parseFloat(cs.borderTopWidth) || 0, bbW = parseFloat(cs.borderBottomWidth) || 0;
   const blW = parseFloat(cs.borderLeftWidth) || 0, brW = parseFloat(cs.borderRightWidth) || 0;
   return (btW >= 1.5 || bbW >= 1.5) && ((blW < 0.5 && brW < 0.5) || cs.borderTopStyle === 'double' || cs.borderBottomStyle === 'double');
+};
+const FORM_CHECK_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio']);
+const isFormCheckControl = (el) => {
+  if (!el || !el.getAttribute) return false;
+  const r = el.getAttribute('role');
+  return (!!r && FORM_CHECK_ROLES.has(r.toLowerCase())) || (typeof el.hasAttribute === 'function' && el.hasAttribute('aria-checked'));
 };
 const writeUiProp = (self, writes, el, prop, val) => {
   if (writes) writes.push([0, el, prop, val, 'important']);
@@ -411,6 +417,7 @@ export const inlineUiIconMethods = {
       const el = dots[i];
       if (!el || !el.isConnected || el.childElementCount > 0 || (el.firstChild && el.textContent && el.textContent.trim().length > 0)) continue;
       if (this.checkedDots && this.checkedDots.has(el)) continue;
+      if (isFormCheckControl(el)) continue;
       const tag = el.tagName;
       if (tag === 'IMG' || tag === 'SVG' || tag === 'INPUT' || tag === 'HR' || tag === 'BR') continue;
       const cls = typeof el.className === 'string' ? el.className : '';
@@ -474,6 +481,30 @@ export const inlineUiIconMethods = {
     }
   },
 
+  _ensureFormCheckVisibility(el, surfaceCache, writes) {
+    let cs;
+    try { cs = getElCS(el); } catch { return; }
+    if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.02 || !this._isOnDarkSurface(el, false, surfaceCache)) return;
+    const ac = (el.getAttribute && el.getAttribute('aria-checked')) || '', ds = (el.getAttribute && el.getAttribute('data-state')) || '';
+    const isChecked = ac === 'true' || ac === 'mixed' || ds === 'checked' || ds === 'indeterminate';
+    const trgb = this.transformer.textRgb || [232, 230, 227];
+    const ctrlBorder = `rgba(${Math.round(trgb[0])},${Math.round(trgb[1])},${Math.round(trgb[2])},0.55)`;
+    const bg = cs.backgroundColor ? parseColor(cs.backgroundColor.trim()) : null;
+    const bgRef = (bg && bg[3] >= 0.5) ? bg : (this.transformer.bgRgb || [24, 26, 27]);
+    const hasBorder = (parseFloat(cs.borderTopWidth) || 0) >= 0.5 || (parseFloat(cs.borderLeftWidth) || 0) >= 0.5 ||
+      (parseFloat(cs.borderRightWidth) || 0) >= 0.5 || (parseFloat(cs.borderBottomWidth) || 0) >= 0.5;
+    if (hasBorder) {
+      const bd = cs.borderTopColor ? parseColor(cs.borderTopColor.trim()) : null;
+      if (!bd || bd[3] < 0.25 || contrastRatio(bd, bgRef) < 2.2) writeUiProp(this, writes, el, 'border-color', ctrlBorder);
+    }
+    if (!isChecked) return;
+    const bgLum = bg && bg[3] >= 0.5 ? relativeLuminance(bg[0], bg[1], bg[2]) : (this.transformer.bgLum ?? 0.01);
+    const fg = cs.color ? parseColor(cs.color.trim()) : null;
+    const fgLum = fg && fg[3] >= 0.25 ? relativeLuminance(fg[0], fg[1], fg[2]) : 0.7;
+    if (bgLum > 0.45 && fgLum > 0.45) writeUiProp(this, writes, el, 'color', this.transformer.invertedTextCss || '#111315');
+    else if (bgLum < 0.14 && fgLum < 0.18) writeUiProp(this, writes, el, 'color', this.transformer.textCss);
+  },
+
   _inspectUiChromeElement(el, isChromeSelf, surfaceCache, writes, pseudoBatch = null) {
     if (!el || !el.getBoundingClientRect) return;
     // Skip non-chrome leaves with visible text BEFORE touching layout!
@@ -491,6 +522,10 @@ export const inlineUiIconMethods = {
         this._inspectPseudoBars(el, true, surfaceCache, writes, isSelectedTab, pseudoBatch);
       }
       if (w > 48 || h > 48) return;
+      if (isFormCheckControl(el)) {
+        this._ensureFormCheckVisibility(el, surfaceCache, writes);
+        return;
+      }
       if ((el.childElementCount > 0 || (el.textContent && el.textContent.trim().length > 0)) && !hasOnlyVisuallyHiddenChildren(el)) return;
     } else {
       // Child active tab indicator bar (e.g. 3px-tall <span>/<div> inside `[aria-selected="true"]`)

@@ -1,72 +1,25 @@
 // Same-origin srcdoc/about:blank iframe mirroring, MutationObserver, MAIN-world hook
 // event handling, and urgent/batch pending flush attached to DarkLiteEngine.prototype.
 
-import { CURTAIN_ID } from './engine-sheet-utils.js';
+import { CURTAIN_ID, resetPendingQueues } from './engine-sheet-utils.js';
 import { iframeMethods } from './engine-iframes.js';
+import {
+  NON_SHADOW_TAGS,
+  INTERACTIVE_CONTROL_TAGS,
+  ROOT_THEME_ATTR_LIST,
+  VISIBILITY_WATCH_ATTRS,
+  THEME_WATCH_ATTRS,
+  SELECTION_WATCH_ATTRS,
+  DARK_PILL_CLASS_RE,
+  NON_ACTIVE_DATA_STATES,
+  SUBTREE_OBSERVE_ATTRS,
+  THEME_STYLE_HINT_RE,
+  isFormCheckEl,
+  isInteractiveEl,
+  classChangedThemeToken,
+} from './engine-dom-constants.js';
 
-// Per WHATWG DOM spec, these HTML/SVG tags cannot legally host a ShadowRoot (skips C++ getter crossings!)
-export const NON_SHADOW_TAGS = new Set([
-  'A', 'BUTTON', 'IMG', 'INPUT', 'LABEL', 'LI', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TFOOT',
-  'TR', 'TD', 'TH', 'SELECT', 'OPTION', 'OPTGROUP', 'TEXTAREA', 'BR', 'HR', 'STRONG', 'EM', 'B',
-  'I', 'SMALL', 'CODE', 'PRE', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'LEGEND', 'DL', 'DT',
-  'DD', 'SVG', 'PATH', 'G', 'RECT', 'CIRCLE', 'LINE', 'POLYGON', 'POLYLINE', 'ELLIPSE', 'TEXT',
-  'TSPAN', 'USE', 'DEFS', 'VIDEO', 'AUDIO', 'CANVAS', 'PICTURE', 'SOURCE', 'IFRAME', 'STYLE',
-  'SCRIPT', 'LINK', 'META', 'TITLE', 'HEAD', 'TIME', 'ABBR', 'SUP', 'SUB', 'MARK', 'KBD', 'SAMP',
-]);
-
-const INTERACTIVE_CONTROL_TAGS = new Set(['BUTTON', 'A', 'LABEL', 'SUMMARY']);
-const INTERACTIVE_CHROME_TAGS = new Set(['BUTTON', 'A', 'LABEL', 'SUMMARY', 'HEADER', 'NAV']);
-const INTERACTIVE_ROLES = new Set(['button', 'tab', 'radio', 'option', 'menuitem', 'switch']);
-const ROOT_THEME_ATTR_LIST = [
-  'style', 'class', 'dark', 'theme',
-  'data-theme', 'data-color-mode', 'data-bs-theme', 'data-mode',
-  'data-color-scheme', 'data-scheme', 'data-appearance', 'data-ui-theme',
-  'data-mantine-color-scheme', 'data-mui-color-scheme', 'data-joy-color-scheme',
-  'data-chakra-theme', 'data-ag-theme-mode',
-];
-const VISIBILITY_WATCH_ATTRS = new Set(['open', 'hidden', 'aria-hidden', 'aria-expanded']);
-const THEME_WATCH_ATTRS = new Set(ROOT_THEME_ATTR_LIST.slice(1));
-const SELECTION_WATCH_ATTRS = new Set([
-  'aria-selected', 'aria-current', 'aria-pressed', 'aria-checked',
-  'data-state', 'data-active', 'data-selected',
-]);
-const DARK_PILL_CLASS_RE = /\bbg-(?:black|zinc-9|neutral-9|gray-9|slate-9)\b/;
-const NON_ACTIVE_DATA_STATES = new Set([
-  'closed', 'inactive', 'off', 'unchecked',
-]);
-const SUBTREE_OBSERVE_ATTRS = [
-  'style', 'bgcolor', 'color', 'fill', 'stroke',
-  'href', 'src', 'srcdoc', 'disabled', 'rel', 'media', 'class',
-  'data-dl-inv', 'data-dl-dim',
-  ...VISIBILITY_WATCH_ATTRS, ...SELECTION_WATCH_ATTRS,
-];
-const THEME_CLASS_HINT_RE = /(?:dark|light|night|day|theme|mode|scheme|dim|oled|amoled|contrast|skin-|cds--g|invert)/i;
-const THEME_STYLE_HINT_RE = /(?:background|color-scheme)/i;
-
-function isInteractiveEl(el, includeChrome) {
-  if ((includeChrome ? INTERACTIVE_CHROME_TAGS : INTERACTIVE_CONTROL_TAGS).has(el.tagName)) return true;
-  const role = el.getAttribute('role');
-  if (role && INTERACTIVE_ROLES.has(role)) return true;
-  return el.getAttribute('data-dl-inv-ctrl') === '1';
-}
-
-function classChangedThemeToken(oldVal, newVal) {
-  if (oldVal === newVal) return false;
-  const o = oldVal || '';
-  const n = newVal || '';
-  if (!THEME_CLASS_HINT_RE.test(o) && !THEME_CLASS_HINT_RE.test(n)) return false;
-  const a = o.split(/\s+/).filter(Boolean);
-  const b = n.split(/\s+/).filter(Boolean);
-  const sa = new Set(a);
-  const sb = new Set(b);
-  for (let i = 0; i < a.length; i++) {
-    if (!sb.has(a[i]) && THEME_CLASS_HINT_RE.test(a[i])) return true;
-  }
-  for (let i = 0; i < b.length; i++) {
-    if (!sa.has(b[i]) && THEME_CLASS_HINT_RE.test(b[i])) return true;
-  }
-  return false;
-}
+export { NON_SHADOW_TAGS };
 
 export const domMethods = {
   // --- Shadow DOM discovery & deduplicated delta sheet sharing ---
@@ -441,6 +394,9 @@ export const domMethods = {
                 }
                 if (!nearInteractive) continue;
               }
+            }
+            if (m.attributeName === 'aria-checked' || m.attributeName === 'data-state') {
+              if (isFormCheckEl(el)) this._enqueueAttrNode(el);
             }
             if (m.attributeName === 'data-state') {
               const ds = (el.getAttribute('data-state') || '').trim().toLowerCase();
@@ -845,16 +801,7 @@ export const domMethods = {
 
   _flushPending(isUrgent) {
     if (!this.active || this.mode !== 'dynamic') {
-      this.pendingSheetSync = false;
-      this.pendingInlineNodes.length = 0;
-      if (this.pendingAttrNodes) this.pendingAttrNodes.length = 0;
-      if (this.pendingUrgentInvCtrls) this.pendingUrgentInvCtrls.length = 0;
-      this.pendingShadowRoots.length = 0;
-      if (this._pendingInlineSet) this._pendingInlineSet.clear();
-      if (this._pendingAttrSet) this._pendingAttrSet.clear();
-      if (this._pendingShadowSet) this._pendingShadowSet.clear();
-      if (this.dirtySheetLinks) this.dirtySheetLinks.clear();
-      if (this.removedSheetNodes) this.removedSheetNodes.clear();
+      resetPendingQueues(this, false);
       return;
     }
 

@@ -174,3 +174,22 @@ export function updateStyleSheet(sheetObj, css) {
     sheetObj.textContent = text;
   }
 }
+
+export function resetPendingQueues(eng, clearRemote = false) {
+  eng.pendingSheetSync = false;
+  if (eng.pendingInlineNodes) eng.pendingInlineNodes.length = 0;
+  if (eng.pendingAttrNodes) eng.pendingAttrNodes.length = 0;
+  if (eng.pendingUrgentInvCtrls) eng.pendingUrgentInvCtrls.length = 0;
+  if (eng.pendingShadowRoots) eng.pendingShadowRoots.length = 0;
+  if (eng._pendingInlineSet) eng._pendingInlineSet.clear();
+  if (eng._pendingAttrSet) eng._pendingAttrSet.clear();
+  if (eng._pendingShadowSet) eng._pendingShadowSet.clear();
+  if (eng.dirtySheetLinks) eng.dirtySheetLinks.clear();
+  if (eng.removedSheetNodes) eng.removedSheetNodes.clear();
+  if (clearRemote) {
+    if (eng.dirtyCssomSheets) eng.dirtyCssomSheets.clear();
+    if (eng.remoteOpInFlight) eng.remoteOpInFlight.clear();
+    if (eng.failedRemoteUrls) eng.failedRemoteUrls.clear();
+    if (eng.remoteFailureReasons) eng.remoteFailureReasons.clear();
+  }
+}

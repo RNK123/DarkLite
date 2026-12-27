@@ -159,6 +159,11 @@ export const shadowMethods = {
             continue;
           }
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(m.target)) continue;
+          if (m.attributeName === 'aria-checked' || m.attributeName === 'data-state') {
+            const role = m.target.getAttribute && m.target.getAttribute('role');
+            const isCheck = role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'menuitemcheckbox' || role === 'menuitemradio' || (m.target.hasAttribute && m.target.hasAttribute('aria-checked'));
+            if (!isCheck) continue;
+          }
           if (this._enqueueAttrNode) this._enqueueAttrNode(m.target);
           else if (this.pendingAttrNodes) this.pendingAttrNodes.push(m.target);
           else this.pendingInlineNodes.push(m.target);
@@ -342,7 +347,7 @@ export const shadowMethods = {
       this.metrics.shadowRoots = this._shadowCount;
       if (this.inlineEngine) this.inlineEngine.hasShadowRoots = true;
       this._ensureSharedShadowObserver().observe(sr, {
-        childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'bgcolor', 'media', 'disabled'],
+        childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'bgcolor', 'media', 'disabled', 'aria-checked', 'data-state'],
       });
     } else if (forceRecompile) {
       rec.countedReuse = false;

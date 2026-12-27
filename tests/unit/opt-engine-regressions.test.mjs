@@ -309,3 +309,43 @@ describe('Cluster B — dark-detect auto token tightening & csCache', () => {
     }
   });
 });
+
+describe('Cluster B — dynamic checkbox aria-checked / data-state mutations', () => {
+  it('routes aria-checked and data-state toggles on form check controls into pendingAttrNodes', () => {
+    let cb = null;
+    const origMO = globalThis.MutationObserver;
+    globalThis.MutationObserver = class {
+      constructor(fn) { cb = fn; }
+      observe() {}
+      disconnect() {}
+    };
+    try {
+      const attrs = { role: 'checkbox', 'aria-checked': 'true', 'data-state': 'unchecked' };
+      const checkboxEl = {
+        nodeType: 1,
+        tagName: 'BUTTON',
+        className: 'rounded-4 bg-white border',
+        childElementCount: 0,
+        parentElement: null,
+        hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+      };
+      const ctx = makeDomCtx({
+        doc: { documentElement: {}, body: {}, head: null },
+        _probeDirty: false,
+      });
+      ctx._ensureDomObserver(false);
+      assert.equal(typeof cb, 'function');
+
+      cb([{ type: 'attributes', attributeName: 'data-state', target: checkboxEl }]);
+      assert.deepEqual(ctx.pendingAttrNodes, [checkboxEl], 'data-state="unchecked" on checkbox must enqueue into pendingAttrNodes');
+
+      ctx.pendingAttrNodes.length = 0;
+      ctx._pendingAttrSet.clear();
+      cb([{ type: 'attributes', attributeName: 'aria-checked', target: checkboxEl }]);
+      assert.deepEqual(ctx.pendingAttrNodes, [checkboxEl], 'aria-checked toggle on checkbox must enqueue into pendingAttrNodes');
+    } finally {
+      globalThis.MutationObserver = origMO;
+    }
+  });
+});

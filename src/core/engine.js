@@ -16,7 +16,7 @@ import /*@lazy*/ {
 } from './sheet-base-css.js';
 import /*@lazy*/ { InlineEngine } from './inline-engine.js';
 import { resolveSiteState, getCustomCssForHost } from './site-rules.js';
-import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, isActiveStyleLink, updateStyleSheet } from './engine-sheet-utils.js';
+import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, isActiveStyleLink, updateStyleSheet, resetPendingQueues } from './engine-sheet-utils.js';
 import { curtainMethods } from './engine-curtain.js';
 import /*@lazy*/ { sheetMethods } from './engine-sheets.js';
 import /*@lazy*/ { remoteMethods } from './engine-remote.js';
@@ -641,19 +641,7 @@ export class DarkLiteEngine {
     this.prefetchedVeilUrls.clear();
     this.urgentMicrotaskQueued = false;
     this.pendingUiIconScan = false;
-    this.pendingSheetSync = false;
-    this.pendingInlineNodes.length = 0;
-    this.pendingAttrNodes.length = 0;
-    this.pendingShadowRoots.length = 0;
-    if (this._pendingInlineSet) this._pendingInlineSet.clear();
-    if (this._pendingAttrSet) this._pendingAttrSet.clear();
-    if (this._pendingShadowSet) this._pendingShadowSet.clear();
-    this.dirtyCssomSheets.clear();
-    if (this.dirtySheetLinks) this.dirtySheetLinks.clear();
-    if (this.removedSheetNodes) this.removedSheetNodes.clear();
-    if (this.remoteOpInFlight) this.remoteOpInFlight.clear();
-    if (this.failedRemoteUrls) this.failedRemoteUrls.clear();
-    if (this.remoteFailureReasons) this.remoteFailureReasons.clear();
+    resetPendingQueues(this, true);
     clearTimeout(this.probeTimer);
     this.probeTimer = 0;
     clearTimeout(this.remoteVeilTimer);
@@ -666,19 +654,12 @@ export class DarkLiteEngine {
     }
 
     if (this.pendingIframeObservers && this.pendingIframeObservers.size > 0) {
-      for (const [, mo] of this.pendingIframeObservers) {
-        try { mo.disconnect(); } catch {}
-      }
+      for (const [, mo] of this.pendingIframeObservers) { try { mo.disconnect(); } catch {} }
       this.pendingIframeObservers.clear();
     }
-
     if (this.childEngines.size > 0) {
       for (const [, child] of this.childEngines) {
-        try {
-          const cw = child.win;
-          child.destroy();
-          if (cw) cw.__darkliteStarted = false;
-        } catch {}
+        try { const cw = child.win; child.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
       }
       this.childEngines.clear();
     }

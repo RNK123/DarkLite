@@ -149,6 +149,7 @@ export const remoteMethods = {
     if (!href || !this.active || this.mode !== 'dynamic') return false;
     if (FONT_ONLY_CSS_RE.test(href) || SKIP_PROBE_WAIT_RE.test(href)) return false;
     if (!this._isCrossOriginHref(href)) return false;
+    if (this.failedRemoteUrls && this.failedRemoteUrls.has(href)) return false;
     const compiledRec = this._remoteCompiledCache && this._remoteCompiledCache.get(href);
     const hasFreshCompiled = !!(compiledRec && compiledRec.themeHash === this.themeHash);
     if (this.remoteRawCache.has(href) || hasFreshCompiled || this.remoteInFlight.has(href)) return false;
@@ -380,6 +381,9 @@ export const remoteMethods = {
       const ssStore = this._readStorageDeltaStore(this.win.sessionStorage);
       const rec = ssStore && ssStore[key];
       if (rec && typeof rec.css === 'string') {
+        if (typeof rec.t === 'number' && rec.t > 0 && (Date.now() - rec.t) > 6 * 60 * 60 * 1000) {
+          return null;
+        }
         if (!rec.css && rec.hv && !rec.v) return null;
         return { css: rec.css, v: rec.v || '', hv: !!rec.hv, stale: false };
       }
@@ -597,110 +601,162 @@ export const remoteMethods = {
     this._writeSessionRemoteDelta(url, expectedHash, css, persistVarCss, hasVars);
   },
 
+  _recordRemoteFailure(url, cause) {
+    if (!url) return;
+    if (this.failedRemoteUrls) this.failedRemoteUrls.add(url);
+    if (this.remoteFailureReasons && cause) this.remoteFailureReasons.set(url, cause);
+  },
+
   async _fetchAndCompileRemote(entry, url, useVeil = false) {
     const expectedHash = this.themeHash;
-    const trackVeil = !!useVeil;
-    if (trackVeil) {
-      this.pendingRemoteCount++;
-      this._engageRemoteVeil();
-    }
-    try {
-      // Check per-tab compiled/raw CSS caches or join already in-flight prefetch!
-      const hasPriorDelta = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
-      let precompiled = this._takeRemoteCompiled(url, expectedHash, hasPriorDelta);
-      let raw = precompiled === null ? this._getRemoteRawCache(url) : undefined;
-
-      if (precompiled === null && raw === undefined && this.remoteInFlight.has(url)) {
-        try {
-          const awaited = await this.remoteInFlight.get(url);
-          precompiled = this._takeRemoteCompiled(url, expectedHash, hasPriorDelta);
-          if (precompiled === null && typeof awaited === 'string') raw = awaited;
-        } catch {}
+    const opKey = expectedHash + '|' + url;
+    if (this.remoteOpInFlight && this.remoteOpInFlight.has(opKey)) {
+      await this.remoteOpInFlight.get(opKey);
+      if (!entry.css && !entry.cssBytes && this.active && this.mode === 'dynamic' && this.themeHash === expectedHash && this.sheetEntries.has(entry.src)) {
+        const hasPriorDelta = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
+        const pre = this._takeRemoteCompiled(url, expectedHash, hasPriorDelta);
+        if (pre !== null) {
+          if (pre) this._registerCachedShadowUses(pre);
+          entry.cssBytes = pre.length;
+          entry.css = (this.useAdopted && pre.length > 16384) ? '' : pre;
+          entry.cached = true;
+          entry.cacheable = true;
+          if (pre) this._setEntryDelta(entry, pre, 'r');
+          this._commitAdoptedOrder();
+        }
       }
+      return;
+    }
+    if (this.failedRemoteUrls && this.failedRemoteUrls.has(url)) return;
 
-      if (precompiled === null && raw === undefined && this.fetchCss) {
-        try {
-          const resp = await this.fetchCss(url, expectedHash);
-          if (resp) {
-            if (resp.compiledCss !== undefined && resp.hasVars === false) {
-              this._setRemoteCompiledCache(url, expectedHash, resp.compiledCss, false);
-              if (!this._forcedColors && !this.isSubframe) {
-                const rawC = resp.compiledCss;
-                const isAllSeen = typeof rawC === 'string' && rawC.length > 0 && rawC.charCodeAt(0) === 1;
-                if (isAllSeen || !hasPriorDelta) {
-                  precompiled = isAllSeen ? rawC.slice(1) : rawC;
+    const op = (async () => {
+      const trackVeil = !!useVeil;
+      if (trackVeil) {
+        this.pendingRemoteCount++;
+        this._engageRemoteVeil();
+      }
+      let failureCause = null;
+      try {
+        const hasPriorDelta = this.orderedEntries.some(e => e !== entry && !!(e.css || e.cssBytes > 0));
+        let precompiled = this._takeRemoteCompiled(url, expectedHash, hasPriorDelta);
+        let raw = precompiled === null ? this._getRemoteRawCache(url) : undefined;
+
+        if (precompiled === null && raw === undefined && this.remoteInFlight.has(url)) {
+          try {
+            const awaited = await this.remoteInFlight.get(url);
+            precompiled = this._takeRemoteCompiled(url, expectedHash, hasPriorDelta);
+            if (precompiled === null && typeof awaited === 'string') raw = awaited;
+          } catch {
+            failureCause = 'fetch-error';
+          }
+        }
+
+        if (precompiled === null && raw === undefined && this.fetchCss) {
+          try {
+            const resp = await this.fetchCss(url, expectedHash);
+            if (resp) {
+              if (resp.compiledCss !== undefined && resp.hasVars === false) {
+                this._setRemoteCompiledCache(url, expectedHash, resp.compiledCss, false);
+                if (!this._forcedColors && !this.isSubframe) {
+                  const rawC = resp.compiledCss;
+                  const isAllSeen = typeof rawC === 'string' && rawC.length > 0 && rawC.charCodeAt(0) === 1;
+                  if (isAllSeen || !hasPriorDelta) {
+                    precompiled = isAllSeen ? rawC.slice(1) : rawC;
+                  }
                 }
               }
+              if (typeof resp.css === 'string') {
+                raw = resp.css;
+                this._setRemoteRawCache(url, raw);
+              }
             }
-            if (typeof resp.css === 'string') {
-              raw = resp.css;
-              this._setRemoteRawCache(url, raw);
-            }
+          } catch {
+            failureCause = 'fetch-error';
           }
-        } catch {}
-      }
-
-      if (raw === undefined && precompiled === null) {
-        // Fallback: try direct CORS fetch (succeeds if server supports CORS)
-        try {
-          const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
-          if (r.ok) {
-            raw = await r.text();
-            this._setRemoteRawCache(url, raw);
-          }
-        } catch {}
-      }
-
-      if (!this.active || this.mode !== 'dynamic' || this.themeHash !== expectedHash) return;
-      if (!this.sheetEntries.has(entry.src)) return;
-
-      const t0 = performance.now();
-      if (precompiled !== null) {
-        if (precompiled) this._registerCachedShadowUses(precompiled);
-        entry.cssBytes = precompiled.length;
-        entry.css = (this.useAdopted && precompiled.length > 16384) ? '' : precompiled;
-        entry.firstLayer = resolveEarliestLayerName({
-          rawCss: (this._getRemoteRawCache ? this._getRemoteRawCache(url) : (this.remoteRawCache && this.remoteRawCache.get(url))) || '',
-          compiledCss: precompiled,
-        });
-        entry.cached = true;
-        entry.cacheable = true;
-        if (precompiled) this._setEntryDelta(entry, precompiled, 'r');
-        this._syncBaseLayerName();
-        if (!this._readSessionRemoteDelta(url, expectedHash)) {
-          this._writeSessionRemoteDelta(url, expectedHash, precompiled, '', false);
         }
-      } else if (typeof raw === 'string' && raw.length > 0) {
-        this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash);
-      } else {
-        this.metrics.sheetsFailed += 1;
-      }
 
-      this._flushVarSheet();
-      this._commitAdoptedOrder();
-      if (this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {
-        this.inlineEngine.bumpSheetGen();
+        if (raw === undefined && precompiled === null) {
+          try {
+            const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+            if (r.ok) {
+              raw = await r.text();
+              this._setRemoteRawCache(url, raw);
+            } else {
+              failureCause = r.status >= 400 && r.status < 500 ? 'http-4xx' : 'fetch-error';
+            }
+          } catch {
+            failureCause = 'cors';
+          }
+        }
+
+        if (!this.active || this.mode !== 'dynamic' || this.themeHash !== expectedHash) {
+          if (this.themeHash !== expectedHash && this.remoteFailureReasons) {
+            this.remoteFailureReasons.set(url, 'stale-theme');
+          }
+          return;
+        }
+        if (!this.sheetEntries.has(entry.src)) return;
+
+        const t0 = performance.now();
+        if (precompiled !== null) {
+          if (precompiled) this._registerCachedShadowUses(precompiled);
+          entry.cssBytes = precompiled.length;
+          entry.css = (this.useAdopted && precompiled.length > 16384) ? '' : precompiled;
+          entry.firstLayer = resolveEarliestLayerName({
+            rawCss: (this._getRemoteRawCache ? this._getRemoteRawCache(url) : (this.remoteRawCache && this.remoteRawCache.get(url))) || '',
+            compiledCss: precompiled,
+          });
+          entry.cached = true;
+          entry.cacheable = true;
+          if (precompiled) this._setEntryDelta(entry, precompiled, 'r');
+          this._syncBaseLayerName();
+          if (!this._readSessionRemoteDelta(url, expectedHash)) {
+            this._writeSessionRemoteDelta(url, expectedHash, precompiled, '', false);
+          }
+        } else if (typeof raw === 'string' && raw.length > 0) {
+          this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash);
+        } else {
+          this.metrics.sheetsFailed += 1;
+          this._recordRemoteFailure(url, failureCause || 'invalid-css');
+        }
+
+        this._flushVarSheet();
+        this._commitAdoptedOrder();
+        if (this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {
+          this.inlineEngine.bumpSheetGen();
+        }
+        this._scheduleUiIconScan(this.doc.body);
+        const remoteElapsed = Math.round((performance.now() - t0) * 100) / 100;
+        this.metrics.lastUpdateMs = remoteElapsed;
+        this.metrics.remoteMs = Math.round((this.metrics.remoteMs + remoteElapsed) * 100) / 100;
+        this._recomputeDeltaMetrics();
+        this._emitState();
+      } finally {
+        if (trackVeil) {
+          this.pendingRemoteCount = Math.max(0, this.pendingRemoteCount - 1);
+          if (this.pendingRemoteCount === 0) this._releaseRemoteVeil();
+        }
       }
-      this._scheduleUiIconScan(this.doc.body);
-      const remoteElapsed = Math.round((performance.now() - t0) * 100) / 100;
-      this.metrics.lastUpdateMs = remoteElapsed;
-      this.metrics.remoteMs = Math.round((this.metrics.remoteMs + remoteElapsed) * 100) / 100;
-      this._recomputeDeltaMetrics();
-      this._emitState();
+    })();
+
+    if (this.remoteOpInFlight) this.remoteOpInFlight.set(opKey, op);
+    try {
+      await op;
     } finally {
-      if (trackVeil) {
-        this.pendingRemoteCount = Math.max(0, this.pendingRemoteCount - 1);
-        if (this.pendingRemoteCount === 0) this._releaseRemoteVeil();
+      if (this.remoteOpInFlight && this.remoteOpInFlight.get(opKey) === op) {
+        this.remoteOpInFlight.delete(opKey);
       }
     }
   },
 
   async _fetchRemoteRaw(url) {
+    if (this.failedRemoteUrls && this.failedRemoteUrls.has(url)) return null;
     if (this.remoteRawCache.has(url)) return this._getRemoteRawCache(url);
     if (this.remoteInFlight.has(url)) return this.remoteInFlight.get(url);
 
     const expectedHash = this.themeHash;
     const p = (async () => {
+      let cause = 'fetch-error';
       try {
         if (this.fetchCss) {
           const resp = await this.fetchCss(url, expectedHash);
@@ -723,7 +779,11 @@ export const remoteMethods = {
           this._setRemoteRawCache(url, txt);
           return txt;
         }
-      } catch {}
+        cause = r.status >= 400 && r.status < 500 ? 'http-4xx' : 'fetch-error';
+      } catch {
+        cause = 'cors';
+      }
+      this._recordRemoteFailure(url, cause);
       return null;
     })();
 

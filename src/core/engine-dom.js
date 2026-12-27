@@ -385,12 +385,10 @@ export const domMethods = {
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(el)) continue;
           if (m.attributeName === 'style') this.inlineEngine.markExternalStyleMutation(el);
           if (m.attributeName === 'style' || m.attributeName === 'bgcolor' || m.attributeName === 'color' || m.attributeName === 'fill' || m.attributeName === 'stroke') {
-            if (this.pendingAttrNodes) this.pendingAttrNodes.push(el);
-            else this.pendingInlineNodes.push(el);
+            this._enqueueAttrNode(el);
           } else if (m.attributeName === 'href' && el.tagName === 'image' && el.namespaceURI === 'http://www.w3.org/2000/svg') {
             if (this.inlineEngine.probedImgs) this.inlineEngine.probedImgs.delete(el);
-            if (this.pendingAttrNodes) this.pendingAttrNodes.push(el);
-            else this.pendingInlineNodes.push(el);
+            this._enqueueAttrNode(el);
           } else if ((m.attributeName === 'srcdoc' || m.attributeName === 'src') && el.tagName === 'IFRAME') {
             this._checkIframe(el);
           } else if (m.attributeName === 'src' && el.tagName === 'IMG' && this.inlineEngine) {
@@ -739,9 +737,40 @@ export const domMethods = {
     }
   },
 
+  _enqueueInlineNode(node) {
+    if (!node) return;
+    if (this._pendingInlineSet) {
+      if (this._pendingInlineSet.has(node)) return;
+      this._pendingInlineSet.add(node);
+    }
+    if (this.pendingInlineNodes) this.pendingInlineNodes.push(node);
+  },
+
+  _enqueueAttrNode(node) {
+    if (!node) return;
+    if (this.pendingAttrNodes) {
+      if (this._pendingAttrSet) {
+        if (this._pendingAttrSet.has(node)) return;
+        this._pendingAttrSet.add(node);
+      }
+      this.pendingAttrNodes.push(node);
+    } else {
+      this._enqueueInlineNode(node);
+    }
+  },
+
+  _enqueueShadowRoot(sr) {
+    if (!sr) return;
+    if (this._pendingShadowSet) {
+      if (this._pendingShadowSet.has(sr)) return;
+      this._pendingShadowSet.add(sr);
+    }
+    if (this.pendingShadowRoots) this.pendingShadowRoots.push(sr);
+  },
+
   notifyShadowRoot(sr) {
     if (!sr || !this.active || this.mode !== 'dynamic') return;
-    this.pendingShadowRoots.push(sr);
+    this._enqueueShadowRoot(sr);
     this._scheduleUrgentSync();
   },
 
@@ -760,7 +789,7 @@ export const domMethods = {
           const rec = this.shadowMap.get(sr);
           if (rec && sr.adoptedStyleSheets && sr.adoptedStyleSheets.length > 0) {
             rec.settled = false;
-            this.pendingShadowRoots.push(sr);
+            this._enqueueShadowRoot(sr);
           }
         }
       }
@@ -821,6 +850,11 @@ export const domMethods = {
       if (this.pendingAttrNodes) this.pendingAttrNodes.length = 0;
       if (this.pendingUrgentInvCtrls) this.pendingUrgentInvCtrls.length = 0;
       this.pendingShadowRoots.length = 0;
+      if (this._pendingInlineSet) this._pendingInlineSet.clear();
+      if (this._pendingAttrSet) this._pendingAttrSet.clear();
+      if (this._pendingShadowSet) this._pendingShadowSet.clear();
+      if (this.dirtySheetLinks) this.dirtySheetLinks.clear();
+      if (this.removedSheetNodes) this.removedSheetNodes.clear();
       return;
     }
 
@@ -829,18 +863,32 @@ export const domMethods = {
 
     if (this.pendingSheetSync) {
       this.pendingSheetSync = false;
+      if (this.removedSheetNodes && this.removedSheetNodes.size > 0) {
+        for (const node of this.removedSheetNodes) {
+          if (!node.isConnected && node.sheet && this.sheetEntries && this.sheetEntries.has(node.sheet)) {
+            this.dirtyCssomSheets.delete(node.sheet);
+          }
+        }
+        this.removedSheetNodes.clear();
+      }
+      if (this.dirtySheetLinks && this.dirtySheetLinks.size > 0) this.dirtySheetLinks.clear();
       sheetsSynced = this._syncAllDocumentSheets();
       this._commitAdoptedOrder();
     }
 
+    let processedShadowRoots = null;
     if (this.pendingShadowRoots.length > 0) {
-      const unique = Array.from(new Set(this.pendingShadowRoots.splice(0)));
+      const unique = this._pendingShadowSet ? this.pendingShadowRoots.splice(0) : Array.from(new Set(this.pendingShadowRoots.splice(0)));
+      if (this._pendingShadowSet) this._pendingShadowSet.clear();
+      processedShadowRoots = new Set();
       const srBudgetEnd = isUrgent ? performance.now() + 2.5 : Infinity;
       for (let i = 0; i < unique.length; i++) {
         if (i === 0 || performance.now() < srBudgetEnd) {
-          this._processShadowRoot(unique[i]);
+          const sr = unique[i];
+          processedShadowRoots.add(sr);
+          this._processShadowRoot(sr);
         } else {
-          for (let j = i; j < unique.length; j++) this.pendingShadowRoots.push(unique[j]);
+          for (let j = i; j < unique.length; j++) this._enqueueShadowRoot(unique[j]);
           this._scheduleBatch();
           break;
         }
@@ -849,16 +897,20 @@ export const domMethods = {
 
     if (this.pendingInlineNodes.length > 0) {
       const nodes = this.pendingInlineNodes.splice(0);
+      if (this._pendingInlineSet) this._pendingInlineSet.clear();
       const budgetMs = isUrgent ? 1.5 : 3.5;
       this.inlineEngine.processSync(nodes, budgetMs, (target, isSubtree) => {
         if (isSubtree) this._scanShadowSubtree(target);
-        else this._processShadowRoot(target);
+        else if (!processedShadowRoots || !processedShadowRoots.has(target)) {
+          this._processShadowRoot(target);
+        }
       });
       if (this.pendingShadowRoots.length > 0) this._scheduleBatch();
     }
 
     if (this.pendingAttrNodes && this.pendingAttrNodes.length > 0) {
       const attrNodes = this.pendingAttrNodes.splice(0);
+      if (this._pendingAttrSet) this._pendingAttrSet.clear();
       const budgetMs = isUrgent ? 1.5 : 3.5;
       if (typeof this.inlineEngine.processAttrSync === 'function') {
         this.inlineEngine.processAttrSync(attrNodes, budgetMs);

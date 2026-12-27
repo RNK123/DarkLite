@@ -110,7 +110,8 @@ export const shadowMethods = {
               const root = m.target.getRootNode ? m.target.getRootNode() : null;
               if (root && this.shadowMap.has(root)) {
                 this.shadowMap.get(root).settled = false;
-                this.pendingShadowRoots.push(root);
+                if (this._enqueueShadowRoot) this._enqueueShadowRoot(root);
+                else this.pendingShadowRoots.push(root);
               }
             } else {
               const root = m.target.getRootNode ? m.target.getRootNode() : null;
@@ -119,17 +120,22 @@ export const shadowMethods = {
                 const hasNestedStyle = n.firstElementChild && typeof n.querySelector === 'function' && !!n.querySelector('style, link[rel~="stylesheet" i]');
                 if (hasNestedStyle) {
                   srec.settled = false;
-                  this.pendingShadowRoots.push(root);
+                  if (this._enqueueShadowRoot) this._enqueueShadowRoot(root);
+                  else this.pendingShadowRoots.push(root);
                 }
                 if (!srec.hasForms && nodeHasFormControl(n)) {
                   srec.hasForms = true;
                   srec.settled = false;
-                  this.pendingShadowRoots.push(root);
+                  if (this._enqueueShadowRoot) this._enqueueShadowRoot(root);
+                  else this.pendingShadowRoots.push(root);
                 }
               }
-              this.pendingInlineNodes.push(n);
-              if (n.shadowRoot) this.pendingShadowRoots.push(n.shadowRoot);
-              if (n.firstElementChild) this._scanShadowSubtree(n);
+              if (this._enqueueInlineNode) this._enqueueInlineNode(n);
+              else this.pendingInlineNodes.push(n);
+              if (n.shadowRoot) {
+                if (this._enqueueShadowRoot) this._enqueueShadowRoot(n.shadowRoot);
+                else this.pendingShadowRoots.push(n.shadowRoot);
+              }
             }
           }
         } else if (m.type === 'characterData') {
@@ -138,7 +144,8 @@ export const shadowMethods = {
             const root = parent.getRootNode ? parent.getRootNode() : null;
             if (root && this.shadowMap.has(root)) {
               this.shadowMap.get(root).settled = false;
-              this.pendingShadowRoots.push(root);
+              if (this._enqueueShadowRoot) this._enqueueShadowRoot(root);
+              else this.pendingShadowRoots.push(root);
             }
           }
         } else if (m.type === 'attributes' && m.target.nodeType === 1) {
@@ -146,12 +153,14 @@ export const shadowMethods = {
             const root = m.target.getRootNode ? m.target.getRootNode() : null;
             if (root && this.shadowMap.has(root)) {
               this.shadowMap.get(root).settled = false;
-              this.pendingShadowRoots.push(root);
+              if (this._enqueueShadowRoot) this._enqueueShadowRoot(root);
+              else this.pendingShadowRoots.push(root);
             }
             continue;
           }
           if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(m.target)) continue;
-          if (this.pendingAttrNodes) this.pendingAttrNodes.push(m.target);
+          if (this._enqueueAttrNode) this._enqueueAttrNode(m.target);
+          else if (this.pendingAttrNodes) this.pendingAttrNodes.push(m.target);
           else this.pendingInlineNodes.push(m.target);
         }
       }

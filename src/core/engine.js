@@ -104,8 +104,13 @@ export class DarkLiteEngine {
     // Cross-origin CSS raw text cache (per-tab) + in-flight dedup
     this.remoteRawCache = new Map();
     this.remoteInFlight = new Map();
+    this.remoteOpInFlight = new Map();
+    this.failedRemoteUrls = new Set();
+    this.remoteFailureReasons = new Map();
     this._reusableSheets = null;
     this.dirtyStyleNodes = new WeakSet();
+    this.dirtySheetLinks = new Set();
+    this.removedSheetNodes = new Set();
     this._sessionDeltaStore = null;
     this._sessionFlushQueued = false;
     let forcedColors = false;
@@ -141,6 +146,9 @@ export class DarkLiteEngine {
     this.pendingShadowRoots = [];
     this.pendingInlineNodes = [];
     this.pendingAttrNodes = [];
+    this._pendingShadowSet = new Set();
+    this._pendingInlineSet = new Set();
+    this._pendingAttrSet = new Set();
     this.dirtyCssomSheets = new Set();
     this.batchRaf = 0;
     this._initialShadowScanRaf = 0;
@@ -637,7 +645,15 @@ export class DarkLiteEngine {
     this.pendingInlineNodes.length = 0;
     this.pendingAttrNodes.length = 0;
     this.pendingShadowRoots.length = 0;
+    if (this._pendingInlineSet) this._pendingInlineSet.clear();
+    if (this._pendingAttrSet) this._pendingAttrSet.clear();
+    if (this._pendingShadowSet) this._pendingShadowSet.clear();
     this.dirtyCssomSheets.clear();
+    if (this.dirtySheetLinks) this.dirtySheetLinks.clear();
+    if (this.removedSheetNodes) this.removedSheetNodes.clear();
+    if (this.remoteOpInFlight) this.remoteOpInFlight.clear();
+    if (this.failedRemoteUrls) this.failedRemoteUrls.clear();
+    if (this.remoteFailureReasons) this.remoteFailureReasons.clear();
     clearTimeout(this.probeTimer);
     this.probeTimer = 0;
     clearTimeout(this.remoteVeilTimer);

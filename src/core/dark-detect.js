@@ -77,14 +77,21 @@ function sampleGradientBg(bgImg) {
   return null;
 }
 
+function getCS(el, win, csCache) {
+  if (csCache && csCache.has(el)) return csCache.get(el);
+  const cs = win.getComputedStyle(el);
+  if (csCache) csCache.set(el, cs);
+  return cs;
+}
+
 /**
  * Walk down up to 5 single-child wrapper levels inside a primary SPA mount (`#root`, `#__next`, etc.)
  * to find the actual painted surface when outer wrappers are transparent.
  */
-function findPrimaryShellSurface(shell, win, baseBg) {
+function findPrimaryShellSurface(shell, win, baseBg, csCache = null) {
   let cur = shell;
   for (let depth = 0; depth < 6 && cur && cur.nodeType === 1; depth++) {
-    const cs = win.getComputedStyle(cur);
+    const cs = getCS(cur, win, csCache);
     let layer = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
     if (!layer || layer[3] < 0.5) {
       const grad = sampleGradientBg(cs.backgroundImage);
@@ -120,20 +127,20 @@ function findPrimaryShellSurface(shell, win, baseBg) {
       break;
     }
   }
-  return { el: shell, bg: getEffectiveBg(shell, win, baseBg) };
+  return { el: shell, bg: getEffectiveBg(shell, win, baseBg, csCache) };
 }
 
 /**
  * Walk bottom-up up to 64 ancestors (handles deep React/Next/YouTube/Reddit/Discord trees!)
  * stopping immediately when an opaque background is reached.
  */
-function getEffectiveBg(el, win, baseCanvas) {
+function getEffectiveBg(el, win, baseCanvas, csCache = null) {
   if (!el || el.nodeType !== 1) return baseCanvas;
   const layers = [];
   let cur = el;
   let reachedOpaque = false;
   for (let depth = 0; cur && cur.nodeType === 1 && depth < 64; depth++) {
-    const cs = win.getComputedStyle(cur);
+    const cs = getCS(cur, win, csCache);
     const bgStr = cs.backgroundColor;
     let layer = bgStr ? parseColor(bgStr) : null;
     if (!layer || layer[3] < 0.5) {
@@ -181,12 +188,12 @@ function hasExplicitDarkAttrOnEl(el, prefersDark) {
     const dv = (el.getAttribute('dark') || '').trim().toLowerCase();
     if (dv !== 'false' && dv !== '0' && dv !== 'no') return true; // YouTube <html dark>
   }
-  // GitHub / Primer: data-color-mode="dark" OR data-color-mode="auto" + prefersDark
+  // GitHub / Primer: data-color-mode="dark" OR data-color-mode="auto" + prefersDark + dark token
   const cm = (el.getAttribute('data-color-mode') || '').trim().toLowerCase();
   if (cm === 'dark') return true;
   if (cm === 'auto' && prefersDark) {
     const ddt = (el.getAttribute('data-dark-theme') || '').trim().toLowerCase();
-    if (!ddt || !LIGHT_THEME_VAL_RE.test(ddt)) return true;
+    if (ddt && !LIGHT_THEME_VAL_RE.test(ddt) && DARK_THEME_VAL_RE.test(ddt)) return true;
   }
   for (let i = 0; i < THEME_ATTRS.length; i++) {
     const val = (el.getAttribute(THEME_ATTRS[i]) || '').trim().toLowerCase();
@@ -273,18 +280,18 @@ export function hasEarlyDarkHint(doc, win) {
  */
 const SAMPLE_TEXT_TAGS = new Set(['H1', 'H2', 'H3', 'P', 'A', 'SPAN', 'LI']);
 
-function sampleVisibleTextLum(doc, win, candidates, viewportCanvas) {
+function sampleVisibleTextLum(doc, win, candidates, viewportCanvas, csCache = null) {
   const found = [];
   const bgCache = new Map();
   const sampleEl = (el, useBgCache) => {
     if (!el || !el.textContent || !el.textContent.trim()) return;
-    const cs = win.getComputedStyle(el);
+    const cs = getCS(el, win, csCache);
     if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) return;
     const tc = parseColor(cs.color);
     if (!tc || tc[3] < 0.35) return;
     const ownBg = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
     const hasOwnBg = (ownBg && ownBg[3] > 0.01) ? true : !!sampleGradientBg(cs.backgroundImage);
-    const bg = (useBgCache && !hasOwnBg && bgCache.get(el.parentElement)) || getEffectiveBg(el, win, viewportCanvas);
+    const bg = (useBgCache && !hasOwnBg && bgCache.get(el.parentElement)) || getEffectiveBg(el, win, viewportCanvas, csCache);
     if (useBgCache && !hasOwnBg && el.parentElement && !bgCache.has(el.parentElement)) {
       bgCache.set(el.parentElement, bg);
     }
@@ -310,7 +317,7 @@ function sampleVisibleTextLum(doc, win, candidates, viewportCanvas) {
     for (let i = 0; i < candidates.length; i++) {
       const el = candidates[i];
       if (!el || el === doc.body) continue;
-      const tc = parseColor(win.getComputedStyle(el).color);
+      const tc = parseColor(getCS(el, win, csCache).color);
       if (tc && tc[3] >= 0.5) {
         const lum = relativeLuminance(tc[0], tc[1], tc[2]);
         if (lum > 0.01) found.push(lum);
@@ -334,8 +341,11 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
   const body = doc.body;
   const prefersDark = !!(win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches);
   const metaScheme = getMetaColorScheme(doc);
-  const rootCs = preRootCs || win.getComputedStyle(root);
-  const bodyCs = body ? (preBodyCs || win.getComputedStyle(body)) : null;
+  const csCache = new Map();
+  const rootCs = preRootCs || getCS(root, win, csCache);
+  if (preRootCs) csCache.set(root, preRootCs);
+  const bodyCs = body ? (preBodyCs || getCS(body, win, csCache)) : null;
+  if (body && preBodyCs) csCache.set(body, preBodyCs);
 
   // Does browser paint Canvas dark natively on unstyled root?
   const browserCanvasDark =
@@ -474,7 +484,7 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
         for (let d = 0; cur && cur.nodeType === 1 && cur !== body && cur !== root && d < 4; d++) {
           try {
             if (cur.getAttribute && (cur.getAttribute('role') === 'dialog' || cur.getAttribute('aria-modal') === 'true')) return true;
-            const cs = win.getComputedStyle(cur);
+            const cs = getCS(cur, win, csCache);
             if (cs && cs.position === 'fixed') {
               const r = typeof cur.getBoundingClientRect === 'function' ? cur.getBoundingClientRect() : null;
               if (!r || (r.width >= vw * 0.5 && r.height >= vh * 0.5)) return true;
@@ -491,7 +501,7 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
           if (hit !== body) {
             viewportHitCount++;
             let hbg = bgCache.get(hit);
-            if (!hbg) { hbg = getEffectiveBg(hit, win, viewportCanvas); bgCache.set(hit, hbg); }
+            if (!hbg) { hbg = getEffectiveBg(hit, win, viewportCanvas, csCache); bgCache.set(hit, hbg); }
             if (relativeLuminance(hbg[0], hbg[1], hbg[2]) < 0.14) viewportDarkHits++;
           }
           if (!candidates.includes(hit)) candidates.push(hit);
@@ -508,7 +518,8 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
   for (let i = 0; i < candidates.length; i++) {
     const el = candidates[i];
     if (!el) continue;
-    const bg = bgCache.get(el) || getEffectiveBg(el, win, viewportCanvas);
+    let bg = bgCache.get(el);
+    if (!bg) { bg = getEffectiveBg(el, win, viewportCanvas, csCache); bgCache.set(el, bg); }
     const lum = relativeLuminance(bg[0], bg[1], bg[2]);
     const w = el === body ? 2.2 : (el.tagName === 'MAIN' || el.tagName === 'ARTICLE' ? 2.2 : 1.0);
     lumSum += lum * w;
@@ -525,7 +536,7 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
   let textLum;
   const getTextLum = () => {
     if (textLum === undefined) {
-      textLum = sampleVisibleTextLum(doc, win, candidates, viewportCanvas);
+      textLum = sampleVisibleTextLum(doc, win, candidates, viewportCanvas, csCache);
     }
     return textLum;
   };

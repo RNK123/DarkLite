@@ -93,30 +93,36 @@ export const curtainMethods = {
 
   _tryResolveProbe(force) {
     if (this.status !== 'probing') return;
+    // Batch pure-DOM pre-reads before detaching DarkLite's own sheets to shorten the detached window.
+    // Computed styles (root/body) stay strictly INSIDE `_withoutOwnSheets()`.
+    const preBody = this.doc.body;
+    const preRoot = this.doc.documentElement;
+    const prePendingHead = !force && this._hasPendingHeadStylesheets();
+    const preHasAnyStyles = (this.doc.styleSheets && this.doc.styleSheets.length > 0) ||
+      !!(preBody && (preBody.getAttribute('style') || preBody.hasAttribute('bgcolor'))) ||
+      !!(preRoot && preRoot.getAttribute('style'));
+    const preHasInlineBgHint = !!(
+      (preBody && (preBody.getAttribute('style') || preBody.hasAttribute('bgcolor'))) ||
+      (preRoot && preRoot.getAttribute('style'))
+    );
     // Fuse early dark hint + explicit bg check + full native-dark probe into ONE single `_withoutOwnSheets()` call!
     const verdict = this._withoutOwnSheets(() => {
       const early = hasEarlyDarkHint(this.doc, this.win);
       if (early.isDark) {
-        const pendingHead = !force && this._hasPendingHeadStylesheets();
-        if (pendingHead && (this.curtainSheet || this.curtainEl) && early.reason === 'early-dark-attr') {
+        if (prePendingHead && (this.curtainSheet || this.curtainEl) && early.reason === 'early-dark-attr') {
           return { kind: 'wait' };
         }
-        return { kind: 'dark', reason: early.reason, early: !this.doc.body && !pendingHead };
+        return { kind: 'dark', reason: early.reason, early: !preBody && !prePendingHead };
       }
 
       let preRootCs = null;
       let preBodyCs = null;
       if (!force) {
-        if (!this.doc.body) return { kind: 'wait' };
-        if (this._hasPendingHeadStylesheets()) return { kind: 'wait' };
-        const hasAnyStyles = (this.doc.styleSheets && this.doc.styleSheets.length > 0) ||
-          !!this.doc.body.getAttribute('style') ||
-          this.doc.body.hasAttribute('bgcolor') ||
-          !!(this.doc.documentElement && this.doc.documentElement.getAttribute('style'));
-        if (!hasAnyStyles) return { kind: 'wait' };
-        if (this.doc.body.childElementCount === 0) {
-          const hasInlineBgHint = !!(this.doc.body.getAttribute('style') || this.doc.body.hasAttribute('bgcolor') || (this.doc.documentElement && this.doc.documentElement.getAttribute('style')));
-          if (!hasInlineBgHint && this.doc.readyState === 'loading') return { kind: 'wait' };
+        if (!preBody) return { kind: 'wait' };
+        if (prePendingHead) return { kind: 'wait' };
+        if (!preHasAnyStyles) return { kind: 'wait' };
+        if (preBody.childElementCount === 0) {
+          if (!preHasInlineBgHint && this.doc.readyState === 'loading') return { kind: 'wait' };
           let hasExplicitBg = false;
           try {
             preBodyCs = this.win.getComputedStyle(this.doc.body);

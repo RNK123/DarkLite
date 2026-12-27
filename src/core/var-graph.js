@@ -117,11 +117,57 @@ export class VarGraph {
         if (!this._directRoles.has(name)) this.roles.delete(name);
       } else if (write !== list.length) {
         list.length = write;
+        if (this.deps.has(name)) {
+          const rebuilt = new Set();
+          for (let i = 0; i < write; i++) this._collectDeps(list[i].raw, name, list[i].wrappedDeps, rebuilt);
+          const prev = this.deps.get(name);
+          if (rebuilt.size === 0) {
+            this.deps.delete(name);
+            removedDep = true;
+          } else if (rebuilt.size !== prev.size) {
+            this.deps.set(name, rebuilt);
+            removedDep = true;
+          }
+        }
       }
     }
     if (removedDep) this._rolesNeedRebuild = true;
     this.dirty = true;
+    this._lastEmitCss = undefined;
     this._propagated = false;
+  }
+
+  _collectDeps(raw, name, wrappedDeps, depSet) {
+    let skipPlainDeps = false;
+    const firstParen = raw.indexOf('(');
+    if (firstParen === -1 || (raw.indexOf('v') === -1 && raw.indexOf('V') === -1)) return depSet;
+    if (raw.lastIndexOf('(') !== firstParen) {
+      const rt = raw.trim();
+      if (/^(?:hsla?|oklch|oklab)\(/i.test(rt) && rt.endsWith(')')) {
+        const inner = rt.slice(rt.indexOf('(') + 1, -1).trim();
+        const has2Commas = inner.indexOf(',') !== -1 && inner.indexOf(',', inner.indexOf(',') + 1) !== -1;
+        if (has2Commas || splitTopWsBeforeSlash(inner).length >= 3) skipPlainDeps = true;
+      }
+    }
+    if (skipPlainDeps) {
+      if (wrappedDeps) {
+        for (let w = 1; w < wrappedDeps.length; w += 2) {
+          if (!depSet) depSet = new Set();
+          depSet.add(wrappedDeps[w]);
+        }
+      }
+    } else {
+      VAR_DEP_RE.lastIndex = 0;
+      let m;
+      while ((m = VAR_DEP_RE.exec(raw)) !== null) {
+        const dep = m[1];
+        if (dep !== name && !isShadowVar(dep)) {
+          if (!depSet) depSet = new Set();
+          depSet.add(dep);
+        }
+      }
+    }
+    return depSet;
   }
 
   addDef(sheetId, selector, wrappers, name, raw, important) {
@@ -135,39 +181,11 @@ export class VarGraph {
     let wrappedDeps = null;
     const firstParen = raw.indexOf('(');
     if (firstParen !== -1 && (raw.indexOf('v') !== -1 || raw.indexOf('V') !== -1)) {
-      let skipPlainDeps = false;
       if (raw.lastIndexOf('(') !== firstParen) {
         wrappedDeps = extractWrappedDeps(raw, name);
-        // Never pollute H/S or C/H scalar vars as plain color deps for 3-channel hsl()/oklch()/oklab().
-        const rt = raw.trim();
-        if (/^(?:hsla?|oklch|oklab)\(/i.test(rt) && rt.endsWith(')')) {
-          const inner = rt.slice(rt.indexOf('(') + 1, -1).trim();
-          const has2Commas = inner.indexOf(',') !== -1 && inner.indexOf(',', inner.indexOf(',') + 1) !== -1;
-          if (has2Commas || splitTopWsBeforeSlash(inner).length >= 3) skipPlainDeps = true;
-        }
       }
-      let depSet = this.deps.get(name);
-      if (skipPlainDeps) {
-        if (wrappedDeps) {
-          for (let w = 1; w < wrappedDeps.length; w += 2) {
-            if (!depSet) { depSet = new Set(); this.deps.set(name, depSet); }
-            depSet.add(wrappedDeps[w]);
-          }
-        }
-      } else {
-        VAR_DEP_RE.lastIndex = 0;
-        let m;
-        while ((m = VAR_DEP_RE.exec(raw)) !== null) {
-          const dep = m[1];
-          if (dep !== name && !isShadowVar(dep)) {
-            if (!depSet) {
-              depSet = new Set();
-              this.deps.set(name, depSet);
-            }
-            depSet.add(dep);
-          }
-        }
-      }
+      const depSet = this._collectDeps(raw, name, wrappedDeps, this.deps.get(name) || null);
+      if (depSet && !this.deps.has(name)) this.deps.set(name, depSet);
     }
 
     let wKey = '';
@@ -332,7 +350,10 @@ export class VarGraph {
     } else {
       emitOpts = { ...opts, varGraph: this };
     }
-    const cacheKey = `${transformer.hash}|${opts && opts.smartIcons ? 1 : 0}`;
+    const cacheKey = `${transformer.hash}|${opts && opts.smartIcons ? 1 : 0}|${opts && opts._skipIconFilter ? 1 : 0}|${opts && opts._thinBarShadow ? 1 : 0}`;
+    if (!this.dirty && this._lastEmitKey === cacheKey && this._lastEmitCss !== undefined) {
+      return this._lastEmitCss;
+    }
     if (cacheKey !== this._cacheKey) {
       this._cacheKey = cacheKey;
       this._cacheGen++;
@@ -386,7 +407,7 @@ export class VarGraph {
         const d = dList[i];
         const prev = lastByGKey.get(d.gKey);
         if (!prev || d.important || !prev.important) lastByGKey.set(d.gKey, d);
-        if (d.wrappers.length === 0 && ROOT_SEL_RE.test(d.selector.trim()) && (!prev || d.important || !prev.important)) rootRaw = d.raw.trim();
+        if (d.wrappers.length === 0 && DOC_ROOT_SEL_RE.test(d.selector.trim()) && (!prev || d.important || !prev.important)) rootRaw = d.raw.trim();
       }
       if (rootRaw === null) { invariantMemo.set(varName, false); return false; }
       let inv = true;
@@ -431,14 +452,11 @@ export class VarGraph {
         let declCount = 0;
         let lr = null;
         const rawTrim = def.raw.trim();
-        const singleBit = (mask & (mask - 1)) === 0;
         let rem = mask;
         while (rem) {
           const bit = rem & -rem;
           rem ^= bit;
-          const outVal = singleBit
-            ? transformCustomPropValue(def.raw, bit, transformer, null, emitOpts)
-            : evalDefBit(def, bit);
+          const outVal = evalDefBit(def, bit);
           if (outVal !== null) {
             if ((bit & SCALAR_L_MASK) === 0 || outVal !== rawTrim) {
               declStr += `${shadowVarName(name, bit)}:${outVal}${def.important ? '!important' : ''};`;
@@ -592,17 +610,21 @@ export class VarGraph {
 
     this.varCount = count;
     this.dirty = false;
-    if (groups.size === 0) return '';
+    if (groups.size === 0) {
+      this._lastEmitKey = cacheKey;
+      this._lastEmitCss = '';
+      return '';
+    }
 
     const ordered = Array.from(groups.values()).sort((a, b) => (a.sheetId - b.sheetId) || (a.seq - b.seq));
     const parts = [];
     for (let i = 0; i < ordered.length; ) {
       const entry = ordered[i];
       const hasAnonLayer = entry.wrappers.includes('@layer');
-      // Skip strictly adjacent byte-identical blocks (both wrapped and unwrapped) when no anon layer.
+      // Skip strictly adjacent byte-identical blocks (both wrapped and unwrapped) when neither has an anon layer.
       if (i > 0 && !hasAnonLayer) {
         const prev = ordered[i - 1];
-        if (prev.wKey === entry.wKey && prev.selector === entry.selector && prev.body === entry.body) { i++; continue; }
+        if (!prev.wrappers.includes('@layer') && prev.wKey === entry.wKey && prev.selector === entry.selector && prev.body === entry.body) { i++; continue; }
       }
       if (entry.wrappers.length === 0) {
         parts.push(`${entry.selector}{${entry.body}}`);
@@ -613,7 +635,7 @@ export class VarGraph {
         let inner = `${entry.selector}{${entry.body}}`;
         let j = i + 1;
         while (!hasAnonLayer && j < ordered.length && ordered[j].wKey === wk) {
-          inner += `\n${ordered[j].selector}{${ordered[j].body}}`;
+          inner += `${ordered[j].selector}{${ordered[j].body}}`;
           j++;
         }
         for (let w = entry.wrappers.length - 1; w >= 0; w--) {
@@ -623,7 +645,10 @@ export class VarGraph {
         i = j;
       }
     }
-    return parts.join('\n');
+    const out = parts.join('\n');
+    this._lastEmitKey = cacheKey;
+    this._lastEmitCss = out;
+    return out;
   }
 
   exportSheetDefs(sheetId) {

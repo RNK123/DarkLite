@@ -29,6 +29,10 @@ const YELLOW_ROT_COS = Math.cos((-9 * Math.PI) / 180);
 const YELLOW_ROT_SIN = Math.sin((-9 * Math.PI) / 180);
 const RAD_TO_DEG = 180 / Math.PI;
 const MAX_CACHE = 4096;
+// Shared sRGB->OKLab memo: the same RGB maps to the same [L, a, b, C] for every role
+// (BG/TEXT/BORDER/SHADOW), so compute it once per unique integer RGB triple.
+const _oklabCache = new Map();
+const OKLAB_CACHE_MAX = 1024;
 
 export function rgb255ToOklab(r, g, b) {
   const lr = srgb255ToLinear(r);
@@ -230,16 +234,30 @@ export class ThemeTransformer {
       role === ROLE.RGB_SHADOW || role === ROLE.HSL_SHADOW || role === ROLE.OKLCH_SHADOW ? ROLE.SHADOW :
       role;
 
-    const lr = srgb255ToLinear(r);
-    const lg = srgb255ToLinear(g);
-    const lb = srgb255ToLinear(b);
-    const ll = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-    const lm = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-    const ls = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-    const L = 0.2104542553 * ll + 0.7936177850 * lm - 0.0040720468 * ls;
-    const oa = 1.9779984951 * ll - 2.4285922050 * lm + 0.4505937099 * ls;
-    const ob = 0.0259040371 * ll + 0.7827717662 * lm - 0.8086757660 * ls;
-    const C = Math.sqrt(oa * oa + ob * ob);
+    const isIntRgb =
+      Number.isInteger(r) && Number.isInteger(g) && Number.isInteger(b) &&
+      r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255;
+    const oklabKey = isIntRgb ? ((r << 16) | (g << 8) | b) : 0;
+    const oklabHit = isIntRgb ? _oklabCache.get(oklabKey) : undefined;
+    let L, oa, ob, C;
+    if (oklabHit !== undefined) {
+      L = oklabHit[0]; oa = oklabHit[1]; ob = oklabHit[2]; C = oklabHit[3];
+    } else {
+      const lr = srgb255ToLinear(r);
+      const lg = srgb255ToLinear(g);
+      const lb = srgb255ToLinear(b);
+      const ll = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+      const lm = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+      const ls = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+      L = 0.2104542553 * ll + 0.7936177850 * lm - 0.0040720468 * ls;
+      oa = 1.9779984951 * ll - 2.4285922050 * lm + 0.4505937099 * ls;
+      ob = 0.0259040371 * ll + 0.7827717662 * lm - 0.8086757660 * ls;
+      C = Math.sqrt(oa * oa + ob * ob);
+      if (isIntRgb) {
+        if (_oklabCache.size >= OKLAB_CACHE_MAX) _oklabCache.clear();
+        _oklabCache.set(oklabKey, [L, oa, ob, C]);
+      }
+    }
 
     let outL = L;
     let outA = oa;
@@ -387,8 +405,8 @@ export class ThemeTransformer {
           let lum = 0.2126 * _glr + 0.7152 * _glg + 0.0722 * _glb;
           let ratioBg = lum > this.bgLum ? (lum + 0.05) / (this.bgLum + 0.05) : (this.bgLum + 0.05) / (lum + 0.05);
           let ratioElev = lum > elevLum ? (lum + 0.05) / (elevLum + 0.05) : (elevLum + 0.05) / (lum + 0.05);
-          for (let iter = 0; iter < 7 && (ratioBg < this.minTextContrast || ratioElev < minElev) && outL < 0.97; iter++) {
-            outL = Math.min(0.97, outL + 0.04);
+          for (let iter = 0; iter < 12 && (ratioBg < this.minTextContrast || ratioElev < minElev) && outL < 0.98; iter++) {
+            outL = Math.min(0.98, outL + 0.04);
             oklabToLinearGamutInto(outL, outA, outB);
             lum = 0.2126 * _glr + 0.7152 * _glg + 0.0722 * _glb;
             ratioBg = lum > this.bgLum ? (lum + 0.05) / (this.bgLum + 0.05) : (this.bgLum + 0.05) / (lum + 0.05);
@@ -400,8 +418,8 @@ export class ThemeTransformer {
         let lum = relativeLuminance(rgba[0], rgba[1], rgba[2]);
         let ratioBg = lumRatio(lum, this.bgLum);
         let ratioElev = lumRatio(lum, elevLum);
-        for (let iter = 0; iter < 7 && (ratioBg < this.minTextContrast || ratioElev < minElev) && outL < 0.97; iter++) {
-          outL = Math.min(0.97, outL + 0.04);
+        for (let iter = 0; iter < 12 && (ratioBg < this.minTextContrast || ratioElev < minElev) && outL < 0.98; iter++) {
+          outL = Math.min(0.98, outL + 0.04);
           rgba = this._applyPostFilter(oklabToRgba255Gamut(outL, outA, outB, outAlpha));
           lum = relativeLuminance(rgba[0], rgba[1], rgba[2]);
           ratioBg = lumRatio(lum, this.bgLum);
@@ -515,7 +533,15 @@ export class ThemeTransformer {
   transformCss(rawColor, role) {
     const rMap = this._getRoleCache(role);
     const hit = rMap.get(rawColor);
-    if (hit !== undefined) return hit;
+    if (hit !== undefined) {
+      // Refresh LRU recency for hot BG/TEXT hits only when the cache is near full, so
+      // repeated lookups keep them at the back of the Map and out of the eviction front.
+      if (this._cacheSize >= MAX_CACHE && (role === ROLE.BG || role === ROLE.TEXT)) {
+        rMap.delete(rawColor);
+        rMap.set(rawColor, hit);
+      }
+      return hit;
+    }
 
     const parsed = parseColor(rawColor);
     if (!parsed) return null;

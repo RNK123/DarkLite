@@ -58,6 +58,9 @@ import { extractBgImageValue, resolveCssUrls } from './sheet-url.js';
 import { stripPrintFromMedia, TEXT_GRADIENT_SEL_RE } from './sheet-decl-helpers.js';
 import { createRuleCoalescer, isUnsafeCoalesceSelector } from './sheet-coalesce.js';
 
+const _textRoleCtx = { swatchKind: 0, isTextClip: false, isMaskIconRule: false, isThinBarRule: false, isSmallIconBox: false, isPartialIconBorder: false, hasLightSvgStrokeHalo: false, isSvgBgFillSel: false, gFlags: 0, isCssText: true };
+const _textBorderScratch = [null, null, null, null];
+
 const NOOP_RESET_RE = /\b(?:transparent|none|initial|currentcolor)\b/i;
 const BORDER_DOUBLE_RE = /\bdouble\b/i;
 const BORDER_TRANSP_RE = /\btransparent\b/i;
@@ -245,10 +248,11 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         rawFillVal = v;
       } else if (p === 'background-color') {
         ruleBgRaw = v.trim().toLowerCase();
+        hasOwnBgOrColor = true;
       } else if (p === 'background' && !ruleBgRaw) {
         const tv = v.trim();
         if (tv && tv.indexOf('url(') === -1 && tv.indexOf('gradient(') === -1) ruleBgRaw = tv.toLowerCase();
-      } else if (p === 'background-color' || p === 'color') {
+      } else if (p === 'color') {
         hasOwnBgOrColor = true;
       } else if (BORDER_SIDE_ALL_PROPS.has(p)) {
         if (BORDER_DOUBLE_RE.test(v)) hasDoubleBorder = true;
@@ -279,10 +283,19 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     const isPartialIconBorder = !isTriangleRule && isSmallIconBox && solidBorderSides >= 1 && (solidBorderSides <= 2 || hasDoubleBorder);
     const hasAnyBorderOrNonCard = hasFullBorderDecl || solidBorderSides >= 1 || isNonCardShadowSelector(fullSel);
     const needsRoleCtx = swatchKind === 2 || isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasSvgPaint;
-    const roleCtx = needsRoleCtx ? {
-      swatchKind, isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
-      hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: true,
-    } : null;
+    let roleCtx = null;
+    if (needsRoleCtx) {
+      _textRoleCtx.swatchKind = swatchKind;
+      _textRoleCtx.isTextClip = isTextClip;
+      _textRoleCtx.isMaskIconRule = isMaskIconRule;
+      _textRoleCtx.isThinBarRule = isThinBarRule;
+      _textRoleCtx.isSmallIconBox = isSmallIconBox;
+      _textRoleCtx.isPartialIconBorder = isPartialIconBorder;
+      _textRoleCtx.hasLightSvgStrokeHalo = hasLightSvgStrokeHalo;
+      _textRoleCtx.isSvgBgFillSel = isSvgBgFillSel;
+      _textRoleCtx.gFlags = gFlags;
+      roleCtx = _textRoleCtx;
+    }
     let shadowOpts = opts;
     if (isThinBarRule || hasAnyBorderOrNonCard) {
       if (!complexShadowOpts) {
@@ -297,7 +310,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
 
     let body = '';
     let emittedBgShorthand = false;
-    const b = [null, null, null, null];
+    const b = _textBorderScratch;
+    b[0] = b[1] = b[2] = b[3] = null;
     for (let i = 0; i < nDecls; i++) {
       const [prop, val, imp] = decls[i];
       if (prop === 'background-clip' || prop === '-webkit-background-clip' || prop === 'paint-order' || prop === '_mask-icon') continue;
@@ -534,6 +548,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         const sm = rest.match(/^supports\(\s*/i);
         if (sm) {
+          const prevLen = rest.length;
           let depth = 1, si = sm[0].length;
           while (si < rest.length && depth > 0) {
             const sc = rest.charCodeAt(si);
@@ -544,7 +559,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           const sup = rest.slice(sm[0].length, si - 1).trim();
           if (sup) wrappers.push(`@supports (${sup})`);
           rest = rest.slice(si).trim();
-          matchedCond = true;
+          if (rest.length < prevLen) matchedCond = true;
         }
       }
       if (rest) {

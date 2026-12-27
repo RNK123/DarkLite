@@ -3,6 +3,14 @@
 import { parseColor, splitWhitespaceTopLevel, findMatchingParen } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 
+const GRAD_URL_HINT_RE = /gradient\(|url\(/i;
+const STRIPED_LINEAR_GRAD_RE = /(?:repeating-)?linear-gradient\(/i;
+const STRIPED_TRANSP_RE = /\btransparent\b/i;
+const STRIPED_URL_RE = /\burl\(/i;
+const STRIPED_COLOR_TOKEN_RE = /#[0-9a-f]{3,8}\b|\brgba?\([^)]+\)|\bblack\b/gi;
+const SPACE_ALPHA_FN_RE = /^(rgba?|hsla?|oklch|oklab|lab|lch|hwb)\(([^/]+)\/\s*.+\)$/i;
+const SVG_DATA_URI_RE = /data:image\/svg\+xml/i;
+
 export function getSelectorSubject(s) {
   let start = 0, depth = 0;
   for (let j = 0; j < s.length; j++) {
@@ -30,7 +38,7 @@ export function isDarkMaskOrBarColor(val, maxLum = 0.18) {
   const trimmed = val.trim();
   const direct = parseColor(trimmed);
   if (direct) return isDarkParsedColor(direct, maxLum, 44);
-  if (trimmed.indexOf(' ') !== -1 && !/gradient\(|url\(/i.test(trimmed)) {
+  if (trimmed.indexOf(' ') !== -1 && !GRAD_URL_HINT_RE.test(trimmed)) {
     const toks = splitWhitespaceTopLevel(trimmed);
     for (let i = 0; i < toks.length; i++) {
       if (isDarkParsedColor(parseColor(toks[i]), maxLum, 44)) return true;
@@ -40,10 +48,10 @@ export function isDarkMaskOrBarColor(val, maxLum = 0.18) {
 }
 
 export function isDarkStripedGradientIcon(val) {
-  if (!/(?:repeating-)?linear-gradient\(/i.test(val) || !/\btransparent\b/i.test(val) || /\burl\(/i.test(val)) {
+  if (!STRIPED_LINEAR_GRAD_RE.test(val) || !STRIPED_TRANSP_RE.test(val) || STRIPED_URL_RE.test(val)) {
     return false;
   }
-  const matches = val.match(/#[0-9a-f]{3,8}\b|\brgba?\([^)]+\)|\bblack\b/gi);
+  const matches = val.match(STRIPED_COLOR_TOKEN_RE);
   if (!matches) return false;
   let hasDark = false;
   for (let i = 0; i < matches.length; i++) {
@@ -61,7 +69,7 @@ export function isDarkOpaqueInk(val) {
   const trimmed = val.trim();
   let p = parseColor(trimmed);
   if (!p && trimmed.indexOf('(') !== -1) {
-    const m = trimmed.match(/^(rgba?|hsla?|oklch|oklab|lab|lch|hwb)\(([^/]+)\/\s*.+\)$/i);
+    const m = trimmed.match(SPACE_ALPHA_FN_RE);
     if (m && m[2].indexOf('var(') === -1) p = parseColor(`${m[1]}(${m[2].trim()})`);
   }
   return isDarkParsedColor(p, 0.14, 36);
@@ -83,7 +91,7 @@ const DEAD_IE_MEDIA_RE = /(?:0\\0|\\0(?![0-9a-f]))/i;
 export const TEXT_GRADIENT_SEL_RE = /(?:^|[._-])(?:text-gradient|gradient-text|bg-clip-text)(?:$|[._\s,:[\]-])/i;
 
 export function hasOversizedSvgDataUri(val) {
-  return val.length > 8192 && (val.indexOf('data:image/svg+xml') !== -1 || /data:image\/svg\+xml/i.test(val));
+  return val.length > 8192 && (val.indexOf('data:image/svg+xml') !== -1 || SVG_DATA_URI_RE.test(val));
 }
 
 /**

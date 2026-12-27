@@ -351,11 +351,13 @@ const BLACK_MATERIAL_ICON_URL_RE = /(?:url\(\s*|image-set\(\s*)["']?[^"')]*?(?:_
 const RESET_MATERIAL_ICON_URL_RE = /(?:url\(\s*|image-set\(\s*)["']?[^"')]*?(?:_[a-z0-9]+_\d+dp|gstatic\.com\/[^"')]*\/icons\/[^"')]+|\/(?:ic_)?[a-z0-9_-]+_white)(?:_[123]x)?\.(?:png|svg)(?:[?#][^"')]*)?["']?/i;
 const MATERIAL_ICON_INVERT_FILTER = 'invert(0.9) hue-rotate(180deg) brightness(1.08)';
 const NON_ICON_FORM_SEL_RE = /(?:^|[\s>+~,(])(?:select|input|textarea|option|form|fieldset|table|body|html)(?:$|[\s.#:\[>+~),])|(?:select|input|textarea|combobox|dropdown|searchbox|textbox)/i;
+const PSEUDO_ELEM_RE = /::?(?:before|after)\b/i; const BORDER_WIDTH_TOKEN_RE = /(?:^|\s)(\d*\.?\d+)(px|rem|em)\b/i;
+const INSET_ONLY_RE = /^\s*inset\b/i; const GRAD_HEX_COLOR_RE = /#(?:[0-9a-f]{4}|[0-9a-f]{8})(?![0-9a-f])/i;
 
 export function shouldSkipMaterialIconFilter(selector, hasOwnBgOrColor = false) {
   if (!selector) return hasOwnBgOrColor;
   // Pseudo-elements (`::before`, `::after`) are standalone icon layers and safe to invert
-  if (/::?(?:before|after)\b/i.test(selector)) return false;
+  if (PSEUDO_ELEM_RE.test(selector)) return false;
   if (hasOwnBgOrColor) return true;
   return NON_ICON_FORM_SEL_RE.test(selector);
 }
@@ -468,7 +470,7 @@ export function rewriteTriangleBorderVal(val, transformer, onVarUse, opts) {
 }
 
 export function hasThickOrMissingBorderWidth(val) {
-  const m = val.match(/(?:^|\s)(\d*\.?\d+)(px|rem|em)\b/i);
+  const m = val.match(BORDER_WIDTH_TOKEN_RE);
   if (!m) return true;
   const n = parseFloat(m[1]);
   return m[2].toLowerCase() === 'px' ? n >= 4 : n >= 0.25;
@@ -504,7 +506,7 @@ export function isForcedColorsOnlyMedia(mediaText) {
 
 export function hasElevatedDropShadow(val) {
   if (!val || val === 'none' || val === 'initial' || val === 'inherit' || val === 'unset') return false;
-  if (/^\s*inset\b/i.test(val) && val.indexOf(',') === -1) return false;
+  if (INSET_ONLY_RE.test(val) && val.indexOf(',') === -1) return false;
   ELEV_SHADOW_RE.lastIndex = 0;
   let m;
   while ((m = ELEV_SHADOW_RE.exec(val)) !== null) {
@@ -791,7 +793,7 @@ export function rewriteDeclaration(prop, val, important, transformer, onVarUse, 
       } else if (isSingleGradient(tv)) {
         emitProp = 'background-image';
         const ltv = tv.toLowerCase();
-        if (capturedUses || roleOverride !== 0 || ltv.indexOf('transparent') !== -1 || ltv.indexOf('rgba(') !== -1 || ltv.indexOf('hsla(') !== -1 || ltv.indexOf('/') !== -1 || ltv.indexOf('var(') !== -1 || ltv.indexOf('color-mix(') !== -1 || /#(?:[0-9a-f]{4}|[0-9a-f]{8})(?![0-9a-f])/i.test(ltv)) {
+        if (capturedUses || roleOverride !== 0 || ltv.indexOf('transparent') !== -1 || ltv.indexOf('rgba(') !== -1 || ltv.indexOf('hsla(') !== -1 || ltv.indexOf('/') !== -1 || ltv.indexOf('var(') !== -1 || ltv.indexOf('color-mix(') !== -1 || GRAD_HEX_COLOR_RE.test(ltv)) {
           cacheTag = 4;
         }
       }

@@ -261,6 +261,7 @@ function compileCssomStyleDecl(style, selector, wrappers, sheetId, transformer, 
 
 const EMPTY_WRAPPERS = [];
 let _cssomShadowBase = null, _cssomShadowScratch = null, _cssomBgImgBase = null, _cssomBgImgScratch = null;
+const _cssomRoleCtx = { swatchKind: 0, isTextClip: false, isMaskIconRule: false, isThinBarRule: false, isSmallIconBox: false, isPartialIconBorder: false, hasLightSvgStrokeHalo: false, isSvgBgFillSel: false, gFlags: 0, isCssText: false }; const _cssomBorderScratch = [null, null, null, null];
 
 function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer, varGraph, onVarUse, opts, seen, stats, nMatched, flags, matchedProps, startIdx = 0, initBody = '', initSawBgColorInitial = false, initBgColorImp = false, baseHref = '', rawSel = selector, isNested = false, swatchKind = 0) {
   const hasBgColorProp = !!(flags & F_BG_COLOR);
@@ -370,10 +371,10 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   }
 
   const needsRoleCtx = swatchKind === 2 || isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasStroke || hasFill;
-  const roleCtx = needsRoleCtx ? {
-    swatchKind, isTextClip, isMaskIconRule, isThinBarRule, isSmallIconBox, isPartialIconBorder,
-    hasLightSvgStrokeHalo, isSvgBgFillSel, gFlags, isCssText: false,
-  } : null;
+  const roleCtx = needsRoleCtx ? _cssomRoleCtx : null;
+  if (needsRoleCtx) {
+    roleCtx.swatchKind = swatchKind; roleCtx.isTextClip = isTextClip; roleCtx.isMaskIconRule = isMaskIconRule; roleCtx.isThinBarRule = isThinBarRule; roleCtx.isSmallIconBox = isSmallIconBox; roleCtx.isPartialIconBorder = isPartialIconBorder; roleCtx.hasLightSvgStrokeHalo = hasLightSvgStrokeHalo; roleCtx.isSvgBgFillSel = isSvgBgFillSel; roleCtx.gFlags = gFlags;
+  }
   const skipShadowRim = hasAnySolidBorder || (hasShadow && isNonCardShadowSelector(selector));
   let shadowOpts = opts;
   if (hasShadow && (isThinBarRule || skipShadowRim)) {
@@ -405,7 +406,7 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   let emittedBgImageNone = false;
   let bgColorImp = initBgColorImp;
   let bgImgImp = false;
-  const b = hasBorderColor ? [null, null, null, null] : null;
+  const b = hasBorderColor ? (_cssomBorderScratch[0] = _cssomBorderScratch[1] = _cssomBorderScratch[2] = _cssomBorderScratch[3] = null, _cssomBorderScratch) : null;
 
   for (let i = startIdx; i < nMatched; i++) {
     const prop = matchedProps[i];

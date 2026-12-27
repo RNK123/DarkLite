@@ -621,7 +621,7 @@ function rewriteBoxShadowInternal(trimmed, transformer, onVarUse, opts, thinBarS
   let hasReset = false;
   const state = { hasElevatedDrop: false, hasRing: false };
   const out = new Array(layers.length);
-  const layerOpts = opts ? { ...opts, _shadowColorTransform: null } : { _shadowColorTransform: null };
+  const layerOpts = opts ? (opts === _layerOptsBase ? _layerOptsCache : (_layerOptsBase = opts, _layerOptsCache = { ...opts, _shadowColorTransform: null })) : LAYER_SHADOW_OPTS;
   for (let i = 0; i < layers.length; i++) {
     const layer = layers[i];
     layerOpts._shadowColorTransform = makeBoxShadowColorTransform(layer, thinBarShadow, state);
@@ -671,9 +671,7 @@ export function rewriteTextShadow(raw, transformer, onVarUse = null, opts = null
     const hit = tsBucket.get(trimmed);
     if (hit !== undefined) return hit;
   }
-  const tsOpts = opts
-    ? { ...opts, _isTextShadow: true, _shadowColorTransform: transformTextShadowColor }
-    : { _isTextShadow: true, _shadowColorTransform: transformTextShadowColor };
+  const tsOpts = opts ? (opts === _tsOptsBase ? _tsOptsCache : (_tsOptsBase = opts, _tsOptsCache = { ...opts, _isTextShadow: true, _shadowColorTransform: transformTextShadowColor })) : TS_BASE_OPTS;
   const res = rewriteCssValue(trimmed, ROLE.SHADOW, transformer, onVarUse, tsOpts);
   if (tsBucket) memoStore(tsBucket, trimmed, res);
   return res;
@@ -796,6 +794,10 @@ export function rewriteScrollbarColor(raw, transformer, onVarUse, opts) {
 const SHADOW_PROP_OPTS = { _hasSolidBorder: true };
 let _lastShadowBaseOpts = null;
 let _lastShadowPropOpts = null;
+const LAYER_SHADOW_OPTS = { _shadowColorTransform: null };
+let _layerOptsBase = null, _layerOptsCache = null;
+const TS_BASE_OPTS = { _isTextShadow: true, _shadowColorTransform: transformTextShadowColor };
+let _tsOptsBase = null, _tsOptsCache = null;
 export function transformCustomPropValue(raw, role, transformer, onVarUse = null, opts = null) {
   const trimmed = raw.trim();
   if (!trimmed) return null;

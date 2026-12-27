@@ -4,6 +4,7 @@
 import { ROLE } from './constants.js';
 import /*@lazy*/ { compileCssText } from './sheet-text.js';
 import { resolveEarliestLayerName } from './engine-sheets.js';
+import { isAcceptableCssContentType, isHtmlPayload, isNonCssMarkup } from './css-fetch-guard.js';
 import {
   FONT_ONLY_CSS_RE,
   SKIP_PROBE_WAIT_RE,
@@ -56,7 +57,7 @@ export const remoteMethods = {
   },
 
   _setRemoteRawCache(url, css) {
-    if (!url || typeof css !== 'string') return;
+    if (!url || typeof css !== 'string' || isNonCssMarkup(css)) return;
     if (this.remoteRawCache.size === 0) this._remoteRawBytes = 0;
     else if (this._remoteRawBytes === undefined) {
       let sum = 0;
@@ -551,13 +552,21 @@ export const remoteMethods = {
     }
   },
 
-  _compileRemoteRawIntoEntry(entry, url, raw, expectedHash) {
+  _compileRemoteRawIntoEntry(entry, url, raw, expectedHash, compileOpts = null) {
+    if (typeof raw !== 'string' || !raw || isNonCssMarkup(raw)) return false;
+    const preserveExisting = !!(compileOpts && compileOpts.preserveExisting);
+    const skipBgCache = !!(compileOpts && compileOpts.skipBgCache);
+    if (preserveExisting && (entry.ruleCount || 0) > 0 && raw.indexOf('{') === -1) return false;
+    const prevCssBytes = entry.cssBytes || 0;
+    const prevVarDefs = (preserveExisting && this.varGraph && typeof this.varGraph.exportSheetDefs === 'function')
+      ? this.varGraph.exportSheetDefs(entry.id)
+      : null;
+    if (preserveExisting && this.varGraph && typeof this.varGraph.clearSheet === 'function') {
+      this.varGraph.clearSheet(entry.id);
+    }
     const { hasPriorDelta, opts } = this._makeRemoteCompileOpts(entry);
     const prevVarSeq = this.varGraph._seq;
     const res = compileCssText(raw, entry.id, this.transformer, this.varGraph, opts, url, null);
-    if (this.inlineEngine && (raw.indexOf('url(') !== -1 || raw.indexOf('URL(') !== -1)) {
-      this.inlineEngine.hasCssBgUrl = true;
-    }
     const sheetMedia = entry.src.media ? entry.src.media.mediaText : '';
     let css = res.css;
     if (css && sheetMedia && sheetMedia !== 'all' && sheetMedia !== 'screen') {
@@ -566,6 +575,21 @@ export const remoteMethods = {
     // Only mark `hasVars` when this sheet ACTUALLY defined color custom properties in `varGraph`
     // (NEVER `raw.includes('--')`, which falsely matched CSS comments `/* ---- */` and `--spacing-*`!)
     const hasVars = this.varGraph._seq > prevVarSeq;
+    const preFlushCss = (!css && hasVars && !this._lastVarGraphCss && entry.cachedVarFallback)
+      ? entry.cachedVarFallback
+      : css;
+    if (preserveExisting && prevCssBytes > 0 && !preFlushCss && !hasVars) {
+      if (this.varGraph && typeof this.varGraph.clearSheet === 'function') {
+        this.varGraph.clearSheet(entry.id);
+        if (prevVarDefs && typeof this.varGraph.importSheetDefs === 'function') {
+          this.varGraph.importSheetDefs(entry.id, prevVarDefs);
+        }
+      }
+      return false;
+    }
+    if (this.inlineEngine && (raw.indexOf('url(') !== -1 || raw.indexOf('URL(') !== -1)) {
+      this.inlineEngine.hasCssBgUrl = true;
+    }
     entry.hasVars = hasVars;
     entry.cached = !!entry._sessionHitRefresh;
     entry._sessionHitRefresh = false;
@@ -587,7 +611,7 @@ export const remoteMethods = {
     // Cache compiled delta CSS in background worker when sheet declares no cross-sheet vars.
     // Prefix with '\x01' when compiled with `hasPriorDelta === true` (all seen.* = true) so
     // cached CSS is 100% sound to reuse on Sheet #2+ across tabs and reloads!
-    if (this.cacheCompiledCss && !hasVars && !this._forcedColors && !this.isSubframe) {
+    if (this.cacheCompiledCss && !skipBgCache && !hasVars && !this._forcedColors && !this.isSubframe) {
       try { this.cacheCompiledCss(url, expectedHash, hasPriorDelta ? '\x01' + css : css); } catch {}
     }
     if (res.crossOriginImports.length > 0) {
@@ -599,6 +623,7 @@ export const remoteMethods = {
     }
     if (hasVars) entry._persistedVarLen = persistVarCss.length;
     this._writeSessionRemoteDelta(url, expectedHash, css, persistVarCss, hasVars);
+    return true;
   },
 
   _recordRemoteFailure(url, cause) {
@@ -607,8 +632,10 @@ export const remoteMethods = {
     if (this.remoteFailureReasons && cause) this.remoteFailureReasons.set(url, cause);
   },
 
-  async _fetchAndCompileRemote(entry, url, useVeil = false) {
+  async _fetchAndCompileRemote(entry, url, useVeil = false, remoteOpts = null) {
     const expectedHash = this.themeHash;
+    const preserveExisting = !!(remoteOpts && remoteOpts.preserveExisting);
+    const sameOrigin = !!(remoteOpts && remoteOpts.sameOrigin) || (!entry.crossOrigin && !this._isCrossOriginHref(url));
     const opKey = expectedHash + '|' + url;
     if (this.remoteOpInFlight && this.remoteOpInFlight.has(opKey)) {
       await this.remoteOpInFlight.get(opKey);
@@ -645,7 +672,7 @@ export const remoteMethods = {
           try {
             const awaited = await this.remoteInFlight.get(url);
             precompiled = this._takeRemoteCompiled(url, expectedHash, hasPriorDelta);
-            if (precompiled === null && typeof awaited === 'string') raw = awaited;
+            if (precompiled === null && typeof awaited === 'string' && !isNonCssMarkup(awaited)) raw = awaited;
           } catch {
             failureCause = 'fetch-error';
           }
@@ -653,21 +680,28 @@ export const remoteMethods = {
 
         if (precompiled === null && raw === undefined && this.fetchCss) {
           try {
-            const resp = await this.fetchCss(url, expectedHash);
+            const resp = await this.fetchCss(url, expectedHash, sameOrigin ? { sameOrigin: true } : undefined);
             if (resp) {
-              if (resp.compiledCss !== undefined && resp.hasVars === false) {
+              if (typeof resp.compiledCss === 'string' && !isHtmlPayload(resp.compiledCss) && resp.hasVars === false) {
                 this._setRemoteCompiledCache(url, expectedHash, resp.compiledCss, false);
                 if (!this._forcedColors && !this.isSubframe) {
                   const rawC = resp.compiledCss;
-                  const isAllSeen = typeof rawC === 'string' && rawC.length > 0 && rawC.charCodeAt(0) === 1;
+                  const isAllSeen = rawC.length > 0 && rawC.charCodeAt(0) === 1;
                   if (isAllSeen || !hasPriorDelta) {
-                    precompiled = isAllSeen ? rawC.slice(1) : rawC;
+                    const candidate = isAllSeen ? rawC.slice(1) : rawC;
+                    if (!(preserveExisting && entry.cssBytes > 0 && !candidate)) {
+                      precompiled = candidate;
+                    }
                   }
                 }
               }
               if (typeof resp.css === 'string') {
-                raw = resp.css;
-                this._setRemoteRawCache(url, raw);
+                if (!isNonCssMarkup(resp.css)) {
+                  raw = resp.css;
+                  this._setRemoteRawCache(url, raw);
+                } else {
+                  failureCause = 'invalid-css';
+                }
               }
             }
           } catch {
@@ -677,10 +711,20 @@ export const remoteMethods = {
 
         if (raw === undefined && precompiled === null) {
           try {
-            const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+            const r = await fetch(url, sameOrigin ? { credentials: 'same-origin', cache: 'force-cache' } : { mode: 'cors', credentials: 'omit' });
             if (r.ok) {
-              raw = await r.text();
-              this._setRemoteRawCache(url, raw);
+              const ct = r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-type') || '' : '';
+              if (isAcceptableCssContentType(ct)) {
+                const txt = await r.text();
+                if (!isNonCssMarkup(txt)) {
+                  raw = txt;
+                  this._setRemoteRawCache(url, raw);
+                } else {
+                  failureCause = 'invalid-css';
+                }
+              } else {
+                failureCause = 'invalid-css';
+              }
             } else {
               failureCause = r.status >= 400 && r.status < 500 ? 'http-4xx' : 'fetch-error';
             }
@@ -698,7 +742,8 @@ export const remoteMethods = {
         if (!this.sheetEntries.has(entry.src)) return;
 
         const t0 = performance.now();
-        if (precompiled !== null) {
+        let applied = false;
+        if (precompiled !== null && !(preserveExisting && entry.cssBytes > 0 && !precompiled)) {
           if (precompiled) this._registerCachedShadowUses(precompiled);
           entry.cssBytes = precompiled.length;
           entry.css = (this.useAdopted && precompiled.length > 16384) ? '' : precompiled;
@@ -713,11 +758,17 @@ export const remoteMethods = {
           if (!this._readSessionRemoteDelta(url, expectedHash)) {
             this._writeSessionRemoteDelta(url, expectedHash, precompiled, '', false);
           }
-        } else if (typeof raw === 'string' && raw.length > 0) {
-          this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash);
-        } else {
-          this.metrics.sheetsFailed += 1;
+          applied = true;
+        } else if (typeof raw === 'string' && raw.length > 0 && !isNonCssMarkup(raw)) {
+          applied = this._compileRemoteRawIntoEntry(entry, url, raw, expectedHash, {
+            preserveExisting,
+            skipBgCache: sameOrigin && preserveExisting,
+          });
+        }
+        if (!applied) {
+          if (!preserveExisting) this.metrics.sheetsFailed += 1;
           this._recordRemoteFailure(url, failureCause || 'invalid-css');
+          if (preserveExisting) return;
         }
 
         this._flushVarSheet();
@@ -755,31 +806,43 @@ export const remoteMethods = {
     if (this.remoteInFlight.has(url)) return this.remoteInFlight.get(url);
 
     const expectedHash = this.themeHash;
+    const sameOrigin = !this._isCrossOriginHref(url);
     const p = (async () => {
       let cause = 'fetch-error';
       try {
         if (this.fetchCss) {
-          const resp = await this.fetchCss(url, expectedHash);
+          const resp = await this.fetchCss(url, expectedHash, sameOrigin ? { sameOrigin: true } : undefined);
           if (resp) {
-            if (resp.compiledCss !== undefined && resp.hasVars === false) {
+            if (typeof resp.compiledCss === 'string' && !isHtmlPayload(resp.compiledCss) && resp.hasVars === false) {
               this._setRemoteCompiledCache(url, expectedHash, resp.compiledCss, false);
             }
             if (typeof resp.css === 'string') {
-              this._setRemoteRawCache(url, resp.css);
-              return resp.css;
-            }
-            if (resp.compiledCss !== undefined && resp.hasVars === false) {
+              if (!isHtmlPayload(resp.css) && !isNonCssMarkup(resp.css)) {
+                this._setRemoteRawCache(url, resp.css);
+                return resp.css;
+              }
+              cause = 'invalid-css';
+            } else if (resp.compiledCss !== undefined && resp.hasVars === false && !isHtmlPayload(resp.compiledCss)) {
               return '';
+            } else {
+              cause = 'invalid-css';
             }
           }
         }
-        const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+        const r = await fetch(url, sameOrigin ? { credentials: 'same-origin', cache: 'force-cache' } : { mode: 'cors', credentials: 'omit' });
         if (r.ok) {
-          const txt = await r.text();
-          this._setRemoteRawCache(url, txt);
-          return txt;
+          const ct = r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-type') || '' : '';
+          if (isAcceptableCssContentType(ct)) {
+            const txt = await r.text();
+            if (!isNonCssMarkup(txt)) {
+              this._setRemoteRawCache(url, txt);
+              return txt;
+            }
+          }
+          cause = 'invalid-css';
+        } else {
+          cause = r.status >= 400 && r.status < 500 ? 'http-4xx' : 'fetch-error';
         }
-        cause = r.status >= 400 && r.status < 500 ? 'http-4xx' : 'fetch-error';
       } catch {
         cause = 'cors';
       }

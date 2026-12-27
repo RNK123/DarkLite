@@ -1,6 +1,9 @@
-const PERSIST_CSS_CACHE_NAME = 'darklite-css-v1';
+import { isAcceptableCssContentType, isHtmlPayload } from '../core/css-fetch-guard.js';
+
+const PERSIST_CSS_CACHE_NAME = 'darklite-css-v2';
 const PERSIST_IMG_CACHE_NAME = 'darklite-img-v1';
 const PERSIST_LEGACY_CACHE_NAME = 'darklite-cache-v1';
+const PERSIST_LEGACY_CSS_CACHE_NAME = 'darklite-css-v1';
 const PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PERSIST_CSS_MAX_ENTRIES = 260;
 const PERSIST_IMG_MAX_ENTRIES = 200;
@@ -19,6 +22,16 @@ const inFlightFetches = new Map(); // url -> Promise<string|null>
 
 const persistCachePromises = { css: null, img: null };
 const persistWriteCounters = { css: 0, img: 0 };
+let legacyPurgeDone = false;
+
+async function purgeLegacyPersistCaches() {
+  if (legacyPurgeDone) return;
+  legacyPurgeDone = true;
+  if (typeof caches === 'undefined' || !caches || typeof caches.delete !== 'function') return;
+  try {
+    await Promise.all([PERSIST_LEGACY_CACHE_NAME, PERSIST_LEGACY_CSS_CACHE_NAME].map((n) => caches.delete(n).catch(() => {})));
+  } catch {}
+}
 
 function persistBucketForKind(kind) {
   return kind === 'img' ? 'img' : 'css';
@@ -26,6 +39,7 @@ function persistBucketForKind(kind) {
 
 function openPersistCache(bucket) {
   if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') return Promise.resolve(null);
+  if (bucket !== 'img' && !legacyPurgeDone) purgeLegacyPersistCaches();
   const name = bucket === 'img' ? PERSIST_IMG_CACHE_NAME : PERSIST_CSS_CACHE_NAME;
   if (!persistCachePromises[bucket]) {
     persistCachePromises[bucket] = caches.open(name).catch(() => {
@@ -111,11 +125,12 @@ async function persistClear() {
   persistCachePromises.css = persistCachePromises.img = null;
   if (typeof caches === 'undefined' || !caches || typeof caches.delete !== 'function') return;
   try {
-    await Promise.all([PERSIST_CSS_CACHE_NAME, PERSIST_IMG_CACHE_NAME, PERSIST_LEGACY_CACHE_NAME].map((n) => caches.delete(n).catch(() => {})));
+    await Promise.all([PERSIST_CSS_CACHE_NAME, PERSIST_IMG_CACHE_NAME, PERSIST_LEGACY_CACHE_NAME, PERSIST_LEGACY_CSS_CACHE_NAME].map((n) => caches.delete(n).catch(() => {})));
   } catch {} finally { persistCachePromises.css = persistCachePromises.img = null; }
 }
 
 function putRawCache(url, css, writePersist = true) {
+  if (typeof css !== 'string' || isHtmlPayload(css)) return;
   const bytes = css.length * 2;
   if (bytes > MAX_SINGLE_SHEET_BYTES) return;
   if (rawCache.has(url)) {
@@ -152,7 +167,7 @@ function lruPut(map, max, key, val) {
 }
 
 function putCompiledCache(key, css, writePersist = true) {
-  if (css.length > 2 * 1024 * 1024) return;
+  if (typeof css !== 'string' || css.length > 2 * 1024 * 1024 || isHtmlPayload(css)) return;
   lruPut(compiledCache, MAX_COMPILED_ENTRIES, key, css);
   if (writePersist) persistPut('compiled', key, css);
 }
@@ -174,7 +189,7 @@ async function fetchRemoteCss(url, skipPersist = false) {
     try {
       if (!skipPersist) {
         const persisted = await persistGet('raw', url);
-        if (persisted !== null) {
+        if (persisted !== null && !isHtmlPayload(persisted)) {
           putRawCache(url, persisted, false);
           return persisted;
         }
@@ -190,12 +205,13 @@ async function fetchRemoteCss(url, skipPersist = false) {
       if (!res.ok) return null;
       const cl = Number(res.headers.get('content-length') || 0);
       if (cl > MAX_SINGLE_SHEET_BYTES) return null;
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct && !ct.includes('css') && !ct.includes('text/') && !ct.includes('octet-stream') && !ct.includes('svg') && !ct.includes('xml')) {
+      const ct = res.headers.get('content-type') || '';
+      if (!isAcceptableCssContentType(ct)) {
         return null;
       }
       const text = await res.text();
       if (text.length * 2 > MAX_SINGLE_SHEET_BYTES) return null;
+      if (isHtmlPayload(text)) return null;
       putRawCache(url, text, true);
       return text;
     } catch {
@@ -216,14 +232,14 @@ async function resolveCssRequest(url, themeHash) {
     return { compiledCss: compiledL1, hasVars: compiledL1.charCodeAt(0) === 2 };
   }
   const compiledL2 = await persistGet('compiled', key);
-  if (compiledL2 !== null) {
+  if (compiledL2 !== null && !isHtmlPayload(compiledL2)) {
     putCompiledCache(key, compiledL2, false);
     return { compiledCss: compiledL2, hasVars: compiledL2.charCodeAt(0) === 2 };
   }
   const rawL1Entry = lruGet(rawCache, url);
   const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
   const rawL2 = rawL1 !== undefined ? rawL1 : await persistGet('raw', url);
-  if (rawL2 !== null) {
+  if (rawL2 !== null && !isHtmlPayload(rawL2)) {
     if (rawL1 === undefined) putRawCache(url, rawL2, false);
     return { css: rawL2 };
   }
@@ -242,4 +258,4 @@ export function clearL1Caches() {
   imgProbeCache.clear();
 }
 
-export { imgProbeCache, persistGet, persistPut, persistCount, persistClear, lruGet, putCompiledCache, putImgCache, fetchRemoteCss, resolveCssRequest };
+export { imgProbeCache, persistGet, persistPut, persistCount, persistClear, purgeLegacyPersistCaches, lruGet, putCompiledCache, putImgCache, fetchRemoteCss, resolveCssRequest };

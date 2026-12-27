@@ -5,6 +5,7 @@ import /*@lazy*/ { compileCssomSheet } from './sheet-engine.js';
 import /*@lazy*/ { compileCssText } from './sheet-text.js';
 import /*@lazy*/ { buildBaseCss, buildBasePaletteVarsCss, buildOverlayCss, hashString } from './sheet-base-css.js';
 import /*@lazy*/ { readSeenMask, applySeenMask } from './sheet-decl.js';
+import { isNonCssMarkup } from './css-fetch-guard.js';
 import {
   CURTAIN_ID,
   FONT_ONLY_CSS_RE,
@@ -671,9 +672,7 @@ export const sheetMethods = {
 
       // High-speed pure-JS streaming path for medium/large inline <style> sheets (>= 40 rules & >= 4 KB)
       // Small sheets (< 40 rules or < 4 KB) compile via direct CSSOM without initializing css-text-parser or hashing!
-      let res;
-      let usedText = false;
-      let usedRawText = '';
+      let res, usedText = false, usedRawText = '', scheduleLossyFallback = false;
       if (isStyleOwner && !forceFull && newLen >= 40) {
         if (!sheetMedia || sheetMedia === 'all' || sheetMedia === 'screen') {
           if (!styleTextChanged && entry._rethemePlan) {
@@ -723,12 +722,11 @@ export const sheetMethods = {
           } else if (src.href && !entry.lossyFallbackRequested && this.fetchCss) {
             entry.lossyFallbackRequested = true;
             const prefetchedRaw = this._getRemoteRawCache ? this._getRemoteRawCache(src.href) : this.remoteRawCache.get(src.href);
-            if (typeof prefetchedRaw === 'string' && prefetchedRaw.length > 0) {
-              this.varGraph.clearSheet(entry.id);
-              this._compileRemoteRawIntoEntry(entry, src.href, prefetchedRaw, this.themeHash);
-              return true;
+            if (typeof prefetchedRaw === 'string' && prefetchedRaw.length > 0 && !isNonCssMarkup(prefetchedRaw)) {
+              entry.ruleCount = newLen; entry.crossOrigin = false; entry.cssBytes = res.css.length;
+              if (this._compileRemoteRawIntoEntry(entry, src.href, prefetchedRaw, this.themeHash, { preserveExisting: true, skipBgCache: !this._isCrossOriginHref(src.href) })) return true;
             }
-            this._fetchAndCompileRemote(entry, src.href, false);
+            scheduleLossyFallback = true;
           }
         }
       }
@@ -747,6 +745,10 @@ export const sheetMethods = {
       entry.css = (this.useAdopted && res.css.length > 16384) ? '' : res.css;
       this._setEntryDelta(entry, res.css, 's');
       this._clearAppendSheet(entry);
+
+      if (scheduleLossyFallback) {
+        this._fetchAndCompileRemote(entry, src.href, false, { preserveExisting: true, sameOrigin: !this._isCrossOriginHref(src.href) });
+      }
 
       entry.emittedBgImgNone = !!(res.css && res.css.indexOf('background-image:none') !== -1);
       if (canLocalWrite && res.crossOriginImports.length === 0 && !(res.stats && res.stats.hasLossyShorthand)) {

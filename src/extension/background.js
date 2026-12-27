@@ -30,6 +30,7 @@ import {
   persistGet,
   persistCount,
   persistClear,
+  purgeLegacyPersistCaches,
   lruGet,
   putCompiledCache,
   putImgCache,
@@ -416,6 +417,7 @@ async function initBackground(hotInject = false) {
 
 api.runtime.onInstalled.addListener(async (details) => {
   if (details && details.reason === 'update') {
+    await purgeLegacyPersistCaches();
     await pruneBugInboxOnUpdate();
   }
   const cfg = await storageGet();

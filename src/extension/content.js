@@ -5,6 +5,7 @@ import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
 import { api, STORAGE_KEY, ND_STORE_KEY, storageGetKeys, storageSetObj, sendRuntimeMessage } from './storage.js';
 import { SUPPORTS_ADOPTED, acquireAdoptedLock, releaseAdoptedLock, sameSheet } from '../core/engine-sheet-utils.js';
 import /*@lazy*/ { toggleContextElementRule } from './content-context-rule.js';
+import { isAcceptableCssContentType, isHtmlPayload } from '../core/css-fetch-guard.js';
 
 const ND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ND_MAX_ENTRIES = 250;
@@ -231,17 +232,44 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     if (engine) return engine;
     ensureContextMenu();
     engine = new DarkLiteEngine({
-      fetchCss: async (url, themeHash) => {
+      fetchCss: async (url, themeHash, fetchOpts) => {
+        const sameOrigin = !!(fetchOpts && fetchOpts.sameOrigin);
+        if (sameOrigin) {
+          try {
+            const r = await fetch(url, { credentials: 'same-origin', cache: 'force-cache' });
+            if (r.ok) {
+              const ct = r.headers?.get('content-type') || '';
+              if (isAcceptableCssContentType(ct)) {
+                const css = await r.text();
+                if (css && css.length < 2500000 && !isHtmlPayload(css)) {
+                  return { css };
+                }
+              }
+            }
+          } catch {}
+        }
         const resp = await sendRuntimeMessage({ type: 'FETCH_CSS', url, themeHash });
-        if (resp && (typeof resp.css === 'string' || resp.compiledCss !== undefined)) return resp;
+        if (resp && (typeof resp.css === 'string' || resp.compiledCss !== undefined) &&
+            !(typeof resp.css === 'string' && isHtmlPayload(resp.css)) &&
+            !(typeof resp.compiledCss === 'string' && isHtmlPayload(resp.compiledCss))) {
+          return resp;
+        }
         // Fallback for CORS-enabled SVG/CSS assets if background worker filters content-type
-        try {
-          const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
-          if (r.ok) {
-            const css = await r.text();
-            if (css && css.length < 2500000) return { css };
-          }
-        } catch {}
+        if (!sameOrigin) {
+          try {
+            const originMatch = (new URL(url, location.href)).origin === location.origin;
+            const r = await fetch(url, originMatch ? { credentials: 'same-origin', cache: 'force-cache' } : { mode: 'cors', credentials: 'omit' });
+            if (r.ok) {
+              const ct = r.headers?.get('content-type') || '';
+              if (isAcceptableCssContentType(ct)) {
+                const css = await r.text();
+                if (css && css.length < 2500000 && !isHtmlPayload(css)) {
+                  return { css };
+                }
+              }
+            }
+          } catch {}
+        }
         return null;
       },
       cacheCompiledCss: (url, themeHash, compiledCss) => {

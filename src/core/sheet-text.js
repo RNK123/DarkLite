@@ -55,7 +55,7 @@ import {
   doesBorderMatchBg,
 } from './sheet-decl.js';
 import { extractBgImageValue, resolveCssUrls } from './sheet-url.js';
-import { stripPrintFromMedia, TEXT_GRADIENT_SEL_RE } from './sheet-decl-helpers.js';
+import { stripPrintFromMedia, TEXT_GRADIENT_SEL_RE, collectBorderedTokens, matchesBorderedToken } from './sheet-decl-helpers.js';
 import { createRuleCoalescer, isUnsafeCoalesceSelector } from './sheet-coalesce.js';
 
 const _textRoleCtx = { swatchKind: 0, isTextClip: false, isMaskIconRule: false, isThinBarRule: false, isSmallIconBox: false, isPartialIconBorder: false, hasLightSvgStrokeHalo: false, isSvgBgFillSel: false, gFlags: 0, isCssText: true };
@@ -94,6 +94,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     opts = opts ? { ...opts, varGraph } : { varGraph };
   }
   const seen = (opts && opts.seen) || { bg: false, bgImg: false, bgImgNone: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+  if (!seen._borderedTokens) seen._borderedTokens = new Set();
+  const borderedTokens = seen._borderedTokens;
   const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0 };
   const extraRules = [];
   let fastShadowOptsCache = null;
@@ -138,7 +140,16 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         if (hasWhiteBg && shadowVal && hasElevatedDropShadow(shadowVal)) elevateWhite = true;
       }
-      const skipFastShadowRim = (dFlags & DF_SHADOW) !== 0 && isNonCardShadowSelector(fullSel);
+      if ((dFlags & (DF_BORDER_FULL | DF_BORDER_SIDE)) !== 0) {
+        for (let i = 0; i < nDecls; i++) {
+          const p = decls[i][0], v = decls[i][1];
+          if ((p === 'border' || p === 'border-color' || BORDER_SIDE_ALL_PROPS.has(p)) && !BORDER_TRANSP_RE.test(v) && !ONLY_NONE_ZERO_RE.test(v) && !WORD_NONE_RE.test(v)) {
+            collectBorderedTokens(fullSel, borderedTokens); break;
+          }
+        }
+      }
+      const isFastShadowOnlyBordered = (dFlags & DF_SHADOW) !== 0 && !(dFlags & (DF_BG | DF_BG_IMG | DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR)) && matchesBorderedToken(fullSel, borderedTokens);
+      const skipFastShadowRim = (dFlags & DF_SHADOW) !== 0 && (isNonCardShadowSelector(fullSel) || isFastShadowOnlyBordered);
       const fastShadowOpts = skipFastShadowRim
         ? (fastShadowOptsCache || (fastShadowOptsCache = opts ? { ...opts, _hasSolidBorder: true } : { _hasSolidBorder: true }))
         : opts;
@@ -281,7 +292,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       (isZeroBox && solidBorderSides >= 1 && transpBorderSides >= 1) ||
       (solidBorderSides === 1 && transpBorderSides >= 2 && hasThickOrMissingBorderWidth(solidBorderVal));
     const isPartialIconBorder = !isTriangleRule && isSmallIconBox && solidBorderSides >= 1 && (solidBorderSides <= 2 || hasDoubleBorder);
-    const hasAnyBorderOrNonCard = hasFullBorderDecl || solidBorderSides >= 1 || isNonCardShadowSelector(fullSel);
+    if (hasFullBorderDecl || solidBorderSides >= 1) collectBorderedTokens(fullSel, borderedTokens);
+    const isShadowOnlyBorderedToken = (dFlags & DF_SHADOW) !== 0 && (solidBorderSides === 0 && !hasFullBorderDecl) && !(dFlags & (DF_BG | DF_BG_IMG)) && matchesBorderedToken(fullSel, borderedTokens);
+    const hasAnyBorderOrNonCard = hasFullBorderDecl || solidBorderSides >= 1 || isNonCardShadowSelector(fullSel) || isShadowOnlyBorderedToken;
     const needsRoleCtx = swatchKind === 2 || isTextClip || isMaskIconRule || isThinBarRule || isSmallIconBox || isPartialIconBorder || hasSvgPaint;
     let roleCtx = null;
     if (needsRoleCtx) {
@@ -417,6 +430,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     if (explicitBgClip && emittedBgShorthand) {
       const cImp = bgClipImp ? '!important' : '';
       body += `-webkit-background-clip:text${cImp};background-clip:text${cImp};`;
+    }
+    if (isTextClip && !(dFlags & (DF_BG | DF_BG_IMG)) && varGraph) {
+      if (varUseCb) varUseCb('--tw-gradient-stops', ROLE.TEXT);
+      body += '--_dl-b-tw-gradient-stops:var(--_dl-t-tw-gradient-stops, var(--tw-gradient-stops));';
     }
     bgLonghandsPool.clear();
     return body + flushBorderSides(b);
@@ -677,7 +694,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                 (!hit.sv || (!SVG_TEXT_HALO_SEL_RE.test(sel) && !SVG_BG_FILL_SEL_RE.test(sel))) &&
                 (!hit.gf || !isThinBarGeometry(hit.gf, sel)) &&
                 (!hit.bg || sel.length < 6 || ((!((sel.length >= 12 && sel.indexOf('-') !== -1) && TEXT_GRADIENT_SEL_RE.test(sel))) && !COLOR_SWATCH_HINT_RE.test(sel)))) {
-              if (!hit.nc || !isNonCardShadowSelector(sel)) {
+              if (!hit.nc || (!isNonCardShadowSelector(sel) && (!borderedTokens.size || !matchesBorderedToken(sel, borderedTokens)))) {
                 stats.totalRules++;
                 if (hit.u && onVarUse) {
                   for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
@@ -710,7 +727,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           (flatRes.dFlags & (DF_COLOR_SCHEME | DF_URL | DF_BLEND | DF_MASK)) === 0 &&
           ((flatRes.dFlags & (DF_STROKE | DF_FILL)) === 0 || (!SVG_TEXT_HALO_SEL_RE.test(sel) && !SVG_BG_FILL_SEL_RE.test(sel))) &&
           (!hasBg || sel.length < 6 || ((!((sel.length >= 12 && sel.indexOf('-') !== -1) && TEXT_GRADIENT_SEL_RE.test(sel))) && !COLOR_SWATCH_HINT_RE.test(sel))) &&
-          (!hasShadowOnly || !isNonCardShadowSelector(sel));
+          (!hasShadowOnly || (!isNonCardShadowSelector(sel) && (!borderedTokens.size || !matchesBorderedToken(sel, borderedTokens))));
         let body;
         if (canCacheBody) {
           if (sharedBodyCache.size >= 8192) {

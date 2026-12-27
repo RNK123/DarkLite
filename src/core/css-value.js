@@ -592,7 +592,7 @@ function makeBoxShadowColorTransform(layer, thinBarShadow = false, state = null)
     if (!channelsOnly && a <= 0.002) return 'transparent';
     const spreadCh = Math.max(r, g, b) - Math.min(r, g, b);
     const lum = relativeLuminance(r, g, b);
-    if (state && isElevatedDropGeo && lum < 0.55 && spreadCh <= 68 && (channelsOnly || a >= 0.04)) {
+    if (state && isElevatedDropGeo && lum < 0.55 && spreadCh <= 68 && (channelsOnly || a >= 0.08)) {
       state.hasElevatedDrop = true;
     }
     let outRgba;

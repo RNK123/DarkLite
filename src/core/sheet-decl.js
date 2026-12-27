@@ -6,7 +6,7 @@ import { parseColor, splitTopLevel, splitWhitespaceTopLevel, findMatchingParen }
 import { relativeLuminance } from './color-math.js';
 import { rewriteCssValue, rewriteScrollbarColor, rewriteTextShadow } from './css-value.js';
 import { BG_IMAGE_FN_RE } from './sheet-url.js';
-import { getSelectorSubject, isSingleGradient, isDarkMaskOrBarColor, isDarkStripedGradientIcon, isDarkOpaqueInk, isBorderColorDarkInk, hasOversizedSvgDataUri } from './sheet-decl-helpers.js';
+import { getSelectorSubject, isSingleGradient, isDarkMaskOrBarColor, isDarkStripedGradientIcon, isDarkOpaqueInk, isBorderColorDarkInk, hasOversizedSvgDataUri, isNonCardLandmarkSubject } from './sheet-decl-helpers.js';
 
 const SINGLE_DIM_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?$/i;
 
@@ -67,21 +67,17 @@ const TEXT_DEC_NON_COLOR_KW = new Set([
   'solid', 'double', 'dotted', 'dashed', 'wavy',
   'auto', 'from-font',
 ]);
-const NON_CARD_SHADOW_SEL_RE = /(?:^|[\s>+~,(])(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[>+~),\s])/i;
 const NON_CARD_SUBJECT_RE = /^(?:header|nav|footer|img|svg|video|picture|button|input|select|textarea|hr|a)(?:$|[:.#\[])/i;
 
 export function isNonCardShadowSelector(sel) {
   if (!sel) return false;
-  const c0 = sel.charCodeAt(0);
-  if ((c0 === 46 || c0 === 35) && sel.indexOf(' ') === -1 && sel.indexOf(',') === -1 && sel.indexOf('>') === -1 && sel.indexOf('+') === -1 && sel.indexOf('~') === -1) return false;
-  if (!NON_CARD_SHADOW_SEL_RE.test(sel)) return false;
-  // Check the final compound selector(s) in a selector list: if every subject is media/nav/form/button/link, skip synthetic rim
+  // Check the final compound selector(s) in a selector list: if every subject is media/nav/form/button/link/landmark, skip synthetic rim
   let found = false;
   if (sel.indexOf(',') === -1) {
     const s = sel.trim();
     if (s) {
       const subject = getSelectorSubject(s);
-      if (!NON_CARD_SUBJECT_RE.test(subject)) return false;
+      if (!(NON_CARD_SUBJECT_RE.test(subject) || isNonCardLandmarkSubject(subject))) return false;
       found = true;
     }
     return found;
@@ -91,7 +87,7 @@ export function isNonCardShadowSelector(sel) {
     const s = parts[i].trim();
     if (!s) continue;
     const subject = getSelectorSubject(s);
-    if (!NON_CARD_SUBJECT_RE.test(subject)) return false;
+    if (!(NON_CARD_SUBJECT_RE.test(subject) || isNonCardLandmarkSubject(subject))) return false;
     found = true;
   }
   return found;
@@ -156,7 +152,7 @@ function shouldSuppressReset(prop, lv, seen) {
   const isResetKw = lv === 'transparent' || lv === 'none' || lv === 'initial';
   if (prop === 'background-color') return isResetKw && !seen.bg;
   if (prop === 'background') return isResetKw && !seen.bg && !seen.bgImg;
-  if (prop === 'background-image') return (lv === 'none' || lv === 'initial') && !seen.bgImg;
+  if (prop === 'background-image' || prop === 'border-image-source') return (lv === 'none' || lv === 'initial') && !seen.bgImg;
   if (prop === 'box-shadow' || prop === '-webkit-box-shadow') return (lv === 'none' || lv === 'initial') && !seen.shadow;
   if (prop === 'text-shadow') return (lv === 'none' || lv === 'initial') && !seen.textShadow;
   if (prop.startsWith('border') || prop === 'outline' || prop === 'outline-color') {
@@ -334,6 +330,7 @@ const FORCED_COLORS_PART_RE = /\(\s*(?:forced-colors\s*:\s*active|-ms-high-contr
 export const PRINT_MEDIA_RE = /^(?:only\s+)?print\b/i;
 
 export function trimImpEnd(css, vs, ve) {
+  while (ve > vs && css.charCodeAt(ve - 1) <= 32) ve--;
   if (ve - vs >= 10 &&
       (css.charCodeAt(ve - 1) | 32) === 116 && (css.charCodeAt(ve - 2) | 32) === 110 && (css.charCodeAt(ve - 3) | 32) === 97 &&
       (css.charCodeAt(ve - 4) | 32) === 116 && (css.charCodeAt(ve - 5) | 32) === 114 && (css.charCodeAt(ve - 6) | 32) === 111 &&

@@ -90,6 +90,50 @@ const PRINT_PART_RE = /^(?:only\s+)?print\b/i;
 const DEAD_IE_MEDIA_RE = /(?:0\\0|\\0(?![0-9a-f]))/i;
 export const TEXT_GRADIENT_SEL_RE = /(?:^|[._-])(?:text-gradient|gradient-text|bg-clip-text)(?:$|[._\s,:[\]-])/i;
 
+const NON_CARD_LANDMARK_RE = /(?:^|[.#_-])(?:header|navbar|main-nav|site-nav|top-nav|topbar|app-bar|appbar|footer|banner|masthead|toolbar)(?:$|[.#_:\[\]-]|__)/i;
+const CARD_OVERRIDE_RE = /(?:card|modal|dialog|popover|dropdown|menu|tooltip|toast|panel|sheet|drawer)/i;
+export function isNonCardLandmarkSubject(subject) {
+  return !!subject && NON_CARD_LANDMARK_RE.test(subject) && !CARD_OVERRIDE_RE.test(subject);
+}
+
+const SIMPLE_TOKEN_RE = /[.#][a-zA-Z_-][\w-]*/g;
+export function collectBorderedTokens(sel, set) {
+  if (!sel || set.size >= 512) return;
+  const parts = sel.indexOf(',') === -1 ? [sel] : sel.split(',');
+  for (let i = 0; i < parts.length; i++) {
+    const subj = getSelectorSubject(parts[i].trim());
+    if (!subj || subj.indexOf(':') !== -1) continue;
+    SIMPLE_TOKEN_RE.lastIndex = 0;
+    let m, last = '';
+    while ((m = SIMPLE_TOKEN_RE.exec(subj)) !== null) last = m[0];
+    if (last && last.length >= 4 && set.size < 512) set.add(last);
+  }
+}
+const BORDER_STYLE_PROPS = ['border-top-style', 'border-right-style', 'border-bottom-style', 'border-left-style'];
+const BORDER_WIDTH_PROPS = ['border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width'];
+export function hasAnyCssomSolidBorder(style) {
+  for (let i = 0; i < 4; i++) {
+    const st = style.getPropertyValue(BORDER_STYLE_PROPS[i]);
+    if (st && st !== 'none' && st !== 'hidden' && style.getPropertyValue(BORDER_WIDTH_PROPS[i]) !== '0px') return true;
+  }
+  return false;
+}
+
+export function matchesBorderedToken(sel, set) {
+  if (!sel || !set || set.size === 0) return false;
+  const parts = sel.indexOf(',') === -1 ? [sel] : sel.split(',');
+  for (let i = 0; i < parts.length; i++) {
+    const subj = getSelectorSubject(parts[i].trim());
+    if (!subj) continue;
+    SIMPLE_TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = SIMPLE_TOKEN_RE.exec(subj)) !== null) {
+      if (set.has(m[0])) return true;
+    }
+  }
+  return false;
+}
+
 export function hasOversizedSvgDataUri(val) {
   return val.length > 8192 && (val.indexOf('data:image/svg+xml') !== -1 || SVG_DATA_URI_RE.test(val));
 }

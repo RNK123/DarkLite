@@ -18,7 +18,7 @@ import {
 } from './sheet-decl.js';
 import { extractBgImageValue } from './sheet-url.js';
 import { appendMediaBlendReset } from './sheet-blend.js';
-import { stripPrintFromMedia, TEXT_GRADIENT_SEL_RE } from './sheet-decl-helpers.js';
+import { stripPrintFromMedia, TEXT_GRADIENT_SEL_RE, collectBorderedTokens, matchesBorderedToken, hasAnyCssomSolidBorder } from './sheet-decl-helpers.js';
 import { buildBaseCss } from './sheet-base-css.js';
 import { createRuleCoalescer } from './sheet-coalesce.js';
 
@@ -309,7 +309,8 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
 
   let isTriangleBorder = false;
   let isPartialIconBorder = false;
-  let hasAnySolidBorder = false;
+  let hasAnySolidBorder = (hasShadow || hasBorderColor) && hasAnyCssomSolidBorder(style);
+  const borderedTokens = seen && seen._borderedTokens;
   let preBtc = null, preBrc = null, preBbc = null, preBlc = null;
   if (hasBorderColor) {
     // Only pre-read border-*-color sides that actually exist (and cache them for Pass 2!)
@@ -326,18 +327,12 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
         if (sv === 'transparent' || sv.trim().toLowerCase() === 'transparent') transpSides++;
         else { solidSides++; solidSideIdx = s; }
       }
-      if (hasShadow) {
-        if (solidSides >= 1) {
-          const sideProp = solidSideIdx === 0 ? 'border-top-style' : solidSideIdx === 1 ? 'border-right-style' : solidSideIdx === 2 ? 'border-bottom-style' : 'border-left-style';
-          const st = style.getPropertyValue(sideProp);
-          if (st && st !== 'none' && st !== 'hidden') hasAnySolidBorder = true;
-        } else if (solidSides === 0 && transpSides === 0) {
-          // Pending-substitution shorthand (e.g. `border: 1px solid var(--border)`): Blink/Gecko return "" for longhands and sometimes `border`.
-          const rawBorder = style.getPropertyValue('border') || '';
-          if (rawBorder ? (!BORDER_HIDDEN_RE.test(rawBorder) && BORDER_STYLE_RE.test(rawBorder))
-            : (!!style.cssText && BORDER_DECL_STYLE_RE.test(style.cssText))) {
-            hasAnySolidBorder = true;
-          }
+      if (hasShadow && !hasAnySolidBorder && solidSides === 0 && transpSides === 0) {
+        // Pending-substitution shorthand (e.g. `border: 1px solid var(--border)`): Blink/Gecko return "" for longhands and sometimes `border`.
+        const rawBorder = style.getPropertyValue('border') || '';
+        if (rawBorder ? (!BORDER_HIDDEN_RE.test(rawBorder) && BORDER_STYLE_RE.test(rawBorder))
+          : (!!style.cssText && BORDER_DECL_STYLE_RE.test(style.cssText))) {
+          hasAnySolidBorder = true;
         }
       }
       if (solidSides >= 1 && transpSides >= 1 && isZeroBox) {
@@ -375,7 +370,8 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   if (needsRoleCtx) {
     roleCtx.swatchKind = swatchKind; roleCtx.isTextClip = isTextClip; roleCtx.isMaskIconRule = isMaskIconRule; roleCtx.isThinBarRule = isThinBarRule; roleCtx.isSmallIconBox = isSmallIconBox; roleCtx.isPartialIconBorder = isPartialIconBorder; roleCtx.hasLightSvgStrokeHalo = hasLightSvgStrokeHalo; roleCtx.isSvgBgFillSel = isSvgBgFillSel; roleCtx.gFlags = gFlags;
   }
-  const skipShadowRim = hasAnySolidBorder || (hasShadow && isNonCardShadowSelector(selector));
+  if (hasAnySolidBorder && borderedTokens) collectBorderedTokens(selector, borderedTokens);
+  const skipShadowRim = hasAnySolidBorder || (hasShadow && (isNonCardShadowSelector(selector) || (!hasBg && matchesBorderedToken(selector, borderedTokens))));
   let shadowOpts = opts;
   if (hasShadow && (isThinBarRule || skipShadowRim)) {
     if (_cssomShadowBase !== opts || !_cssomShadowScratch) {
@@ -535,6 +531,10 @@ function compileCssomComplexDecl(style, selector, wrappers, sheetId, transformer
   }
 
   if (b) body += flushBorderSides(b);
+  if (isTextClip && !hasBgColorProp && !hasBgImgProp && varGraph) {
+    if (onVarUse) onVarUse('--tw-gradient-stops', ROLE.TEXT);
+    body += '--_dl-b-tw-gradient-stops:var(--_dl-t-tw-gradient-stops, var(--tw-gradient-stops));';
+  }
 
   if (sawBgColorInitial && (!seen || seen.bg)) {
     body += `background-color:transparent${bgColorImp ? '!important' : ''};`;
@@ -690,6 +690,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
     bg: startRuleIdx > 0, bgImg: startRuleIdx > 0, bgImgNone: startRuleIdx > 0, shadow: startRuleIdx > 0,
     textShadow: startRuleIdx > 0, border: startRuleIdx > 0, fill: startRuleIdx > 0, stroke: startRuleIdx > 0,
   };
+  if (!seen._borderedTokens) seen._borderedTokens = new Set();
   const out = [];
   const rootBaseHref = sheet.href || '';
   let wrappersSnap = EMPTY_WRAPPERS;

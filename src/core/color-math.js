@@ -32,7 +32,7 @@ const MAX_CACHE = 4096;
 // Shared sRGB->OKLab memo: the same RGB maps to the same [L, a, b, C] for every role
 // (BG/TEXT/BORDER/SHADOW), so compute it once per unique integer RGB triple.
 const _oklabCache = new Map();
-const OKLAB_CACHE_MAX = 1024;
+const OKLAB_CACHE_MAX = 4096;
 
 export function rgb255ToOklab(r, g, b) {
   const lr = srgb255ToLinear(r);
@@ -186,6 +186,10 @@ export class ThemeTransformer {
     this.elevatedCss = this.transformCss(this.isOled ? '#dfe4ea' : '#dde2e8', ROLE.BG);
     this.elevatedRgb = parseColor(this.elevatedCss) || this.bgRgb;
     this.elevatedLum = relativeLuminance(this.elevatedRgb[0], this.elevatedRgb[1], this.elevatedRgb[2]);
+    this._reqTextLum = Math.max(
+      this.minTextContrast * (this.bgLum + 0.05) - 0.05,
+      this.minElevatedContrast * (this.elevatedLum + 0.05) - 0.05
+    );
     this.surfaceHoverCss = this.transformCss('#e5e7eb', ROLE.BG);
     this.borderCss = this.transformCss('#d0d7de', ROLE.BORDER);
     const rimRgb = this._applyPostFilter([255, 255, 255]);
@@ -397,33 +401,26 @@ export class ThemeTransformer {
       }
 
       if (a >= 0.995) {
-        const elevLum = this.elevatedLum ?? this.bgLum;
-        const minElev = this.minElevatedContrast ?? 4.5;
+        const reqLum = this._reqTextLum;
         if (!this.hasPostFilter) {
-          // Pure linear-sRGB contrast loop: skips up to 48 Math.pow() gamma round-trips per color!
+          // Analytical OKLab L step in pure linear-sRGB: converges in 1-2 iterations instead of 12.
           oklabToLinearGamutInto(outL, outA, outB);
           let lum = 0.2126 * _glr + 0.7152 * _glg + 0.0722 * _glb;
-          let ratioBg = lum > this.bgLum ? (lum + 0.05) / (this.bgLum + 0.05) : (this.bgLum + 0.05) / (lum + 0.05);
-          let ratioElev = lum > elevLum ? (lum + 0.05) / (elevLum + 0.05) : (elevLum + 0.05) / (lum + 0.05);
-          for (let iter = 0; iter < 12 && (ratioBg < this.minTextContrast || ratioElev < minElev) && outL < 0.98; iter++) {
-            outL = Math.min(0.98, outL + 0.04);
+          for (let iter = 0; iter < 5 && lum < reqLum && outL < 0.98; iter++) {
+            const jump = Math.cbrt(reqLum) - Math.cbrt(lum > 0 ? lum : 0);
+            outL = Math.min(0.98, outL + (jump > 0.04 ? jump * 1.05 : 0.04));
             oklabToLinearGamutInto(outL, outA, outB);
             lum = 0.2126 * _glr + 0.7152 * _glg + 0.0722 * _glb;
-            ratioBg = lum > this.bgLum ? (lum + 0.05) / (this.bgLum + 0.05) : (this.bgLum + 0.05) / (lum + 0.05);
-            ratioElev = lum > elevLum ? (lum + 0.05) / (elevLum + 0.05) : (elevLum + 0.05) / (lum + 0.05);
           }
           return [linearToSrgb255(_glr), linearToSrgb255(_glg), linearToSrgb255(_glb), outAlpha];
         }
         let rgba = this._applyPostFilter(oklabToRgba255Gamut(outL, outA, outB, outAlpha));
         let lum = relativeLuminance(rgba[0], rgba[1], rgba[2]);
-        let ratioBg = lumRatio(lum, this.bgLum);
-        let ratioElev = lumRatio(lum, elevLum);
-        for (let iter = 0; iter < 12 && (ratioBg < this.minTextContrast || ratioElev < minElev) && outL < 0.98; iter++) {
-          outL = Math.min(0.98, outL + 0.04);
+        for (let iter = 0; iter < 5 && lum < reqLum && outL < 0.98; iter++) {
+          const jump = Math.cbrt(reqLum) - Math.cbrt(lum > 0 ? lum : 0);
+          outL = Math.min(0.98, outL + (jump > 0.04 ? jump * 1.05 : 0.04));
           rgba = this._applyPostFilter(oklabToRgba255Gamut(outL, outA, outB, outAlpha));
           lum = relativeLuminance(rgba[0], rgba[1], rgba[2]);
-          ratioBg = lumRatio(lum, this.bgLum);
-          ratioElev = lumRatio(lum, elevLum);
         }
         return rgba;
       }
@@ -533,15 +530,7 @@ export class ThemeTransformer {
   transformCss(rawColor, role) {
     const rMap = this._getRoleCache(role);
     const hit = rMap.get(rawColor);
-    if (hit !== undefined) {
-      // Refresh LRU recency for hot BG/TEXT hits only when the cache is near full, so
-      // repeated lookups keep them at the back of the Map and out of the eviction front.
-      if (this._cacheSize >= MAX_CACHE && (role === ROLE.BG || role === ROLE.TEXT)) {
-        rMap.delete(rawColor);
-        rMap.set(rawColor, hit);
-      }
-      return hit;
-    }
+    if (hit !== undefined) return hit;
 
     const parsed = parseColor(rawColor);
     if (!parsed) return null;

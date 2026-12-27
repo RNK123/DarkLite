@@ -1,5 +1,9 @@
 // Extracted inverted-control helper methods for InlineEngine.
 
+// Shared Xray-safe window/computed-style helpers (Chrome MV3 content scripts & Firefox MV3 Xray views).
+import { getElWin } from './inline-pseudo-icons.js';
+export { getElWin };
+
 export const INV_CTRL_EXCLUDED_TAGS = new Set([
   'HTML', 'BODY', 'HEADER', 'FOOTER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE',
   'FORM', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'PRE', 'CODE',
@@ -15,7 +19,6 @@ export const AUTO_ARIA_ID_RE =
 export const INV_NON_COLOR_UTIL_RE =
   /^(?:font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][trblxy]?-(?:\d+(?:\.\d+)?|px|auto)|relative|(?:[^:\s]*:)*(?:before|after):\S+)$/;
 export const HAS_COLOR_STYLE_RE = /background|color/i;
-export const getElWin = (n) => (n && n.ownerDocument && n.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
 
 export const inlineControlHelperMethods = {
   _isEligibleInvControl(el, vw) {
@@ -177,7 +180,8 @@ export const inlineControlHelperMethods = {
       let cbg = surfBgCache.get(cur);
       if (cbg === undefined) {
         try {
-          const pcs = window.getComputedStyle(cur);
+          const win = getElWin(cur);
+          const pcs = win ? win.getComputedStyle(cur) : null;
           cbg = (pcs && pcs.backgroundColor) || '';
         } catch {
           cbg = '';

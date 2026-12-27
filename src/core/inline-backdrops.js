@@ -5,11 +5,10 @@ import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isExcludedCanvasBackdrop, isTransparentSvgPatternUrl, observeCanvasResize, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
 import { inlineBackdropScanMethods } from './inline-backdrop-scan.js';
+import { getElCS } from './inline-pseudo-icons.js';
 
-const BACKDROP_BUDGET_MS = 12.0;
-const MAX_BACKDROP_CHECKS = 320;
 const BACKDROP_PROBE_SIZE = 16;
-const BG_CONTAINER_SELECTOR = 'div,section,article,a,header,aside,figure,li';
+const MAX_OVERLAY_TEXT_VISITS = 1500;
 const BD_STYLE_PROPS = new Set(['color', 'fill', 'stroke']);
 const BD_ATTR_PROPS = new Set(['fill', 'stroke', 'color']);
 const BD_SHAPE_PROPS = new Set(['fill', 'stroke']);
@@ -47,7 +46,7 @@ export const inlineBackdropMethods = {
     const getCS = (el) => {
       let cs = styleMap.get(el);
       if (cs === undefined) {
-        cs = window.getComputedStyle(el);
+        cs = getElCS(el);
         styleMap.set(el, cs);
       }
       return cs;
@@ -183,12 +182,17 @@ export const inlineBackdropMethods = {
     return false;
   },
 
-  _hasOwnOpaqueBg(el, stopAncestor, excludeEl) {
+  _hasOwnOpaqueBg(el, stopAncestor, excludeEl, styleMap) {
+    const csMap = styleMap || new Map();
+    const csOf = (n) => {
+      let v = csMap.get(n);
+      if (v === undefined) { v = getElCS(n); csMap.set(n, v); }
+      return v;
+    };
     let cur = el;
     for (let depth = 0; cur && cur !== stopAncestor && cur.nodeType === 1 && depth < 8; depth++) {
       if (cur === excludeEl || (excludeEl && cur.contains && cur.contains(excludeEl))) break;
-      let cs;
-      try { cs = window.getComputedStyle(cur); } catch { break; }
+      const cs = csOf(cur);
       const p = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
       if (p && p[3] >= 0.72) return true;
       cur = cur.parentElement;
@@ -196,14 +200,19 @@ export const inlineBackdropMethods = {
     return false;
   },
 
-  _getStackingInfo(el, stopAncestor) {
+  _getStackingInfo(el, stopAncestor, styleMap) {
+    const csMap = styleMap || new Map();
+    const csOf = (n) => {
+      let v = csMap.get(n);
+      if (v === undefined) { v = getElCS(n); csMap.set(n, v); }
+      return v;
+    };
     let cur = el;
     let positioned = false;
     let z = 0;
     let hasExplicitZ = false;
     for (let depth = 0; cur && cur !== stopAncestor && cur.nodeType === 1 && depth < 10; depth++) {
-      let cs;
-      try { cs = window.getComputedStyle(cur); } catch { break; }
+      const cs = csOf(cur);
       if (cs) {
         const isPos = !!(cs.position && cs.position !== 'static');
         if (isPos) positioned = true;
@@ -211,10 +220,9 @@ export const inlineBackdropMethods = {
         if (!Number.isNaN(zi)) {
           let zApplies = isPos;
           if (!zApplies && cur.parentElement) {
-            try {
-              const pd = window.getComputedStyle(cur.parentElement).display || '';
-              if (pd.includes('flex') || pd.includes('grid')) zApplies = true;
-            } catch {}
+            const pcs = csOf(cur.parentElement);
+            const pd = (pcs && pcs.display) || '';
+            if (pd.includes('flex') || pd.includes('grid')) zApplies = true;
           }
           if (zApplies) {
             positioned = true;
@@ -228,7 +236,7 @@ export const inlineBackdropMethods = {
     return { positioned, z, hasExplicitZ };
   },
 
-  _createsStackingContext(el, cs) {
+  _createsStackingContext(el, cs, styleMap) {
     if (!cs) return false;
     if (el.tagName === 'HTML') return true;
     const z = cs.zIndex;
@@ -237,10 +245,11 @@ export const inlineBackdropMethods = {
       if (pos && pos !== 'static') return true;
       const p = el.parentElement;
       if (p) {
-        try {
-          const pd = window.getComputedStyle(p).display || '';
-          if (pd.includes('flex') || pd.includes('grid')) return true;
-        } catch {}
+        const csMap = styleMap || new Map();
+        let pcs = csMap.get(p);
+        if (pcs === undefined) { pcs = getElCS(p); csMap.set(p, pcs); }
+        const pd = (pcs && pcs.display) || '';
+        if (pd.includes('flex') || pd.includes('grid')) return true;
       }
     }
     if (cs.isolation === 'isolate') return true;
@@ -255,31 +264,35 @@ export const inlineBackdropMethods = {
     return false;
   },
 
-  _isOccludedNegativeZ(backdropEl) {
+  _isOccludedNegativeZ(backdropEl, styleMap) {
     // Under CSS2.1 Appendix E, any element/ancestor with `z-index < 0` paints below the
     // backgrounds of non-stacking-context ancestors between it and its stacking context root
     // (including `<body>` whenever `<html>` has its own non-transparent background).
+    const csMap = styleMap || new Map();
+    const csOf = (n) => {
+      let v = csMap.get(n);
+      if (v === undefined) { v = getElCS(n); csMap.set(n, v); }
+      return v;
+    };
     let cur = backdropEl;
     for (let depth = 0; cur && cur.nodeType === 1 && cur.tagName !== 'HTML' && depth < 12; depth++) {
-      let cs;
-      try { cs = window.getComputedStyle(cur); } catch { return false; }
-      const zi = cs ? parseInt(cs.zIndex, 10) : NaN;
+      const cs = csOf(cur);
+      if (!cs) return false;
+      const zi = parseInt(cs.zIndex, 10);
       if (!Number.isNaN(zi) && zi < 0) {
         let anc = cur.parentElement;
         for (let d2 = 0; anc && anc.nodeType === 1 && anc.tagName !== 'HTML' && d2 < 12; d2++) {
-          let acs;
-          try { acs = window.getComputedStyle(anc); } catch { break; }
-          if (!acs || this._createsStackingContext(anc, acs)) break;
+          const acs = csOf(anc);
+          if (!acs || this._createsStackingContext(anc, acs, csMap)) break;
           const bg = acs.backgroundColor ? parseColor(acs.backgroundColor) : null;
           if (bg && bg[3] >= 0.72) {
             if (anc.tagName !== 'BODY') return true;
-            try {
-              const hcs = document.documentElement && window.getComputedStyle(document.documentElement);
-              const hbg = hcs && hcs.backgroundColor ? parseColor(hcs.backgroundColor) : null;
-              if ((hbg && hbg[3] > 0.01) || (hcs && hcs.backgroundImage && hcs.backgroundImage !== 'none')) {
-                return true;
-              }
-            } catch {}
+            const de = typeof document !== 'undefined' ? document.documentElement : null;
+            const hcs = de ? csOf(de) : null;
+            const hbg = hcs && hcs.backgroundColor ? parseColor(hcs.backgroundColor) : null;
+            if ((hbg && hbg[3] > 0.01) || (hcs && hcs.backgroundImage && hcs.backgroundImage !== 'none')) {
+              return true;
+            }
             break;
           }
           anc = anc.parentElement;
@@ -290,9 +303,9 @@ export const inlineBackdropMethods = {
     return false;
   },
 
-  _paintsAbove(textEl, backdropEl, container) {
-    const ti = this._getStackingInfo(textEl, container);
-    const bi = this._getStackingInfo(backdropEl, container);
+  _paintsAbove(textEl, backdropEl, container, styleMap) {
+    const ti = this._getStackingInfo(textEl, container, styleMap);
+    const bi = this._getStackingInfo(backdropEl, container, styleMap);
 
     if (ti.hasExplicitZ && bi.hasExplicitZ && ti.z !== bi.z) return ti.z > bi.z;
     if (bi.hasExplicitZ && bi.z < 0 && (!ti.hasExplicitZ || ti.z >= 0)) return true;
@@ -324,8 +337,7 @@ export const inlineBackdropMethods = {
 
     // For position: absolute/fixed backdrops, follow offsetParent / parent chain past media-only
     // positioned wrappers (e.g. Apple `.tile-wrapper > .tile-image-wrapper[abs] > picture > img[abs]`)!
-    let cs;
-    try { cs = window.getComputedStyle(backdropEl); } catch {}
+    const cs = getElCS(backdropEl);
     if (cs && (cs.position === 'absolute' || cs.position === 'fixed')) {
       let op = backdropEl.offsetParent;
       let cur = null;
@@ -334,8 +346,7 @@ export const inlineBackdropMethods = {
         cur = op;
         hops++;
         if (hasOverlaidCandidates(op)) return op;
-        let opCs;
-        try { opCs = window.getComputedStyle(op); } catch { break; }
+        const opCs = getElCS(op);
         if (opCs && (opCs.position === 'absolute' || opCs.position === 'fixed') && op.offsetParent && op.offsetParent !== op) {
           op = op.offsetParent;
         } else {
@@ -373,16 +384,20 @@ export const inlineBackdropMethods = {
     return cur;
   },
 
-  _getLightWordmarkLum(svgEl) {
-    let cs;
-    try { cs = window.getComputedStyle(svgEl); } catch { return -1; }
+  _getLightWordmarkLum(svgEl, styleMap) {
+    const csMap = styleMap || new Map();
+    const csOf = (n) => {
+      let v = csMap.get(n);
+      if (v === undefined) { v = getElCS(n); csMap.set(n, v); }
+      return v;
+    };
+    const cs = csOf(svgEl);
     if (!cs || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.1) return -1;
     const shapes = svgEl.querySelectorAll('path,rect,circle,ellipse,polygon,text,tspan');
     const lim = Math.min(shapes.length, 16);
     let maxLum = -1;
     for (let i = 0; i < lim; i++) {
-      let scs;
-      try { scs = window.getComputedStyle(shapes[i]); } catch { continue; }
+      const scs = csOf(shapes[i]);
       if (!scs) continue;
       for (const prop of ['fill', 'stroke']) {
         const v = scs[prop];
@@ -401,8 +416,14 @@ export const inlineBackdropMethods = {
     return maxLum;
   },
 
-  _findOverlaidLightText(backdropEl, bRect, container, requirePaintAbove) {
+  _findOverlaidLightText(backdropEl, bRect, container, requirePaintAbove, styleMap) {
     if (!container || typeof container.querySelectorAll !== 'function') return null;
+    const csMap = styleMap || new Map();
+    const csOf = (n) => {
+      let v = csMap.get(n);
+      if (v === undefined) { v = getElCS(n); csMap.set(n, v); }
+      return v;
+    };
     const bArea = bRect.width * bRect.height;
     const hits = [];
     const hitRects = [];
@@ -413,11 +434,13 @@ export const inlineBackdropMethods = {
     const doc = container.ownerDocument || (typeof document !== 'undefined' ? document : null);
     if (doc && typeof doc.createTreeWalker === 'function') {
       all = [];
+      const walkDeadline = typeof performance !== 'undefined' ? performance.now() + 6.0 : 0;
       const walker = doc.createTreeWalker(container, 1, null);
       let node;
       let visited = 0;
       while (all.length < 120 && visited < 1200 && (node = walker.nextNode())) {
         visited++;
+        if (walkDeadline > 0 && (visited % 300) === 0 && performance.now() >= walkDeadline) break;
         if (requirePaintAbove && backdropEl && (node === backdropEl || (backdropEl.contains && backdropEl.contains(node)))) continue;
         if (SKIP_TAGS.has(node.tagName)) continue;
         all.push(node);
@@ -448,24 +471,23 @@ export const inlineBackdropMethods = {
       const iy = Math.max(0, Math.min(tRect.bottom, bRect.bottom) - Math.max(tRect.top, bRect.top));
       if (ix * iy < 0.35 * tArea) continue;
 
-      if (this._hasOwnOpaqueBg(t, container, requirePaintAbove ? backdropEl : null)) continue;
+      if (this._hasOwnOpaqueBg(t, container, requirePaintAbove ? backdropEl : null, csMap)) continue;
 
       let lum = -1;
       if (isHtmlText) {
-        let tcs;
-        try { tcs = window.getComputedStyle(t); } catch { continue; }
+        const tcs = csOf(t);
         if (!tcs || tcs.visibility === 'hidden' || parseFloat(tcs.opacity) <= 0.1) continue;
         const p = tcs.color ? parseColor(tcs.color) : null;
         if (!p || p[3] < 0.45) continue;
         lum = relativeLuminance(p[0], p[1], p[2]);
       } else {
-        lum = this._getLightWordmarkLum(t);
+        lum = this._getLightWordmarkLum(t, csMap);
       }
       // Include secondary/accent lifted text (lum > 0.22, e.g. lifted teal #69bcb3 lum ~ 0.44)
       // while requiring at least one clearly light text/wordmark (lum > 0.45) to trigger!
       if (lum <= 0.22) continue;
 
-      if (requirePaintAbove && !this._paintsAbove(t, backdropEl, container)) continue;
+      if (requirePaintAbove && !this._paintsAbove(t, backdropEl, container, csMap)) continue;
 
       if (lum > 0.45) hasBrightText = true;
       hits.push(t);
@@ -566,11 +588,11 @@ export const inlineBackdropMethods = {
         : (n.getAttribute('fill') || (n.style && n.style.fill) || '');
       let lc = raw.trim().toLowerCase();
       if (!lc || lc === 'none' || lc === 'transparent' || lc.startsWith('url(')) {
-        try {
-          const cs = window.getComputedStyle(n);
+        const cs = getElCS(n);
+        if (cs) {
           raw = isStop ? (cs.stopColor || '') : (cs.fill || '');
           lc = raw.trim().toLowerCase();
-        } catch {}
+        }
       }
       if (!isStop && nr) {
         // Check if this shape actually overlaps the text region (ignores tiny corner chips/icons inside a transparent SVG!)
@@ -673,13 +695,9 @@ export const inlineBackdropMethods = {
           if (t.namespaceURI === 'http://www.w3.org/2000/svg' && t.tagName.toLowerCase() === 'svg') {
             origLums.set(t, this._getLightWordmarkLum(t));
           } else {
-            try {
-              const cs = window.getComputedStyle(t);
-              const p = cs && cs.color ? parseColor(cs.color) : null;
-              origLums.set(t, p && p[3] >= 0.4 ? relativeLuminance(p[0], p[1], p[2]) : -1);
-            } catch {
-              origLums.set(t, -1);
-            }
+            const cs = getElCS(t);
+            const p = cs && cs.color ? parseColor(cs.color) : null;
+            origLums.set(t, p && p[3] >= 0.4 ? relativeLuminance(p[0], p[1], p[2]) : -1);
           }
         }
       } finally {

@@ -32,6 +32,10 @@ const writePseudoVar = (self, writes, el, prop, val) => {
 
 const SVG_COLOR_PROP_RE = /(?:^|[;\s<])(?:fill|stroke|stop-color)\s*[:=]\s*["']?([^"';>]+?)(?:["';>]|$)/gi;
 const SVG_SHAPE_TAG_RE = /<(?:path|rect|circle|ellipse|polygon|polyline|line)\b/i;
+// Bounded cache for external `.svg` pseudo-element background probes (absUrl -> 'dark'|'other').
+// Kept separate from `logoUrlCache` so pseudo-icon probes never collide with inline-logo results
+// ('other' would read as truthy there) and never grow unbounded.
+const MAX_PSEUDO_SVG_CACHE = 256;
 
 /**
  * Lift dark neutral OR dark chromatic `mask-image` background-color (`lum < 0.18`, `alpha >= 0.4`).
@@ -259,7 +263,7 @@ export const inlinePseudoIconMethods = {
           }
           if (/\.svg(?:[?#]|$)/i.test(rawUrl) && this._isOnDarkSurface(el, isChromeSelf, surfaceCache)) {
             const absUrl = this._resolveHttpUrl ? this._resolveHttpUrl(rawUrl) : null;
-            const cached = absUrl && this.logoUrlCache ? this.logoUrlCache.get(absUrl) : undefined;
+            const cached = absUrl && this._pseudoSvgCache ? this._pseudoSvgCache.get(absUrl) : undefined;
             if (cached === 'dark') {
               tokens.push(`${bgTok}-inv`);
             } else if (cached === undefined && absUrl && this.fetchCss) {
@@ -297,7 +301,12 @@ export const inlinePseudoIconMethods = {
       if (gen !== this._gen || !this.transformer || !el.isConnected || !text) return;
       const dataUrl = `data:image/svg+xml,${encodeURIComponent(text)}`;
       const isDark = isDarkSvgDataUri(this, dataUrl);
-      if (this.logoUrlCache) this.logoUrlCache.set(absUrl, isDark ? 'dark' : 'other');
+      if (!this._pseudoSvgCache) this._pseudoSvgCache = new Map();
+      if (this._pseudoSvgCache.size >= MAX_PSEUDO_SVG_CACHE) {
+        const oldest = this._pseudoSvgCache.keys().next().value;
+        if (oldest !== undefined) this._pseudoSvgCache.delete(oldest);
+      }
+      this._pseudoSvgCache.set(absUrl, isDark ? 'dark' : 'other');
       if (isDark) this._markPseudoBar(el, [invTok], false);
     }).catch(() => {});
   },

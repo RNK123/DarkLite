@@ -14,6 +14,7 @@ import { getMaterialIconFilter } from './sheet-decl.js';
 import { isDarkDestructiveBlend } from './sheet-blend.js';
 import { LEGACY_COLOR_TAGS } from './inline-engine.js';
 import { COLOR_STYLE_ATTR_RE } from './inline-refs.js';
+import { getElCS } from './inline-pseudo-icons.js';
 
 const LEGACY_ATTR_PROPS = [
   ['bgcolor', 'background-color', ROLE.BG],
@@ -671,7 +672,7 @@ export const inlineStyleMethods = {
   },
 
   _collectInvertBlendTargets(root, out, styleMap = null) {
-    if (!root || root.nodeType !== 1 || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    if (!root || root.nodeType !== 1) return;
     const check = (node) => {
       if (!node || node.nodeType !== 1) return;
       const tag = node.tagName;
@@ -679,13 +680,35 @@ export const inlineStyleMethods = {
       if (node.getAttribute('data-dl-blend-norm') === '1') return;
       let cs = styleMap ? styleMap.get(node) : undefined;
       if (cs === undefined) {
-        try { cs = window.getComputedStyle(node); } catch { return; }
+        try { cs = getElCS(node); } catch { return; }
         if (styleMap && cs) styleMap.set(node, cs);
       }
       if (cs && (cs.mixBlendMode === 'difference' || cs.mixBlendMode === 'exclusion')) out.push(node);
     };
     check(root);
-    if (root.childElementCount !== 0 && typeof root.querySelectorAll === 'function') {
+    if (root.firstElementChild) {
+      // Bounded iterative BFS: root was checked above, visit at most 23 descendants (24 elements total).
+      const queue = [];
+      let child = root.firstElementChild;
+      while (child && queue.length < 24) {
+        queue.push(child);
+        child = child.nextElementSibling;
+      }
+      let head = 0;
+      let visited = 1;
+      while (head < queue.length && visited < 24) {
+        const cur = queue[head++];
+        visited++;
+        check(cur);
+        if (visited < 24) {
+          let k = cur.firstElementChild;
+          while (k && queue.length < 24) {
+            queue.push(k);
+            k = k.nextElementSibling;
+          }
+        }
+      }
+    } else if (root.childElementCount !== 0 && typeof root.querySelectorAll === 'function') {
       const nodes = root.querySelectorAll('*');
       for (let i = 0; i < Math.min(nodes.length, 24); i++) check(nodes[i]);
     }

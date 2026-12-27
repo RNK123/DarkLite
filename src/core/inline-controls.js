@@ -129,18 +129,39 @@ export const inlineControlMethods = {
     return false;
   },
 
-  _readControlFgIsLightNeutral(el, hasText, hasSvgIcon, minLum, maxSpread, firstSvg = null) {
-    const view = getElWin(el);
+  _readControlFgIsLightNeutral(el, hasText, hasSvgIcon, minLum, maxSpread, firstSvg = null, kidColors = null, elWin = null) {
+    const view = elWin || getElWin(el);
     let cs;
     try { cs = view.getComputedStyle(el); } catch { return false; }
     if (hasText) {
       if (cs && this._isLightNeutralColor(cs.color, minLum, maxSpread)) return true;
       if (typeof el.querySelectorAll === 'function') {
-        const kids = el.querySelectorAll('span,p,div,strong,b,em,small,a');
+        // Optional `kidColors` cache ({ kids, cs }): populated on the first call and reused by
+        // the tighter (0.62, 28) fast-path so each child's getComputedStyle runs only once.
+        let kids = null;
+        if (kidColors) {
+          if (kidColors.kids === null || kidColors.el !== el) {
+            kidColors.el = el;
+            kidColors.kids = el.querySelectorAll('span,p,div,strong,b,em,small,a');
+            kidColors.cs = [];
+          }
+          kids = kidColors.kids;
+        } else {
+          kids = el.querySelectorAll('span,p,div,strong,b,em,small,a');
+        }
         for (let i = 0; i < Math.min(kids.length, 6); i++) {
           if (!this._hasDirectNonEmptyText(kids[i])) continue;
           try {
-            const kcs = view.getComputedStyle(kids[i]);
+            let kcs;
+            if (kidColors) {
+              kcs = kidColors.cs[i];
+              if (kcs === undefined) {
+                kcs = view.getComputedStyle(kids[i]);
+                kidColors.cs[i] = kcs;
+              }
+            } else {
+              kcs = view.getComputedStyle(kids[i]);
+            }
             if (kcs && this._isLightNeutralColor(kcs.color, minLum, maxSpread)) return true;
           } catch {}
         }
@@ -175,7 +196,10 @@ export const inlineControlMethods = {
     let baseCanvas = null;
     let opaqueAncestor = null;
     while (p && p.nodeType === 1 && depth < 16) {
-      if (layers.length === 0 && this._origSurfLumCache && this._origSurfLumCache.has(p)) return this._origSurfLumCache.get(p);
+      if (layers.length === 0 && this._origSurfLumCache) {
+        const rec = this._origSurfLumCache.get(p);
+        if (rec && rec.gen === this.sheetGen) return rec.lum;
+      }
       let bg = null;
       const smap = this.origStyles && this.origStyles.get(p);
       if (smap && smap.size > 0) {
@@ -217,7 +241,7 @@ export const inlineControlMethods = {
     const lum = relativeLuminance(r, g, b);
     if (opaqueAncestor && layers.length === 0) {
       if (!this._origSurfLumCache) this._origSurfLumCache = new WeakMap();
-      this._origSurfLumCache.set(opaqueAncestor, lum);
+      this._origSurfLumCache.set(opaqueAncestor, { gen: this.sheetGen, lum });
     }
     return lum;
   },
@@ -308,7 +332,8 @@ export const inlineControlMethods = {
       // Check non-layout computed backgroundColor BEFORE `getBoundingClientRect()` inside `_isEligibleInvControl`
       // (eliminates 280+ layout queries on transparent <a> links & unstyled buttons!)
       let cs;
-      try { cs = getElWin(el).getComputedStyle(el); } catch { return; }
+      const elWin = getElWin(el);
+      try { cs = elWin.getComputedStyle(el); } catch { return; }
       if (!cs || cs.visibility === 'hidden') return;
       if (typeof this._ctrlSitsOnLightMedia === 'function' && this._ctrlSitsOnLightMedia(el)) {
         if (strippedMark || el.getAttribute('data-dl-inv-ctrl') === '1') queueUnmark(el);
@@ -323,6 +348,9 @@ export const inlineControlMethods = {
       const bgCss = cs.backgroundColor || '';
       const bgImg = cs.backgroundImage || '';
       const posSelSig = this._invCtrlPosSelSig(el);
+      // Compute the foreground signature ONCE (reused by the fast-skip check below and
+      // by every cache entry / later `_readControlFgIsLightNeutral` call).
+      const fgCss = this._invCtrlFgSig(el, cs);
       if (
         !strippedMark &&
         cached &&
@@ -333,7 +361,7 @@ export const inlineControlMethods = {
         cached.bgImg === bgImg &&
         cached.posSelSig === posSelSig
       ) {
-        if (cached.fgCss === undefined || cached.fgCss === this._invCtrlFgSig(el, cs)) {
+        if (cached.fgCss === undefined || cached.fgCss === fgCss) {
           cached.sig = sig;
           return;
         }
@@ -403,8 +431,10 @@ export const inlineControlMethods = {
       }
       checks++;
 
-      const fgCss = this._invCtrlFgSig(el, cs);
-      if (!info.isSolidBadge && !this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36)) { reject(fgCss); return; }
+      // Kid color cache so the (0.50, 36) probe and the (0.62, 28) fast-path never call
+      // `view.getComputedStyle(kids[i])` twice per child.
+      const kidColors = info.hasText ? { kids: null, cs: [] } : null;
+      if (!info.isSolidBadge && !this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.50, 36, null, kidColors, elWin)) { reject(fgCss); return; }
 
       // Skip elements inside an already-inverted control (they can never be inverted themselves)
       if (this._hasInvertedAncestor(el, pendingMarkedSet, pendingUnmarkedSet)) {
@@ -431,8 +461,9 @@ export const inlineControlMethods = {
         this.transformer.bgLum > 0.005 &&
         bgLum < this.transformer.bgLum * 0.78
       ) {
-        const surfKnownLight = !surf.el || (this._origSurfLumCache && this._origSurfLumCache.get(surf.el) >= 0.30);
-        if (surfKnownLight && (info.isSolidBadge || this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.62, 28))) {
+        const surfRec = surf.el && this._origSurfLumCache ? this._origSurfLumCache.get(surf.el) : null;
+        const surfKnownLight = !surf.el || (!!surfRec && surfRec.gen === this.sheetGen && surfRec.lum >= 0.30);
+        if (surfKnownLight && (info.isSolidBadge || this._readControlFgIsLightNeutral(el, info.hasText, info.hasSvgIcon, 0.62, 28, null, kidColors, elWin))) {
           let hasBd = false;
           const bStyle = cs.borderTopStyle;
           if (bStyle && bStyle !== 'none' && bStyle !== 'hidden') {
@@ -682,7 +713,7 @@ export const inlineControlMethods = {
         // Commit restored styles while `transition:none` is active to prevent dark->light flash.
         for (let i = 0; i < recheckMarked.length; i++) {
           const el = recheckMarked[i].el;
-          if (el.getAttribute('data-dl-inv-ctrl') === '1') try { void window.getComputedStyle(el).backgroundColor; } catch {}
+          if (el.getAttribute('data-dl-inv-ctrl') === '1') try { const v = getElWin(el); if (v) void v.getComputedStyle(el).backgroundColor; } catch {}
         }
         for (let i = 0; i < recheckMarked.length; i++) recheckMarked[i].el.removeAttribute('data-dl-recheck');
       }

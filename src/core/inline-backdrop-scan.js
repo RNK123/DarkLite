@@ -2,6 +2,7 @@
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isChartCanvas, isExcludedCanvasBackdrop, observeCanvasResize, sampleChartCanvas, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
+import { getElCS } from './inline-pseudo-icons.js';
 
 const BACKDROP_BUDGET_MS = 12.0;
 const MAX_BACKDROP_CHECKS = 320;
@@ -52,8 +53,6 @@ export const inlineBackdropScanMethods = {
     const pendingCanvasDarks = [];
     let checks = 0;
 
-    this.scanChartCanvases(scope);
-
     // (a), (b), (c): Positioned/stacked <img>, large decorative <svg>, and <canvas> backdrops
     const mediaNodes = [];
     const sTag = scope.tagName;
@@ -65,6 +64,8 @@ export const inlineBackdropScanMethods = {
       for (let i = 0; i < found.length; i++) mediaNodes.push(found[i]);
     }
     if (scope.shadowRoot || this.hasShadowRoots !== false) collectOpenShadowMedia(scope, mediaNodes);
+
+    this.scanChartCanvases(scope, mediaNodes);
 
     let mediaChecks = 0;
     // Enforce frame budget periodically even when mediaNodes are skipped before reaching 16 checks
@@ -183,9 +184,9 @@ export const inlineBackdropScanMethods = {
           if (el.getAttribute('data-dl-dim') === '1' || el.getAttribute('data-dl-inv') === '1') continue;
           if (el.childElementCount === 0 && !(el.textContent && el.textContent.trim())) continue;
 
-          let cs;
-          try { cs = window.getComputedStyle(el); } catch { continue; }
-          const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
+          const cs = getElCS(el);
+          if (!cs) continue;
+          const bgImg = cs.backgroundImage ? cs.backgroundImage : '';
           const hasBgUrl = bgImg && bgImg !== 'none' && bgImg.includes('url(');
           const isGradientOverlay =
             !hasBgUrl &&
@@ -252,7 +253,11 @@ export const inlineBackdropScanMethods = {
     }
 
     if (typeof this._scanOverlaysOverLightMedia === 'function') {
-      this._scanOverlaysOverLightMedia(scope);
+      const hasLight = this._lightMediaRects && this._lightMediaRects.length > 0;
+      if (hasLight || this._lastLightMediaScanGen !== this.sheetGen) {
+        this._lastLightMediaScanGen = this.sheetGen;
+        this._scanOverlaysOverLightMedia(scope);
+      }
     }
   },
 
@@ -260,12 +265,18 @@ export const inlineBackdropScanMethods = {
    * Make light-theme chart canvases (ECharts/ZRender, Chart.js, Highcharts, …)
    * readable on DarkLite's dark page. Decorative/WebGL/video canvases are ignored.
    */
-  scanChartCanvases(scope) {
+  scanChartCanvases(scope, precollectedMedia = null) {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
     const nodes = [];
-    if (scope.tagName === 'CANVAS') nodes.push(scope);
-    const found = scope.querySelectorAll('canvas');
-    for (let i = 0; i < found.length; i++) nodes.push(found[i]);
+    if (precollectedMedia) {
+      for (let i = 0; i < precollectedMedia.length; i++) {
+        if (precollectedMedia[i] && precollectedMedia[i].tagName === 'CANVAS') nodes.push(precollectedMedia[i]);
+      }
+    } else {
+      if (scope.tagName === 'CANVAS') nodes.push(scope);
+      const found = scope.querySelectorAll('canvas');
+      for (let i = 0; i < found.length; i++) nodes.push(found[i]);
+    }
     const limit = Math.min(nodes.length, 24);
     for (let i = 0; i < limit; i++) {
       const el = nodes[i];
@@ -312,9 +323,9 @@ export const inlineBackdropScanMethods = {
     let cur = el && el.parentElement;
     for (let depth = 0; cur && cur.nodeType === 1 && depth < 8; depth++, cur = cur.parentElement) {
       if (cur.tagName === 'HTML' || cur.tagName === 'BODY') break;
-      let cs;
-      try { cs = window.getComputedStyle(cur); } catch { break; }
-      const bg = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      const cs = getElCS(cur);
+      if (!cs) break;
+      const bg = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
       if (bg && bg[3] >= 0.72) return true;
       if (stopEl && cur === stopEl) break;
     }
@@ -355,6 +366,8 @@ export const inlineBackdropScanMethods = {
     for (const ref of this.invCtrlEls) {
       const el = ref.deref();
       if (!el || !el.isConnected) continue;
+      const st = this.invCtrlState && this.invCtrlState.get(el);
+      if (st && st.sheetGen === this.sheetGen && !st.inverted && el.getAttribute('data-dl-inv-ctrl') !== '1') continue;
       if (this._ctrlSitsOnLightMedia(el)) pending.push(el);
     }
     for (let i = 0; i < pending.length; i++) {
@@ -376,9 +389,9 @@ export const inlineBackdropScanMethods = {
       const t = found[i];
       if (!t || !t.isConnected) continue;
       if (t.getAttribute && t.getAttribute('data-dl-inv-ctrl') === '1') continue;
-      let cs;
-      try { cs = window.getComputedStyle(t); } catch { continue; }
-      const bg = cs && cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
+      const cs = getElCS(t);
+      if (!cs) continue;
+      const bg = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
       if (bg && bg[3] >= 0.65) continue;
       hits.push(t);
     }
@@ -387,9 +400,9 @@ export const inlineBackdropScanMethods = {
 
   _considerBgMedia(el, media) {
     if (!el || !el.isConnected || !el.getBoundingClientRect || media.length >= 16) return;
-    let cs;
-    try { cs = window.getComputedStyle(el); } catch { return; }
-    const bgImg = cs && cs.backgroundImage ? cs.backgroundImage : '';
+    const cs = getElCS(el);
+    if (!cs) return;
+    const bgImg = cs.backgroundImage ? cs.backgroundImage : '';
     if (!bgImg || bgImg === 'none' || bgImg.indexOf('url(') === -1) return;
     let rect;
     try { rect = el.getBoundingClientRect(); } catch { return; }
@@ -481,9 +494,9 @@ export const inlineBackdropScanMethods = {
       let oRect;
       try { oRect = overlay.getBoundingClientRect(); } catch { continue; }
       if (!oRect || oRect.width < 80 || oRect.height < 24 || oRect.height > 220) continue;
-      let ocs;
-      try { ocs = window.getComputedStyle(overlay); } catch { continue; }
-      const obg = ocs && ocs.backgroundColor ? parseColor(ocs.backgroundColor) : null;
+      const ocs = getElCS(overlay);
+      if (!ocs) continue;
+      const obg = ocs.backgroundColor ? parseColor(ocs.backgroundColor) : null;
       if (obg && obg[3] >= 0.45) continue;
 
       let lightHit = null;

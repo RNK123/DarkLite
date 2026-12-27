@@ -67,8 +67,8 @@ export class InlineEngine {
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
-    this.checkedDots = new WeakSet();
-    this.checkedAccentSpans = new WeakSet();
+    this.checkedDots = new WeakMap(); // values hold the sheetGen of last full check
+    this.checkedAccentSpans = new WeakMap(); // values hold the sheetGen of last full check
     this.checkedBackdropSig = new WeakMap();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
@@ -83,6 +83,7 @@ export class InlineEngine {
     this.sheetGen = 0;
     this.imgProbeCache = new Map();
     this.logoUrlCache = new Map();
+    this._pseudoSvgCache = new Map();
     this.loadListenedImgs = new WeakSet();
     this.backdropLoadImgs = new WeakSet();
     this.svgKindCache = new WeakMap();
@@ -298,9 +299,6 @@ export class InlineEngine {
 
   bumpSheetGen() {
     this.sheetGen++;
-    this.checkedDots = new WeakSet();
-    this.checkedAccentSpans = new WeakSet();
-    this._origSurfLumCache = new WeakMap();
   }
 
   _applyOpts(opts = {}) {
@@ -513,6 +511,7 @@ export class InlineEngine {
     if (len === 0) return 0;
 
     const deadline = performance.now() + Math.max(0.25, budgetMs);
+    const childProbeSelector = this.smartIcons ? `${UI_CHROME_SELECTOR},canvas` : 'img,canvas';
     const seen = len > 1 ? new Set() : null;
     const processedRoots = len > 1 ? new Set() : null;
     const parentChromeCache = this.smartIcons && len > 4 ? new Map() : null;
@@ -604,7 +603,7 @@ export class InlineEngine {
           for (let j = 0; j < imgs.length; j++) this.checkImage(imgs[j]);
         }
         if (!scheduleUi && !isSvgInternal) {
-          scheduleUi = hadImg || hadSvg || (typeof el.querySelector === 'function' && !!((this.smartIcons && el.querySelector(UI_CHROME_SELECTOR)) || (!this.smartIcons && el.querySelector('img,canvas')) || (this.smartIcons && el.querySelector('canvas'))));
+          scheduleUi = hadImg || hadSvg || (typeof el.querySelector === 'function' && !!el.querySelector(childProbeSelector));
         }
       }
       if (scheduleUi) this.scheduleUiIconScan(el);
@@ -812,8 +811,9 @@ export class InlineEngine {
     this.probedRemoteImgs = new WeakSet();
     this.probedRemoteBackdrops = new WeakSet();
     this.checkedBackdrops = new WeakSet();
-    this.checkedDots = new WeakSet();
-    this.checkedAccentSpans = new WeakSet();
+    // restore is a rare path: fresh WeakMaps are acceptable here
+    this.checkedDots = new WeakMap(); // values hold the sheetGen of last full check
+    this.checkedAccentSpans = new WeakMap(); // values hold the sheetGen of last full check
     this.checkedBackdropSig = new WeakMap();
     this.checkedBgGen = new WeakMap();
     this.invCtrlState = new WeakMap();
@@ -827,7 +827,8 @@ export class InlineEngine {
     this._hasExtMutated = false;
     this.hasInlineBgUrl = false;
     this.imgProbeCache = new Map();
-    this.logoUrlCache = new Map();
+    if (this.logoUrlCache) this.logoUrlCache.clear(); else this.logoUrlCache = new Map();
+    if (this._pseudoSvgCache) this._pseudoSvgCache.clear(); else this._pseudoSvgCache = new Map();
     this.loadListenedImgs = new WeakSet();
     this.backdropLoadImgs = new WeakSet();
     this.svgKindCache = new WeakMap();

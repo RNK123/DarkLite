@@ -16,7 +16,8 @@ const INDICATOR_DOT_SELECTOR =
   '[class*="rounded-full"],[class*="rounded-circle"],[class*="dot" i],[class*="bullet" i],' +
   '[class*="radio__icon"],[class*="checkbox__icon"],[role="switch"] > span:empty,[class*="thumb" i]:empty,' +
   'div:empty[class*="bg-"],span:empty[class*="bg-"],' +
-  'div:empty[style*="background"],span:empty[style*="background"]';
+  'div:empty[style*="background"],span:empty[style*="background"],' +
+  'ol[class*="dots"] > li:empty,div:empty[class*="w-["],span:empty[class*="w-["]';
 const REPEATING_PATTERN_GRAD_RE = /repeating-(?:conic|linear)-gradient\(/i;
 const MASK_ICON_SELECTOR = '[class*="icon"],[class*="picto"],[class*="mask-"]';
 const GRAD_COLOR_TOKEN_RE = /rgba?\(\s*[^)]+\)|#[0-9a-f]{3,8}\b/gi;
@@ -231,7 +232,7 @@ export const inlineUiIconMethods = {
         if (dotChecks >= 64 || ((i & 63) === 63 && performance.now() >= dotDeadline)) break;
         const sp = spans[i];
         if (!sp || visited.has(sp) || sp.firstElementChild !== null) continue;
-        if (this.checkedAccentSpans && this.checkedAccentSpans.has(sp)) continue;
+        if (this.checkedAccentSpans && this.checkedAccentSpans.get(sp) === this.sheetGen) continue;
         const fc = sp.firstChild;
         if (fc !== null && (fc.nextSibling !== null || fc.nodeType !== 3 || fc.nodeValue.trim().length > 0)) continue;
         dotChecks++;
@@ -385,7 +386,7 @@ export const inlineUiIconMethods = {
     const w = rect.width;
     const h = rect.height;
     if (w === 0 && h === 0) return false;
-    if (this.checkedAccentSpans) this.checkedAccentSpans.add(el);
+    if (this.checkedAccentSpans) this.checkedAccentSpans.set(el, this.sheetGen);
     if (w < 3 || w > 16 || h < 3 || h > 16 || Math.abs(w - h) > 4) return false;
     let cs;
     try { cs = getElCS(el); } catch { return false; }
@@ -416,7 +417,7 @@ export const inlineUiIconMethods = {
       }
       const el = dots[i];
       if (!el || !el.isConnected || el.childElementCount > 0 || (el.firstChild && el.textContent && el.textContent.trim().length > 0)) continue;
-      if (this.checkedDots && this.checkedDots.has(el)) continue;
+      if (this.checkedDots && (typeof this.checkedDots.get === 'function' ? this.checkedDots.get(el) === this.sheetGen : this.checkedDots.has(el))) continue;
       if (isFormCheckControl(el)) continue;
       const tag = el.tagName;
       if (tag === 'IMG' || tag === 'SVG' || tag === 'INPUT' || tag === 'HR' || tag === 'BR') continue;
@@ -426,7 +427,10 @@ export const inlineUiIconMethods = {
       rectReads++;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) continue;
-      if (this.checkedDots) this.checkedDots.add(el);
+      if (this.checkedDots) {
+        if (typeof this.checkedDots.set === 'function') this.checkedDots.set(el, this.sheetGen);
+        else this.checkedDots.add(el);
+      }
       if (rect.width < 5 || rect.width > 36 || rect.height < 5 || rect.height > 28) continue;
       dotChecks++;
       let cs;
@@ -440,7 +444,7 @@ export const inlineUiIconMethods = {
         }
         continue;
       }
-      if (rect.width > 24 || rect.height > 24 || Math.abs(rect.width - rect.height) > 8) continue;
+      if (rect.width > 26 || rect.height > 26 || Math.abs(rect.width - rect.height) > 8) continue;
       const bg = cs.backgroundColor ? parseColor(cs.backgroundColor.trim()) : null;
       if (!bg || bg[3] < 0.5) continue;
       const lum = relativeLuminance(bg[0], bg[1], bg[2]);
@@ -449,10 +453,12 @@ export const inlineUiIconMethods = {
       if (isChromatic) {
         if (lum >= 0.075) continue;
       } else {
-        if (lum >= 0.055) continue;
+        if (lum >= 0.08) continue;
         const isSwitchThumb = (el.parentElement && el.parentElement.getAttribute && el.parentElement.getAttribute('role') === 'switch') || /thumb/i.test(cls);
-        const maxNeutral = isSwitchThumb ? 24 : 20;
-        if (!isRoundedRadius(cs.borderRadius || '') || rect.width > maxNeutral || rect.height > maxNeutral || Math.abs(rect.width - rect.height) > 4) continue;
+        const maxNeutral = isSwitchThumb ? 24 : 26;
+        const brStr = cs.borderRadius || '';
+        const isDotItem = tag === 'LI';
+        if ((!isRoundedRadius(brStr) && !isDotItem) || rect.width > maxNeutral || rect.height > maxNeutral || Math.abs(rect.width - rect.height) > 4) continue;
       }
       if (!this._isOnDarkSurface(el, false, surfaceCache)) continue;
       const targetBg = isChromatic
@@ -502,7 +508,39 @@ export const inlineUiIconMethods = {
     const fg = cs.color ? parseColor(cs.color.trim()) : null;
     const fgLum = fg && fg[3] >= 0.25 ? relativeLuminance(fg[0], fg[1], fg[2]) : 0.7;
     if (bgLum > 0.45 && fgLum > 0.45) writeUiProp(this, writes, el, 'color', this.transformer.invertedTextCss || '#111315');
-    else if (bgLum < 0.14 && fgLum < 0.18) writeUiProp(this, writes, el, 'color', this.transformer.textCss);
+    else if (bgLum < 0.14 && fgLum < 0.45) writeUiProp(this, writes, el, 'color', this.transformer.textCss);
+    if (bgLum < 0.14) {
+      // Dark neutral checked backgrounds need a visible border even when the author's own
+      // border is dark (contrast < 3.0 against the background) so the check stays legible.
+      const bgSpread = bg && bg[3] >= 0.5 ? Math.max(bg[0], bg[1], bg[2]) - Math.min(bg[0], bg[1], bg[2]) : 0;
+      if (bgSpread < 24 && hasBorder) {
+        const bd = cs.borderTopColor ? parseColor(cs.borderTopColor.trim()) : null;
+        if (!bd || bd[3] < 0.25 || contrastRatio(bd, bgRef) < 3.0) writeUiProp(this, writes, el, 'border-color', this.transformer.textCss);
+      }
+    }
+    // Inner SVG check glyphs: lift dark paint on dark checked backgrounds and darken
+    // light paint on light checked backgrounds so the tick mark is always visible.
+    if (typeof el.querySelectorAll === 'function') {
+      let shapes = null;
+      try { shapes = el.querySelectorAll('svg path,svg polyline,svg line,svg polygon,svg rect,svg circle'); } catch {}
+      const lim = shapes ? Math.min(shapes.length, 12) : 0;
+      for (let i = 0; i < lim; i++) {
+        const sh = shapes[i];
+        if (!sh) continue;
+        let scs;
+        try { scs = getElCS(sh); } catch { continue; }
+        if (!scs) continue;
+        for (const prop of ['fill', 'stroke']) {
+          const paint = scs[prop];
+          if (!paint || paint === 'none' || paint === 'transparent') continue;
+          const p = parseColor(paint.trim());
+          if (!p || p[3] < 0.25) continue;
+          const lum = relativeLuminance(p[0], p[1], p[2]);
+          if (bgLum < 0.14 && lum < 0.18) writeUiProp(this, writes, sh, prop, this.transformer.textCss);
+          else if (bgLum > 0.45 && lum > 0.45) writeUiProp(this, writes, sh, prop, this.transformer.invertedTextCss || '#111315');
+        }
+      }
+    }
   },
 
   _inspectUiChromeElement(el, isChromeSelf, surfaceCache, writes, pseudoBatch = null) {
@@ -658,33 +696,35 @@ export const inlineUiIconMethods = {
     }
   },
 
-  _svgComputedPaintIsLightMono(svg) {
-    if (!svg || typeof svg.querySelectorAll !== 'function') return false;
+  _svgComputedPaintIsLightMono(svg, paintPairs = null) {
+    if (!svg) return false;
     const winSvg = getElWin(svg);
     if (!winSvg || typeof winSvg.getComputedStyle !== 'function') return false;
     const shapes = svg.querySelectorAll('path,rect,circle,ellipse,line,polyline,polygon');
     const limit = Math.min(shapes.length, 24);
     let light = 0;
     let total = 0;
+    let disqualified = false;
     for (let i = 0; i < limit; i++) {
       const sh = shapes[i];
       if (sh.closest && sh.closest('mask,clipPath,defs')) continue;
       let scs;
       try { scs = getElCS(sh); } catch { continue; }
       if (!scs) continue;
+      if (paintPairs) paintPairs.push(sh, scs);
       for (const paint of [scs.fill, scs.stroke]) {
         if (!paint || paint === 'none' || paint === 'transparent') continue;
         const p = parseColor(paint);
         if (!p || p[3] < 0.2) continue;
         const lum = relativeLuminance(p[0], p[1], p[2]);
         const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-        if (spread > 48 && lum < 0.92) return false;
+        if (spread > 48 && lum < 0.92) disqualified = true;
         total++;
         if (lum >= 0.55 && spread <= 48) light++;
-        else return false;
+        else disqualified = true;
       }
     }
-    return total > 0 && light === total;
+    return total > 0 && light === total && !disqualified;
   },
 
   _inspectUiSvgIcon(svg, surfaceCache, writes) {
@@ -699,11 +739,14 @@ export const inlineUiIconMethods = {
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0 || rect.width > 48 || rect.height > 48) return;
 
+    // Single bounded shape pass: collect (shape, cs) pairs once for both light-mono detection and dark rewrites.
+    const paintPairs = [];
+    const lightMono = this._svgComputedPaintIsLightMono(svg, paintPairs);
     // Author `filter: invert()` on a light/white icon (or its wrapper) paints it black.
     // Once DarkLite darkens the header/surface, undo that invert so the light glyph stays visible.
     // Also pin `hover:invert` / `group-hover:invert` hosts before interaction applies the filter.
-    if (!this._findAuthorInvertHost && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
-    if (this._svgComputedPaintIsLightMono && this._svgComputedPaintIsLightMono(svg)) {
+    if (lightMono) {
+      if (!this._findAuthorInvertHost && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
       this._maybeNeutralizeLightAuthorInvert(svg, surfaceCache);
     }
 
@@ -733,15 +776,11 @@ export const inlineUiIconMethods = {
     if (svg.getAttribute('data-dl-inv') === '1') return;
 
     // (f) Computed-paint safety net for small inline `<svg>` shapes (CSS rules, internal `<style>`, Tailwind `.fill-black`)
+    // Reuses the shape/computed-style pairs collected in the single pass above (no second query!).
     if (!this._isOnDarkSurface(svg, false, surfaceCache)) return;
-    const shapes = svg.querySelectorAll('path,rect,circle,ellipse,line,polyline,polygon');
-    const limit = Math.min(shapes.length, 24);
-    for (let i = 0; i < limit; i++) {
-      const sh = shapes[i];
-      if (sh.closest && sh.closest('mask,clipPath,defs')) continue;
-      let scs;
-      try { scs = getElCS(sh); } catch { continue; }
-      if (!scs) continue;
+    for (let i = 0; i < paintPairs.length; i += 2) {
+      const sh = paintPairs[i];
+      const scs = paintPairs[i + 1];
 
       if (this._isDarkNeutralColor(scs.fill, 0.16, 36)) {
         if (!this._isBackdropShape && typeof this._ensureSvgMixin === 'function') this._ensureSvgMixin();

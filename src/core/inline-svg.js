@@ -4,6 +4,7 @@
 import { ROLE } from './constants.js';
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
+import { getElCS } from './inline-pseudo-icons.js';
 
 const DIAGRAM_HINT_RE = /(?:mermaid|recharts|highcharts|plotly|echarts|vega|apexcharts|chart|graph|diagram|flowchart|excalidraw|graphviz|visx|cytoscape|d3-|nvd3|c3-)/i;
 const NODE_BOX_CLASS_RE = /(?:node|box|card|panel|label|bg|backdrop|container|cluster)/i;
@@ -119,8 +120,11 @@ export const inlineSvgMethods = {
   _classifySvg(svgRoot) {
     if (!svgRoot) return 'icon';
     const childCount = svgRoot.childElementCount || 0;
+    const clsKey = typeof svgRoot.className === 'string'
+      ? svgRoot.className
+      : ((svgRoot.className && svgRoot.className.baseVal) || '');
     const cached = this.svgKindCache.get(svgRoot);
-    if (cached && cached.count === childCount && childCount > 0) {
+    if (cached && cached.count === childCount && cached.cls === clsKey && childCount > 0) {
       return cached.kind;
     }
 
@@ -140,32 +144,42 @@ export const inlineSvgMethods = {
       }
     };
 
-    const hasMarker = !!svgRoot.querySelector('marker');
-    const hasForeign = !!svgRoot.querySelector('foreignObject');
+    const hasDiagramChild = !!svgRoot.querySelector('marker,foreignObject');
 
     let kind = 'icon';
-    const isKnownTinyIcon = measured && w <= 64 && h <= 64 && !hasMarker && !hasForeign;
+    const isKnownTinyIcon = measured && w <= 64 && h <= 64 && !hasDiagramChild;
     if (!isKnownTinyIcon) {
       const hintStr =
-        (svgRoot.getAttribute('class') || '') + ' ' +
+        clsKey + ' ' +
         (svgRoot.id || '') + ' ' +
         (svgRoot.getAttribute('aria-roledescription') || '');
       const isGraphicDoc = (svgRoot.getAttribute('role') || '').toLowerCase() === 'graphics-document';
       const textCount = svgRoot.querySelectorAll('text').length;
       const hasDiagramHint = DIAGRAM_HINT_RE.test(hintStr);
-      const hasChartMedia = !!svgRoot.querySelector('image') && !!svgRoot.querySelector('path,line,polyline');
+      const shapeNodes = svgRoot.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,line');
+      let hasChartShape = false;
+      let hasGeoShape = false;
+      let paintedCount = 0;
+      for (let i = 0; i < shapeNodes.length; i++) {
+        const n = shapeNodes[i];
+        const tl = n.tagName ? n.tagName.toLowerCase() : '';
+        if (tl === 'path' || tl === 'line' || tl === 'polyline') hasChartShape = true;
+        if (tl === 'rect' || tl === 'line' || tl === 'polyline' || tl === 'polygon') hasGeoShape = true;
+        if (n.hasAttribute && (n.hasAttribute('fill') || n.hasAttribute('stroke'))) paintedCount++;
+      }
+      const hasChartMedia = !!svgRoot.querySelector('image') && hasChartShape;
+      hasGeoShape = textCount >= 2 && hasGeoShape;
 
-      if (hasMarker || hasForeign || isGraphicDoc || textCount >= 3 ||
-          (textCount >= 2 && !!svgRoot.querySelector('rect,line,polyline,polygon')) ||
+      if (hasDiagramChild || isGraphicDoc || textCount >= 3 ||
+          hasGeoShape ||
           hasDiagramHint || hasChartMedia) {
         ensureSize();
-        const isTinyIcon = w > 0 && h > 0 && w <= 64 && h <= 64 && !hasMarker && !hasForeign;
+        const isTinyIcon = w > 0 && h > 0 && w <= 64 && h <= 64 && !hasDiagramChild;
         if (!isTinyIcon && (
-          hasMarker ||
-          hasForeign ||
+          hasDiagramChild ||
           isGraphicDoc ||
           textCount >= 3 ||
-          (textCount >= 2 && !!svgRoot.querySelector('rect,line,polyline,polygon')) ||
+          hasGeoShape ||
           ((hasDiagramHint || hasChartMedia) && (textCount > 0 || w > 80 || h > 80))
         )) {
           kind = 'diagram';
@@ -175,13 +189,12 @@ export const inlineSvgMethods = {
       if (kind === 'icon') {
         // Only check illustration (> 25 shapes + >= 5 chroma colors + w > 240 && h > 180)
         // when the SVG actually has > 25 painted shapes (skips layout on all small UI icons!).
-        const shapes = svgRoot.querySelectorAll('[fill],[stroke]');
-        if (shapes.length > 25) {
+        if (paintedCount > 25) {
           ensureSize();
           if (w > 240 && h > 180) {
             const chromaColors = new Set();
-            for (let i = 0; i < Math.min(shapes.length, 60); i++) {
-              const f = shapes[i].getAttribute('fill');
+            for (let i = 0; i < Math.min(shapeNodes.length, 60); i++) {
+              const f = shapeNodes[i].getAttribute('fill');
               if (!f || f === 'none' || f === 'currentColor' || f.startsWith('url(')) continue;
               const p = parseColor(f);
               if (p) {
@@ -199,7 +212,7 @@ export const inlineSvgMethods = {
     }
 
     if (childCount > 0) {
-      this.svgKindCache.set(svgRoot, { kind, count: childCount });
+      this.svgKindCache.set(svgRoot, { kind, count: childCount, cls: clsKey });
     }
     return kind;
   },
@@ -240,15 +253,14 @@ export const inlineSvgMethods = {
       tonal = true;
     } else {
       const parent = svgRoot.parentElement;
-      if (parent && typeof window !== 'undefined' && window.getComputedStyle) {
-        try {
-          const bg = window.getComputedStyle(parent).backgroundColor;
-          const p = bg ? parseColor(bg) : null;
-          if (p && p[3] >= 0.5) {
-            const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-            if (spread >= 24 && relativeLuminance(p[0], p[1], p[2]) < 0.25) tonal = true;
-          }
-        } catch {}
+      if (parent) {
+        const pcs = getElCS(parent);
+        const bg = pcs && pcs.backgroundColor;
+        const p = bg ? parseColor(bg) : null;
+        if (p && p[3] >= 0.5) {
+          const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+          if (spread >= 24 && relativeLuminance(p[0], p[1], p[2]) < 0.25) tonal = true;
+        }
       }
     }
     rec.isTonal = tonal;

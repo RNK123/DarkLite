@@ -371,29 +371,33 @@ async function syncScheduleAlarm(cfg) {
 
 if (api.contextMenus && api.contextMenus.onClicked) {
   api.contextMenus.onClicked.addListener(async (info, tab) => {
-    if (!tab || !isValidTabId(tab.id)) return;
-    if (info.menuItemId === MENU_TOGGLE_SITE) {
-      await toggleSiteForTab(tab);
-      return;
-    }
-    if (info.menuItemId === MENU_CAPTURE_BUG) {
-      execTabScript(tab.id, 'bug-capture.js');
-      return;
-    }
-    if (info.menuItemId === MENU_TOGGLE_ELEMENT) {
-      const opts = typeof info.frameId === 'number' ? { frameId: info.frameId } : undefined;
-      try {
-        await api.tabs.sendMessage(tab.id, { type: 'TOGGLE_CONTEXT_ELEMENT', srcUrl: info.srcUrl || '' }, opts);
-      } catch {
-        // Content script wasn't injected yet -> inject and notify
-        if (isInjectableTabUrl(tab.url)) {
-          await injectTab(tab.id);
-          try {
-            await api.tabs.sendMessage(tab.id, { type: 'TOGGLE_CONTEXT_ELEMENT', srcUrl: info.srcUrl || '' }, opts);
-          } catch {}
+    try {
+      if (!tab || !isValidTabId(tab.id)) return;
+      if (info.menuItemId === MENU_TOGGLE_SITE) {
+        await toggleSiteForTab(tab);
+        return;
+      }
+      if (info.menuItemId === MENU_CAPTURE_BUG) {
+        execTabScript(tab.id, 'bug-capture.js');
+        return;
+      }
+      if (info.menuItemId === MENU_TOGGLE_ELEMENT) {
+        const opts = typeof info.frameId === 'number' && Number.isInteger(info.frameId) && info.frameId >= 0
+          ? { frameId: info.frameId }
+          : undefined;
+        try {
+          await api.tabs.sendMessage(tab.id, { type: 'TOGGLE_CONTEXT_ELEMENT', srcUrl: info.srcUrl || '' }, opts);
+        } catch {
+          // Content script wasn't injected yet -> inject and notify
+          if (isInjectableTabUrl(tab.url)) {
+            await injectTab(tab.id);
+            try {
+              await api.tabs.sendMessage(tab.id, { type: 'TOGGLE_CONTEXT_ELEMENT', srcUrl: info.srcUrl || '' }, opts);
+            } catch {}
+          }
         }
       }
-    }
+    } catch {}
   });
 }
 
@@ -526,7 +530,7 @@ if (api.commands) {
         const tab = tabs && tabs[0];
         if (!tab) return;
         if (command === 'toggle-site') await toggleSiteForTab(tab);
-        else execTabScript(tab.id, 'bug-capture.js');
+        else if (isValidTabId(tab.id)) execTabScript(tab.id, 'bug-capture.js');
       } catch {}
     }
   });

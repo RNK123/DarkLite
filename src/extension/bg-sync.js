@@ -49,7 +49,7 @@ export async function hotInjectMatchingTabs(cfg) {
     const tabs = await api.tabs.query({});
     const tasks = [];
     for (const tab of tabs) {
-      if (!tab || !tab.id || !isInjectableTabUrl(tab.url)) continue;
+      if (!tab || !isValidTabIdLocal(tab.id) || !isInjectableTabUrl(tab.url)) continue;
       const host = normalizeHost(tab.url);
       if (!host) continue;
       const st = resolveSiteState(cfg, host);
@@ -126,7 +126,7 @@ export async function toggleSiteForTab(tab) {
     becameEnabled = exists;
   }
   await storageSet(cfg);
-  if (becameEnabled && cfg.enabled && tab && tab.id) {
+  if (becameEnabled && cfg.enabled && tab && isValidTabIdLocal(tab.id)) {
     await injectTab(tab.id);
   }
 }

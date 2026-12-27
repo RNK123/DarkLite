@@ -302,7 +302,7 @@ describe('Minifier & Build Compaction Transforms (r2-minifier)', () => {
               bumped: this._bumpInternal(3),
               opt: this?._internalCounter,
               objKey: o._internalCounter,
-              strMethod: this[stubNames[0]](),
+              strMethod: this['_keepViaString'](),
               tplMethod: this._keepViaTemplate(),
               dunder: this.__dlOwned,
               localVar: _localOnlyVar,

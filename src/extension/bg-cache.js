@@ -5,11 +5,11 @@ const PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PERSIST_CSS_MAX_ENTRIES = 260;
 const PERSIST_IMG_MAX_ENTRIES = 200;
 
-const MAX_RAW_ENTRIES = 80;
+const MAX_RAW_ENTRIES = 120;
 const MAX_RAW_BYTES = 16 * 1024 * 1024;
 const MAX_SINGLE_SHEET_BYTES = 4 * 1024 * 1024;
-const MAX_COMPILED_ENTRIES = 120;
-const MAX_IMG_ENTRIES = 160;
+const MAX_COMPILED_ENTRIES = 200;
+const MAX_IMG_ENTRIES = 320;
 
 const rawCache = new Map(); // url -> { css: string, bytes: number, ts: number }
 let rawCacheBytes = 0;
@@ -76,10 +76,23 @@ async function persistPut(kind, key, text) {
     if (persistWriteCounters[bucket] % 16 === 0) {
       const cap = bucket === 'img' ? PERSIST_IMG_MAX_ENTRIES : PERSIST_CSS_MAX_ENTRIES;
       const keys = await cache.keys();
-      if (keys.length > cap) {
-        const dropCount = keys.length - cap;
+      const now = Date.now();
+      const liveKeys = [];
+      // Sweep TTL-expired entries first so live entries stay cached longer
+      for (let i = 0; i < keys.length; i++) {
+        let expired = false;
+        try {
+          const hit = await cache.match(keys[i]);
+          const ts = hit ? Number(hit.headers.get('x-dl-ts') || 0) : 0;
+          if (ts > 0 && now - ts > PERSIST_TTL_MS) expired = true;
+        } catch {}
+        if (expired) cache.delete(keys[i]).catch(() => {});
+        else liveKeys.push(keys[i]);
+      }
+      if (liveKeys.length > cap) {
+        const dropCount = liveKeys.length - cap;
         for (let i = 0; i < dropCount; i++) {
-          cache.delete(keys[i]).catch(() => {});
+          cache.delete(liveKeys[i]).catch(() => {});
         }
       }
     }
@@ -146,7 +159,7 @@ function putCompiledCache(key, css, writePersist = true) {
 
 function putImgCache(key, verdict, writePersist = true) {
   lruPut(imgProbeCache, MAX_IMG_ENTRIES, key, verdict);
-  if (writePersist && verdict !== undefined) {
+  if (writePersist && verdict !== undefined && verdict !== null) {
     try { persistPut('img', key, JSON.stringify(verdict)); } catch {}
   }
 }

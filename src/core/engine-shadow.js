@@ -103,6 +103,15 @@ export const shadowMethods = {
       for (let i = 0; i < muts.length; i++) {
         const m = muts[i];
         if (m.type === 'childList') {
+          if (m.target && m.target.nodeType === 1 && (m.target.tagName === 'STYLE' || m.target.tagName === 'style')) {
+            const root = m.target.getRootNode ? m.target.getRootNode() : null;
+            if (root && this.shadowMap.has(root)) {
+              this.shadowMap.get(root).settled = false;
+              if (this._enqueueShadowRoot) this._enqueueShadowRoot(root);
+              else this.pendingShadowRoots.push(root);
+            }
+            continue;
+          }
           for (let j = 0; j < m.addedNodes.length; j++) {
             const n = m.addedNodes[j];
             if (n.nodeType !== 1) continue;
@@ -149,7 +158,7 @@ export const shadowMethods = {
             }
           }
         } else if (m.type === 'attributes' && m.target.nodeType === 1) {
-          if ((m.attributeName === 'media' || m.attributeName === 'disabled') && m.target.tagName === 'LINK') {
+          if ((m.attributeName === 'media' || m.attributeName === 'disabled' || m.attributeName === 'href' || m.attributeName === 'rel') && m.target.tagName === 'LINK') {
             const root = m.target.getRootNode ? m.target.getRootNode() : null;
             if (root && this.shadowMap.has(root)) {
               this.shadowMap.get(root).settled = false;
@@ -347,7 +356,7 @@ export const shadowMethods = {
       this.metrics.shadowRoots = this._shadowCount;
       if (this.inlineEngine) this.inlineEngine.hasShadowRoots = true;
       this._ensureSharedShadowObserver().observe(sr, {
-        childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'bgcolor', 'media', 'disabled', 'aria-checked', 'data-state'],
+        childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'bgcolor', 'media', 'disabled', 'href', 'rel', 'aria-checked', 'data-state'],
       });
     } else if (forceRecompile) {
       rec.countedReuse = false;

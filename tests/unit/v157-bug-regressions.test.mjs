@@ -114,7 +114,9 @@ describe('v1.5.7 Google Symbols <img> SVG icons and hydration stripping', () => 
 
   it('observes data-dl-inv / data-dl-dim mutations so stripped markers can be restored', () => {
     const src = fs.readFileSync(path.join(ROOT, 'src/core/engine-dom.js'), 'utf8');
-    assert.match(src, /'data-dl-inv',\s*'data-dl-dim'/);
+    const constSrc = fs.readFileSync(path.join(ROOT, 'src/core/engine-dom-constants.js'), 'utf8');
+    assert.match(constSrc, /'data-dl-inv',\s*'data-dl-dim'/);
+    assert.match(src, /SUBTREE_OBSERVE_ATTRS/);
     assert.match(src, /reapplyStrippedDlMarker/);
   });
 });

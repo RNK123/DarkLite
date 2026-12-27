@@ -214,9 +214,37 @@ function hasExplicitDarkAttrOnEl(el, prefersDark) {
   return false;
 }
 
+function hasExplicitLightAttrOnEl(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (typeof el.hasAttributes === 'function' && !el.hasAttributes()) return false;
+  const cm = (el.getAttribute('data-color-mode') || '').trim().toLowerCase();
+  if (cm === 'light') return true;
+  for (let i = 0; i < THEME_ATTRS.length; i++) {
+    const val = (el.getAttribute(THEME_ATTRS[i]) || '').trim().toLowerCase();
+    if (val && LIGHT_THEME_VAL_RE.test(val) && !DARK_THEME_VAL_RE.test(val)) return true;
+  }
+  return false;
+}
+
 function hasExplicitDarkAttr(root, body, prefersDark = false) {
   if (hasExplicitDarkAttrOnEl(root, prefersDark)) return true;
   if (body && hasExplicitDarkAttrOnEl(body, prefersDark)) return true;
+  return false;
+}
+
+function hasExplicitLightSignal(root, body, metaScheme, rootCs, bodyCs, explicitAttr) {
+  if (explicitAttr) return false;
+  if (metaScheme === 'light' || metaScheme === 'only light') return true;
+  if (rootCs) {
+    const rs = (rootCs.colorScheme || '').trim().toLowerCase();
+    if (rs === 'light' || rs === 'only light') return true;
+  }
+  if (bodyCs) {
+    const bs = (bodyCs.colorScheme || '').trim().toLowerCase();
+    if (bs === 'light' || bs === 'only light') return true;
+  }
+  if (hasExplicitLightAttrOnEl(root)) return true;
+  if (body && hasExplicitLightAttrOnEl(body)) return true;
   return false;
 }
 
@@ -394,6 +422,7 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
   // If body explicitly paints an opaque bright background (> 0.45) and no dark SPA shell wraps it,
   // exit immediately without calling getBoundingClientRect() or elementFromPoint()!
   const explicitAttr = hasExplicitDarkAttr(root, body, prefersDark);
+  const explicitLight = hasExplicitLightSignal(root, body, metaScheme, rootCs, bodyCs, explicitAttr);
   let cachedShellSurf = null;
   let cachedShellEl = null;
   if (hasExplicitBodyBg && bodyLum > 0.45 && !explicitAttr) {
@@ -550,7 +579,9 @@ export function isPageNativelyDark(doc, win, preRootCs = null, preBodyCs = null)
   }
 
   // Deep dark SPA where html/body are left unstyled transparent while full viewport content paints dark
-  if (unstyledCanvas && viewportDarkHits >= 3 && viewportDarkHits >= Math.ceil(viewportHitCount * 0.75) && nonBodyAvgLum < 0.14 && lightContentCount === 0 && (explicitAttr || browserCanvasDark || isTextOk())) {
+  // Never fire when the page explicitly declares light mode (e.g. data-theme="light" / color-scheme: light
+  // with a dark above-the-fold hero banner like babeljs.io).
+  if (!explicitLight && unstyledCanvas && viewportDarkHits >= 3 && viewportDarkHits >= Math.ceil(viewportHitCount * 0.75) && nonBodyAvgLum < 0.14 && lightContentCount === 0 && (explicitAttr || browserCanvasDark || isTextOk())) {
     return { isDark: true, reason: 'native-dark-viewport' };
   }
 

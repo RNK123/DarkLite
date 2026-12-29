@@ -8,7 +8,7 @@ import {
   recordUserSignal,
   buildTelemetryReport,
 } from '../core/telemetry.js';
-import { api, getExtVersion, storageGetKeys, storageSetObj } from './storage.js';
+import { getExtVersion, storageGetKeys, storageSetObj } from './storage.js';
 
 const FLUSH_DELAY_MS = 5000;
 const FLUSH_BATCH_SIZE = 8;

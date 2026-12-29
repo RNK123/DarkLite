@@ -3,7 +3,7 @@ import { DEFAULT_CONFIG, mergeConfig, normalizeHost } from '../core/config.js';
 import { resolveSiteState } from '../core/site-rules.js';
 import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
 import { api, STORAGE_KEY, ND_STORE_KEY, storageGetKeys, storageSetObj, sendRuntimeMessage } from './storage.js';
-import { SUPPORTS_ADOPTED, acquireAdoptedLock, releaseAdoptedLock, sameSheet } from '../core/engine-sheet-utils.js';
+import { acquireAdoptedLock, releaseAdoptedLock, sameSheet } from '../core/engine-sheet-utils.js';
 import /*@lazy*/ { toggleContextElementRule } from './content-context-rule.js';
 import { isAcceptableCssContentType, isHtmlPayload } from '../core/css-fetch-guard.js';
 

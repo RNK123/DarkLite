@@ -56,7 +56,7 @@ import {
 } from './sheet-decl.js';
 import { extractBgImageValue, resolveCssUrls } from './sheet-url.js';
 import { stripPrintFromMedia, TEXT_GRADIENT_SEL_RE, collectBorderedTokens, matchesBorderedToken } from './sheet-decl-helpers.js';
-import { createRuleCoalescer, isUnsafeCoalesceSelector } from './sheet-coalesce.js';
+import { createRuleCoalescer } from './sheet-coalesce.js';
 
 const _textRoleCtx = { swatchKind: 0, isTextClip: false, isMaskIconRule: false, isThinBarRule: false, isSmallIconBox: false, isPartialIconBorder: false, hasLightSvgStrokeHalo: false, isSvgBgFillSel: false, gFlags: 0, isCssText: true };
 const _textBorderScratch = [null, null, null, null];

@@ -7,7 +7,7 @@
 // 5. Right-click context menus (toggle site, invert/restore element).
 // 6. Toolbar icon & subtle status badge per tab, keyboard shortcuts, schedule alarm, optional `storage.sync`.
 
-import { mergeConfig, normalizeHost, hostMatchesPattern, isScheduleActive } from '../core/config.js';
+import { mergeConfig, isScheduleActive } from '../core/config.js';
 import { buildDynamicScriptRules } from '../core/site-rules.js';
 import {
   MENU_TOGGLE_SITE,

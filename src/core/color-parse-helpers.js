@@ -622,10 +622,4 @@ export function parseHex(str) {
 }
 
 // Conceptual aliases
-export const hslToRgb = hslToRgb255;
-export const oklabToRgb = oklabToRgb255;
-export const xyzD65ToRgb = xyzD65ToRgb255;
-export const xyzD50ToRgb = xyzD50ToRgb255;
-export const labToRgb = labToRgb255;
-export const srgbToLinear = srgb255ToLinear;
-export const linearToSrgb = linearToSrgb255;
+

@@ -3,7 +3,7 @@
 
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
-import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isExcludedCanvasBackdrop, isTransparentSvgPatternUrl, observeCanvasResize, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
+import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isTransparentSvgPatternUrl } from './inline-canvas-backdrop.js';
 import { inlineBackdropScanMethods } from './inline-backdrop-scan.js';
 import { getElCS } from './inline-pseudo-icons.js';
 

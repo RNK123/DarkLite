@@ -323,13 +323,79 @@ export const inlineBackdropScanMethods = {
     let cur = el && el.parentElement;
     for (let depth = 0; cur && cur.nodeType === 1 && depth < 8; depth++, cur = cur.parentElement) {
       if (cur.tagName === 'HTML' || cur.tagName === 'BODY') break;
+      if (stopEl && cur === stopEl) break;
       const cs = getElCS(cur);
       if (!cs) break;
+      const op = parseFloat(cs.opacity);
+      if (!Number.isNaN(op) && op < 0.45) continue;
       const bg = cs.backgroundColor ? parseColor(cs.backgroundColor) : null;
       if (bg && bg[3] >= 0.72) return true;
-      if (stopEl && cur === stopEl) break;
     }
     return false;
+  },
+
+  _hasOpaqueSurfaceBetween(doc, overlay, oRect, mediaEl, mediaRect) {
+    if (this._hasOpaqueAncestorSurface(overlay, mediaEl)) return true;
+    if (!doc || typeof doc.elementsFromPoint !== 'function' || !oRect || !mediaRect) return false;
+    const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
+    const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 800;
+    const ix1 = Math.max(oRect.left, mediaRect.left, 0);
+    const ix2 = Math.min(oRect.right, mediaRect.right, vw);
+    const iy1 = Math.max(oRect.top, mediaRect.top, 0);
+    const iy2 = Math.min(oRect.bottom, mediaRect.bottom, vh);
+    if (ix2 - ix1 < 4 || iy2 - iy1 < 4) return false;
+    const cy = (iy1 + iy2) * 0.5;
+    const fracs = (ix2 - ix1) >= 60 ? [0.25, 0.5, 0.75] : [0.5];
+    let sampled = 0;
+    let occluded = 0;
+    for (let f = 0; f < fracs.length; f++) {
+      const cx = ix1 + (ix2 - ix1) * fracs[f];
+      let stack;
+      try { stack = doc.elementsFromPoint(cx, cy); } catch { return false; }
+      if (!stack || stack.length === 0) continue;
+      sampled++;
+      for (let j = 0; j < stack.length; j++) {
+        const s = stack[j];
+        if (!s || s.nodeType !== 1) continue;
+        if (s === mediaEl || s.tagName === 'HTML' || s.tagName === 'BODY') break;
+        if (s === overlay) continue;
+        if (s.contains && s.contains(mediaEl)) continue;
+        const scs = getElCS(s);
+        if (!scs) continue;
+        const op = parseFloat(scs.opacity);
+        if (!Number.isNaN(op) && op < 0.45) continue;
+        const sbg = scs.backgroundColor ? parseColor(scs.backgroundColor) : null;
+        if (sbg && sbg[3] >= 0.45 && (!scs.backgroundImage || scs.backgroundImage === 'none' || !scs.backgroundImage.includes('url('))) {
+          if (overlay.contains && overlay.contains(s)) {
+            let sr;
+            try { sr = s.getBoundingClientRect ? s.getBoundingClientRect() : null; } catch { sr = null; }
+            if (!sr || sr.width < oRect.width * 0.6 || sr.height < oRect.height * 0.6) continue;
+          }
+          occluded++;
+          break;
+        }
+      }
+    }
+    return sampled > 0 && occluded >= Math.ceil(sampled / 2);
+  },
+
+  _clearOverlayMediaUnder(overlay) {
+    if (!overlay || typeof overlay.removeAttribute !== 'function') return;
+    if (overlay.getAttribute('data-dl-media-under') === '1') overlay.removeAttribute('data-dl-media-under');
+    if (overlay.getAttribute('data-dl-on-light') === '1') {
+      overlay.removeAttribute('data-dl-on-light');
+      overlay.removeAttribute('data-dl-on-light-bd');
+    }
+    if (typeof overlay.querySelectorAll === 'function') {
+      let marked;
+      try { marked = overlay.querySelectorAll('[data-dl-on-light="1"]'); } catch { marked = null; }
+      if (marked) {
+        for (let i = 0; i < marked.length; i++) {
+          marked[i].removeAttribute('data-dl-on-light');
+          marked[i].removeAttribute('data-dl-on-light-bd');
+        }
+      }
+    }
   },
 
   _ctrlSitsOnLightMedia(el) {
@@ -467,6 +533,11 @@ export const inlineBackdropScanMethods = {
       for (let hop = 0; sib && hop < 4; hop++, sib = sib.nextElementSibling) this._considerBgMedia(sib, media);
     }
     if (media.length === 0) {
+      for (let o = 0; o < overlays.length; o++) {
+        if (overlays[o].getAttribute && overlays[o].getAttribute('data-dl-media-under') === '1') {
+          this._clearOverlayMediaUnder(overlays[o]);
+        }
+      }
       this._uninvertControlsOnLightMedia();
       return;
     }
@@ -497,13 +568,19 @@ export const inlineBackdropScanMethods = {
       const ocs = getElCS(overlay);
       if (!ocs) continue;
       const obg = ocs.backgroundColor ? parseColor(ocs.backgroundColor) : null;
-      if (obg && obg[3] >= 0.45) continue;
+      if (obg && obg[3] >= 0.45) {
+        if (overlay.getAttribute && overlay.getAttribute('data-dl-media-under') === '1') {
+          this._clearOverlayMediaUnder(overlay);
+        }
+        continue;
+      }
 
       let lightHit = null;
       const oArea = Math.max(1, oRect.width * oRect.height);
       for (let m = 0; m < media.length; m++) {
         const item = media[m];
         if (this._overlapArea(oRect, item.rect) < oArea * 0.35) continue;
+        if (this._hasOpaqueSurfaceBetween(doc, overlay, oRect, item.el, item.rect)) continue;
         const lum = sampleMediaLum(item, oRect);
         if (typeof lum === 'number' && lum >= 0.32) {
           lightHit = item;
@@ -511,7 +588,12 @@ export const inlineBackdropScanMethods = {
           break;
         }
       }
-      if (!lightHit) continue;
+      if (!lightHit) {
+        if (overlay.getAttribute && overlay.getAttribute('data-dl-media-under') === '1') {
+          this._clearOverlayMediaUnder(overlay);
+        }
+        continue;
+      }
 
       this._markMediaUnder(overlay);
       this._uninvertControlsOnLightMedia();

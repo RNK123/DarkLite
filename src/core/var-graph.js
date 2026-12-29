@@ -389,7 +389,8 @@ export class VarGraph {
     const mBit = this._mBit || (this._mBit = []);
     const mVal = this._mVal || (this._mVal = []);
     const mReset = this._mReset || (this._mReset = []);
-    const invariantMemo = new Map();
+    const invariantMemo = this._invariantMemo || (this._invariantMemo = new Map());
+    invariantMemo.clear();
     const isInvariantVar = (varName) => {
       const cached = invariantMemo.get(varName);
       if (cached !== undefined) return cached;
@@ -508,7 +509,7 @@ export class VarGraph {
               mDef[mLen] = i;
               mBit[mLen] = bit;
               mVal[mLen] = lr;
-              mReset[mLen] = 0;
+              mReset[mLen] = 1;
               mLen++;
             } else if (lr === 'none' || lr === 'inherit' || lr === 'initial' || lr === 'unset') {
               mDef[mLen] = i;
@@ -527,25 +528,35 @@ export class VarGraph {
       while (pruneMask) {
         const bit = pruneMask & -pruneMask;
         pruneMask ^= bit;
-        // 1. Same-gKey last-wins (all defs with same gKey merge into one CSS rule block).
+        // 1. Same-(wKey, selector) last-wins (same specificity & wrapper stack, including across sheets when not in an anon @layer).
         for (let k = 0; k < mLen; k++) {
           if (mBit[k] !== bit || mVal[k] === null) continue;
           const d1 = list[mDef[k]];
+          const d1NoAnon = !d1.wrappers.includes('@layer');
           for (let j = k + 1; j < mLen; j++) {
             if (mBit[j] !== bit || mVal[j] === null) continue;
             const d2 = list[mDef[j]];
-            if (d2.gKey === d1.gKey && (d2.important || !d1.important)) { mVal[k] = null; break; }
+            if ((d2.gKey === d1.gKey || (d1NoAnon && d2.wKey === d1.wKey && d2.selector === d1.selector && (d2.sheetId > d1.sheetId || (d2.sheetId === d1.sheetId && d2.seq > d1.seq)))) &&
+                (d2.important || !d1.important)) {
+              mVal[k] = null;
+              break;
+            }
           }
         }
         let anyChanged = false;
+        let allStatic = true;
         let rootK = -1;
         for (let k = 0; k < mLen; k++) {
           if (mBit[k] !== bit || mVal[k] === null) continue;
           const def = list[mDef[k]];
-          if (!mReset[k] && mVal[k] !== def.raw.trim()) anyChanged = true;
-          if (!mReset[k] && def.wrappers.length === 0 && DOC_ROOT_SEL_RE.test(def.selector.trim())) rootK = k;
+          if (!mReset[k]) {
+            const rawTrim = def.raw.trim();
+            if (mVal[k] !== rawTrim) anyChanged = true;
+            if (allStatic && (rawTrim.indexOf('var(') !== -1 || rawTrim.indexOf('VAR(') !== -1)) allStatic = false;
+            if (def.wrappers.length === 0 && DOC_ROOT_SEL_RE.test(def.selector.trim())) rootK = k;
+          }
         }
-        if (!anyChanged && (bit & SCALAR_L_MASK) !== 0) {
+        if (!anyChanged && ((bit & SCALAR_L_MASK) !== 0 || allStatic)) {
           for (let k = 0; k < mLen; k++) if (mBit[k] === bit) mVal[k] = null;
           continue;
         }
@@ -627,16 +638,29 @@ export class VarGraph {
         if (!prev.wrappers.includes('@layer') && prev.wKey === entry.wKey && prev.selector === entry.selector && prev.body === entry.body) { i++; continue; }
       }
       if (entry.wrappers.length === 0) {
-        parts.push(`${entry.selector}{${entry.body}}`);
-        i++;
+        let body = entry.body;
+        let j = i + 1;
+        while (!hasAnonLayer && j < ordered.length && ordered[j].wrappers.length === 0 && ordered[j].selector === entry.selector) {
+          if (ordered[j].body !== entry.body) body += ordered[j].body;
+          j++;
+        }
+        parts.push(`${entry.selector}{${body}}`);
+        i = j;
       } else {
         // Merge strictly adjacent rules sharing identical wrapper stack (NEVER merge anonymous @layer!)
         const wk = entry.wKey;
-        let inner = `${entry.selector}{${entry.body}}`;
-        let j = i + 1;
-        while (!hasAnonLayer && j < ordered.length && ordered[j].wKey === wk) {
-          inner += `${ordered[j].selector}{${ordered[j].body}}`;
-          j++;
+        let inner = '';
+        let j = i;
+        while (j < ordered.length && (j === i || (!hasAnonLayer && ordered[j].wKey === wk))) {
+          const cur = ordered[j];
+          let body = cur.body;
+          let k = j + 1;
+          while (!hasAnonLayer && k < ordered.length && ordered[k].wKey === wk && ordered[k].selector === cur.selector) {
+            if (ordered[k].body !== cur.body) body += ordered[k].body;
+            k++;
+          }
+          inner += `${cur.selector}{${body}}`;
+          j = k;
         }
         for (let w = entry.wrappers.length - 1; w >= 0; w--) {
           inner = `${entry.wrappers[w]}{${inner}}`;

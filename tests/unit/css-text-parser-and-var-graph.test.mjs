@@ -104,10 +104,22 @@ describe('VarGraph — demand-driven role propagation & ordering', () => {
     vg.addDef(2, ':root', [], '--page-bg', '#e5e7eb', false);
     vg.addUse('--page-bg', ROLE.BG);
 
+    // Same-selector cross-sheet override prunes the dead earlier value while keeping the winning Sheet 2 value.
     const out = vg.emitCss(tr);
-    const i1 = out.indexOf(tr.transformCss('#ffffff', ROLE.BG));
-    const i2 = out.indexOf(tr.transformCss('#e5e7eb', ROLE.BG));
-    assert.ok(i1 >= 0 && i2 > i1, `Sheet 2 override must appear after sheet 1: ${out}`);
+    const v1 = tr.transformCss('#ffffff', ROLE.BG);
+    const v2 = tr.transformCss('#e5e7eb', ROLE.BG);
+    assert.ok(out.includes(v2), `Sheet 2 override must be emitted: ${out}`);
+    assert.ok(!out.includes(v1), `Dead Sheet 1 same-selector override should be pruned: ${out}`);
+
+    // Different selectors across sheets still preserve strict (sheetId, seq) cascade order.
+    const vg2 = new VarGraph();
+    vg2.addDef(1, ':root', [], '--page-bg', '#ffffff', false);
+    vg2.addDef(2, 'html', [], '--page-bg', '#e5e7eb', false);
+    vg2.addUse('--page-bg', ROLE.BG);
+    const out2 = vg2.emitCss(tr);
+    const i1 = out2.indexOf(v1);
+    const i2 = out2.indexOf(v2);
+    assert.ok(i1 >= 0 && i2 > i1, `Sheet 2 override must appear after sheet 1: ${out2}`);
   });
 
   it('clears only removed sheet definitions via clearSheet()', () => {

@@ -80,6 +80,7 @@ function computeBodySeenMask(body, dFlags) {
     if (body.indexOf('background-image:none') !== -1) m |= 256;
   }
   if (body.indexOf('text-shadow:') !== -1) m |= 16;
+  if (body.indexOf('border-image') !== -1) m |= 512;
   if (!(m & 8) && body.indexOf('outline') !== -1) m |= 8;
   return m;
 }
@@ -93,7 +94,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
   if (varGraph && (!opts || opts.varGraph !== varGraph)) {
     opts = opts ? { ...opts, varGraph } : { varGraph };
   }
-  const seen = (opts && opts.seen) || { bg: false, bgImg: false, bgImgNone: false, shadow: false, textShadow: false, border: false, fill: false, stroke: false };
+  const seen = (opts && opts.seen) || { bg: false, bgImg: false, bgImgNone: false, shadow: false, textShadow: false, border: false, borderImg: false, fill: false, stroke: false };
   if (!seen._borderedTokens) seen._borderedTokens = new Set();
   const borderedTokens = seen._borderedTokens;
   const stats = { totalRules: 0, rewrittenRules: 0, skippedRules: 0 };

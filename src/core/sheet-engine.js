@@ -688,7 +688,7 @@ export function compileCssomSheet(sheet, sheetId, transformer, varGraph, opts = 
   }
   const seen = (opts && opts.seen) || {
     bg: startRuleIdx > 0, bgImg: startRuleIdx > 0, bgImgNone: startRuleIdx > 0, shadow: startRuleIdx > 0,
-    textShadow: startRuleIdx > 0, border: startRuleIdx > 0, fill: startRuleIdx > 0, stroke: startRuleIdx > 0,
+    textShadow: startRuleIdx > 0, border: startRuleIdx > 0, borderImg: startRuleIdx > 0, fill: startRuleIdx > 0, stroke: startRuleIdx > 0,
   };
   if (!seen._borderedTokens) seen._borderedTokens = new Set();
   const out = [];

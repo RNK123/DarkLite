@@ -137,14 +137,14 @@ export function flushBorderSides(b) {
   return out;
 }
 
-const SEEN_KEYS = ['bg', 'bgImg', 'shadow', 'border', 'textShadow', 'fill', 'stroke', 'bgUrl', 'bgImgNone'];
+const SEEN_KEYS = ['bg', 'bgImg', 'shadow', 'border', 'textShadow', 'fill', 'stroke', 'bgUrl', 'bgImgNone', 'borderImg'];
 export function readSeenMask(seen) {
   let m = 0;
-  for (let i = 0; i < 9; i++) if (seen[SEEN_KEYS[i]]) m |= 1 << i;
+  for (let i = 0; i < 10; i++) if (seen[SEEN_KEYS[i]]) m |= 1 << i;
   return m;
 }
 export function applySeenMask(seen, m) {
-  for (let i = 0; i < 9; i++) if (m & (1 << i)) seen[SEEN_KEYS[i]] = true;
+  for (let i = 0; i < 10; i++) if (m & (1 << i)) seen[SEEN_KEYS[i]] = true;
 }
 
 function shouldSuppressReset(prop, lv, seen) {
@@ -152,7 +152,8 @@ function shouldSuppressReset(prop, lv, seen) {
   const isResetKw = lv === 'transparent' || lv === 'none' || lv === 'initial';
   if (prop === 'background-color') return isResetKw && !seen.bg;
   if (prop === 'background') return isResetKw && !seen.bg && !seen.bgImg;
-  if (prop === 'background-image' || prop === 'border-image-source') return (lv === 'none' || lv === 'initial') && !seen.bgImg;
+  if (prop === 'background-image') return (lv === 'none' || lv === 'initial') && !seen.bgImg;
+  if (prop === 'border-image-source') return (lv === 'none' || lv === 'initial') && !seen.borderImg;
   if (prop === 'box-shadow' || prop === '-webkit-box-shadow') return (lv === 'none' || lv === 'initial') && !seen.shadow;
   if (prop === 'text-shadow') return (lv === 'none' || lv === 'initial') && !seen.textShadow;
   if (prop.startsWith('border') || prop === 'outline' || prop === 'outline-color') {
@@ -558,13 +559,14 @@ function markSeenProp(seen, prop) {
     else if (prop === 'background') { seen.bg = true; seen.bgImg = true; }
     else if (prop === 'background-image') seen.bgImg = true;
     else if (prop === 'box-shadow') seen.shadow = true;
+    else if (prop === 'border-image-source' || prop === 'border-image') { seen.borderImg = true; seen.border = true; }
     else if (prop.startsWith('border')) seen.border = true;
   } else if (prop === 'text-shadow') seen.textShadow = true;
   else if (prop === '-webkit-box-shadow') seen.shadow = true;
   else if (prop === 'fill') seen.fill = true;
   else if (prop === 'stroke') seen.stroke = true;
   else return;
-  if (seen.bg && seen.bgImg && seen.bgImgNone && seen.shadow && seen.border && seen.textShadow && seen.fill && seen.stroke) seen._all = true;
+  if (seen.bg && seen.bgImg && seen.bgImgNone && seen.shadow && seen.border && seen.borderImg && seen.textShadow && seen.fill && seen.stroke) seen._all = true;
 }
 
 export function rewriteDeclaration(prop, val, important, transformer, onVarUse, opts, roleOverride = 0, seen = null) {

@@ -769,10 +769,30 @@ export const inlineBackdropMethods = {
     }
   },
 
-  _buildOverlapRegion(bRect, textRects) {
+  _buildOverlapRegion(bRect, textRects, cs = null) {
     if (bRect.width <= 0 || bRect.height <= 0 || textRects.length === 0) return null;
     const union = this._computeOverlapUnion(bRect, textRects);
     if (!union) return null;
+    if (cs) {
+      const bgSize = (cs.backgroundSize || '').trim().toLowerCase();
+      if (!bgSize || bgSize === 'auto' || bgSize === 'auto auto') {
+        const bp = (cs.backgroundPosition || '').trim();
+        const pm = /^(-?\d+(?:\.\d+)?)px\s+(-?\d+(?:\.\d+)?)px$/i.exec(bp);
+        if (pm) {
+          const px = parseFloat(pm[1]);
+          const py = parseFloat(pm[2]);
+          if ((px < 0 || py < 0) && px <= 0 && py <= 0) {
+            return {
+              px: true,
+              rx: Math.max(0, Math.round(-px + (union[0] - bRect.left))),
+              ry: Math.max(0, Math.round(-py + (union[1] - bRect.top))),
+              rw: Math.max(1, Math.round(union[2] - union[0])),
+              rh: Math.max(1, Math.round(union[3] - union[1])),
+            };
+          }
+        }
+      }
+    }
     return {
       rx: +Math.max(0, Math.min(1, (union[0] - bRect.left) / bRect.width)).toFixed(3),
       ry: +Math.max(0, Math.min(1, (union[1] - bRect.top) / bRect.height)).toFixed(3),
@@ -788,7 +808,7 @@ export const inlineBackdropMethods = {
     const absUrl = this._resolveHttpUrl(rawUrl);
     if (!absUrl) return;
     this.probedRemoteBackdrops.add(el);
-    const cacheKey = 'bd3|' + absUrl + '|' + (region ? `${region.rx},${region.ry},${region.rw},${region.rh}` : '');
+    const cacheKey = 'bd3|' + absUrl + '|' + (region ? `${region.px ? 'p:' : ''}${region.rx},${region.ry},${region.rw},${region.rh}` : '');
     const gen = this._gen;
     const applyRes = (res) => {
       if (gen !== this._gen || !this.transformer || !el.isConnected) return;

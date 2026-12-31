@@ -413,20 +413,21 @@ export const remoteMethods = {
     }
   },
 
-  _readSessionLocalDelta(url, themeHash, ruleCount, media) {
+  _readSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask = 0) {
     if (!url || !themeHash) return null;
     const key = 'L|' + themeHash + '|' + (media || '') + '|' + url;
     try {
       const ssStore = this._readStorageDeltaStore(this.win.sessionStorage);
       const rec = ssStore && ssStore[key];
       if (rec && rec.rc === ruleCount && typeof rec.css === 'string') {
+        if ((priorSeenMask & 256) !== 0 && !(rec.im & 256) && (rec.sm & 128) !== 0) return null;
         return rec;
       }
     } catch {}
     return null;
   },
 
-  _writeSessionLocalDelta(url, themeHash, ruleCount, media, _priorSeenMask, css, defs, firstLayer, seenMask, stats) {
+  _writeSessionLocalDelta(url, themeHash, ruleCount, media, priorSeenMask, css, defs, firstLayer, seenMask, stats) {
     if (!url || !themeHash) return;
     let defSize = 0;
     if (defs && defs.length > 0) {
@@ -444,6 +445,7 @@ export const remoteMethods = {
       d: defs || null,
       dsz: defSize,
       fl: firstLayer || '',
+      im: priorSeenMask || 0,
       sm: seenMask || 0,
       st: stats ? [stats.totalRules || 0, stats.rewrittenRules || 0, stats.skippedRules || 0] : [0, 0, 0],
       t: Date.now(),

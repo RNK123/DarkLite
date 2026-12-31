@@ -606,7 +606,9 @@ export class InlineEngine {
           for (let j = 0; j < imgs.length; j++) this.checkImage(imgs[j]);
         }
         if (!scheduleUi && !isSvgInternal) {
-          scheduleUi = hadImg || hadSvg || (typeof el.querySelector === 'function' && !!el.querySelector(childProbeSelector));
+          scheduleUi = hadImg || hadSvg ||
+            (typeof el.querySelector === 'function' && !!el.querySelector(childProbeSelector)) ||
+            (this.hasCssBgUrl === true && el.childElementCount > 0 && (tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE' || tag === 'MAIN') && !!el.getAttribute('class'));
         }
       }
       if (scheduleUi) this.scheduleUiIconScan(el);

@@ -102,7 +102,7 @@ async function probeRemoteImage(msg) {
   const isSmallIcon = !!msg.isSmallIcon;
   const isSvgImg = !!msg.isSvgImg;
   const region = msg.region && typeof msg.region === 'object' ? msg.region : null;
-  const regKey = region ? `${region.rx},${region.ry},${region.rw},${region.rh}` : '';
+  const regKey = region ? `${region.px ? 'p:' : ''}${region.rx},${region.ry},${region.rw},${region.rh}` : '';
   const probeKey = `v3|${kind}|${isSmallIcon ? 1 : 0}|${isSvgImg ? 1 : 0}|${regKey}|${url}`;
 
   const l1 = lruGet(imgProbeCache, probeKey);
@@ -208,10 +208,10 @@ async function probeRemoteImage(msg) {
           const totalPx = sz * sz;
           let sampled = { mean: 0, count: 0 };
           if (region && region.rw > 0 && region.rh > 0) {
-            const sx = Math.max(0, Math.min(bw - 1, region.rx * bw));
-            const sy = Math.max(0, Math.min(bh - 1, region.ry * bh));
-            const sw = Math.max(1, Math.min(bw - sx, region.rw * bw));
-            const sh = Math.max(1, Math.min(bh - sy, region.rh * bh));
+            const sx = Math.max(0, Math.min(bw - 1, region.px ? region.rx : region.rx * bw));
+            const sy = Math.max(0, Math.min(bh - 1, region.px ? region.ry : region.ry * bh));
+            const sw = Math.max(1, Math.min(bw - sx, region.px ? region.rw : region.rw * bw));
+            const sh = Math.max(1, Math.min(bh - sy, region.px ? region.rh : region.rh * bh));
             sampled = sample(sx, sy, sw, sh);
           } else {
             sampled = sample(0, 0, bw, bh);

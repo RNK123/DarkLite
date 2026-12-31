@@ -20,6 +20,12 @@ import {
 } from './engine-sheet-utils.js';
 
 const FIRST_LAYER_CSS_RE = /@layer\s+([a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*)\s*(?:,|;|\{)/;
+const CASCADE_SEEN_BITS = 1023 & ~128; // All SEEN_KEYS bits except output-only bgUrl (bit 7)
+function applyEntrySeen(entry, seen) {
+  if (!seen) return;
+  if (entry.seenOutMask) applySeenMask(seen, entry.seenOutMask);
+  else if (entry.css || entry.cssBytes > 0) applySeenMask(seen, entry.emittedBgImgNone ? 383 : 127);
+}
 const FIRST_LAYER_BLOCK_RE = /@layer\s+([a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*)\s*\{/;
 const SAFE_LAYER_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*(?:\.[a-zA-Z_-][a-zA-Z0-9_-]*)*$/;
 
@@ -436,34 +442,26 @@ export const sheetMethods = {
       let rawStyleText = null;
       let styleTextChanged = false;
       const isCssomDirty = this.dirtyCssomSheets.has(src);
+      const curInMask = readSeenMask(docSeen) & CASCADE_SEEN_BITS;
+      const seenExpanded = entry.ruleCount >= 0 && entry.compiledInMask !== undefined && (curInMask & ~entry.compiledInMask) !== 0;
       if (owner && owner.tagName === 'STYLE') {
         entry.isRuntimeStyle = true;
         this._watchStyleNode(owner);
         const isStyleTextDirty = this.dirtyStyleNodes.has(owner);
         if (isStyleTextDirty) this.dirtyStyleNodes.delete(owner);
 
-        if (!isStyleTextDirty && !isCssomDirty && entry.ruleCount >= 0) {
+        if (!isStyleTextDirty && !isCssomDirty && !seenExpanded && entry.ruleCount >= 0) {
           try {
-            if (src.cssRules.length === entry.ruleCount) {
-              if (entry.css || entry.cssBytes > 0) applySeenMask(docSeen, 127);
-              nextOrdered.push(entry);
-              continue;
-            }
+            if (src.cssRules.length === entry.ruleCount) { applyEntrySeen(entry, docSeen); nextOrdered.push(entry); continue; }
           } catch {}
-          // CSSOM `insertRule()` changed ruleCount without mutating `<style>.textContent`:
-          // fall straight through to `_compileEntry` incremental append fast path with zero `textContent` read!
         }
 
         if (isStyleTextDirty || isCssomDirty) {
           rawStyleText = owner.textContent || '';
           const th = hashString(rawStyleText);
-          if (entry.textHash && entry.textHash === th && !isCssomDirty) {
+          if (entry.textHash && entry.textHash === th && !isCssomDirty && !seenExpanded) {
             try {
-              if (src.cssRules.length === entry.ruleCount) {
-                if (entry.css || entry.cssBytes > 0) applySeenMask(docSeen, 127);
-                nextOrdered.push(entry);
-                continue;
-              }
+              if (src.cssRules.length === entry.ruleCount) { applyEntrySeen(entry, docSeen); nextOrdered.push(entry); continue; }
             } catch {}
           }
           if (isStyleTextDirty && th !== entry.textHash) styleTextChanged = true;
@@ -471,17 +469,12 @@ export const sheetMethods = {
         }
       }
 
-      // Unchanged non-STYLE (LINK / adopted) sheet fast-skip: mirrors _compileEntry's
-      // ruleCount-match early return (incl. seen-mask) without re-entering it.
-      // Cross-origin sheets throw on cssRules and fall through to _compileEntry.
-      if ((!owner || owner.tagName !== 'STYLE') && entry.ruleCount >= 0 && !isCssomDirty && !entry.crossOrigin && !entry._rethemePlan && !this._isRetheming && !this._rethemePending) {
+      // Unchanged non-STYLE (LINK / adopted) sheet fast-skip
+      if ((!owner || owner.tagName !== 'STYLE') && entry.ruleCount >= 0 && !isCssomDirty && !seenExpanded && !entry.crossOrigin && !entry._rethemePlan && !this._isRetheming && !this._rethemePending) {
         try {
           if (src.cssRules.length === entry.ruleCount) {
-            if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) applySeenMask(opts.seen, entry.emittedBgImgNone ? 383 : 127);
-            if (linkKey) {
-              entry.linkKey = linkKey;
-              if (!activeLinkKeys.has(linkKey)) activeLinkKeys.set(linkKey, entry);
-            }
+            applyEntrySeen(entry, opts && opts.seen);
+            if (linkKey) { entry.linkKey = linkKey; if (!activeLinkKeys.has(linkKey)) activeLinkKeys.set(linkKey, entry); }
             this.dirtyCssomSheets.delete(src);
             nextOrdered.push(entry);
             continue;
@@ -489,7 +482,7 @@ export const sheetMethods = {
         } catch {}
       }
 
-      if (this._compileEntry(entry, opts, isCssomDirty, rawStyleText, styleTextChanged)) {
+      if (this._compileEntry(entry, opts, isCssomDirty || seenExpanded, rawStyleText, styleTextChanged)) {
         anyChanged = true;
         if (!majorChanged) {
           const isSmallRuntimeStyle = !!(owner && owner.tagName === 'STYLE' && !entry.crossOrigin && (entry.stats?.rewrittenRules || 0) < 30);
@@ -498,7 +491,7 @@ export const sheetMethods = {
       }
       if (entry.crossOrigin && !entry.cached && !entry.css && !(entry.cssBytes > 0)) {
         hasUnloadedCrossOrigin = true;
-        applySeenMask(docSeen, 127);
+        applySeenMask(docSeen, CASCADE_SEEN_BITS);
       }
       if (linkKey) {
         entry.linkKey = linkKey;
@@ -561,6 +554,7 @@ export const sheetMethods = {
 
   _compileEntry(entry, opts, forceFull = false, preReadStyleText = null, styleTextChanged = false) {
     const src = entry.src;
+    const inMask = opts && opts.seen ? (readSeenMask(opts.seen) & CASCADE_SEEN_BITS) : 0;
     try {
       const rules = src.cssRules; // throws SecurityError on cross-origin
       const newLen = rules.length;
@@ -572,6 +566,8 @@ export const sheetMethods = {
         entry.stats.totalRules += delta.stats.totalRules;
         entry.stats.rewrittenRules += delta.stats.rewrittenRules;
         entry.stats.skippedRules += delta.stats.skippedRules;
+        if (delta.css && delta.css.indexOf('background-image:none') !== -1) entry.emittedBgImgNone = true;
+        if (opts && opts.seen) entry.seenOutMask = (entry.seenOutMask || 0) | readSeenMask(opts.seen);
         if (delta.css) {
           if (this.useAdopted) {
             if (!entry.appendSheet) entry.appendSheet = this._makeSheet('', 'a' + entry.id);
@@ -618,7 +614,7 @@ export const sheetMethods = {
       }
 
       if (!forceFull && !styleTextChanged && entry.ruleCount === newLen && entry.ruleCount >= 0 && !entry.crossOrigin) {
-        if ((entry.css || entry.cssBytes > 0) && opts && opts.seen) applySeenMask(opts.seen, entry.emittedBgImgNone ? 383 : 127);
+        applyEntrySeen(entry, opts && opts.seen);
         return false;
       }
 
@@ -633,7 +629,7 @@ export const sheetMethods = {
       const canLocalWrite = canLocalRead && !this._isRetheming;
       if (canLocalRead) {
         entry.cacheable = true;
-        const cachedLocal = this._readSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia);
+        const cachedLocal = this._readSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, inMask);
         if (cachedLocal) {
           if (cachedLocal.d && cachedLocal.d.length > 0) {
             this.varGraph.importSheetDefs(entry.id, cachedLocal.d);
@@ -641,6 +637,8 @@ export const sheetMethods = {
           if (cachedLocal.css) this._registerCachedShadowUses(cachedLocal.css);
           if (cachedLocal.sm && opts && opts.seen) applySeenMask(opts.seen, cachedLocal.sm);
           entry.emittedBgImgNone = !!((cachedLocal.sm && (cachedLocal.sm & 256)) || (cachedLocal.css && cachedLocal.css.indexOf('background-image:none') !== -1));
+          entry.compiledInMask = cachedLocal.im !== undefined ? cachedLocal.im : inMask;
+          entry.seenOutMask = cachedLocal.sm || (entry.emittedBgImgNone ? 383 : 127);
           entry.ruleCount = newLen;
           entry.crossOrigin = false;
           entry.cached = true;
@@ -751,10 +749,12 @@ export const sheetMethods = {
       }
 
       entry.emittedBgImgNone = !!(res.css && res.css.indexOf('background-image:none') !== -1);
+      entry.compiledInMask = inMask;
+      const sm = opts && opts.seen ? readSeenMask(opts.seen) : 0;
+      entry.seenOutMask = sm;
       if (canLocalWrite && res.crossOriginImports.length === 0 && !(res.stats && res.stats.hasLossyShorthand)) {
         const defs = this.varGraph.exportSheetDefs(entry.id);
-        const sm = opts && opts.seen ? readSeenMask(opts.seen) : 0;
-        this._writeSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, 0, res.css, defs, entry.firstLayer, sm, res.stats);
+        this._writeSessionLocalDelta(src.href, this.themeHash, newLen, sheetMedia, inMask, res.css, defs, entry.firstLayer, sm, res.stats);
       }
 
       // Queue any cross-origin @import rules found inside a same-origin sheet

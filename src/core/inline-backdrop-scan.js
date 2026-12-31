@@ -230,7 +230,7 @@ export const inlineBackdropScanMethods = {
           }
           if (!overlaid) continue;
 
-          const region = this._buildOverlapRegion(bRect, overlaid.textRects);
+          const region = this._buildOverlapRegion(bRect, overlaid.textRects, cs);
           const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
           const bgUrl = urlMatch && urlMatch[1] ? urlMatch[1].trim() : '';
           this.checkedBackdropSig.set(el, bgImg);

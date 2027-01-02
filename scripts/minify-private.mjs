@@ -193,8 +193,8 @@ function rewritePrivateTokens(tokens, renameMap) {
  * across a self-contained IIFE bundle. Never touches `__*`, strings, templates, regexes,
  * or any `_*` name that appears in a string literal or non-property position.
  */
-export function manglePrivateProps(code, extraNoMangle = new Set()) {
-  const tokens = tokenize(code);
+export function manglePrivateProps(code, extraNoMangle = new Set(), preTokens = null) {
+  const tokens = preTokens || tokenize(code);
   const allIdents = new Set();
   const propFreq = new Map();
   const noMangle = new Set(PRIVATE_DENYLIST);

@@ -7,8 +7,9 @@
 //     making scope/shadowing collisions mathematically impossible.
 import {
   JS_KEYWORDS, tokenize, splitTemplateParts, makeShortNameGen, nextNonNl, prevNonNl,
-  findEnclosingDelim, classifyBrace, isBindingBracket, isParamListOpen, needsSpace,
+  findPrevNonNlIdx, findEnclosingDelim, classifyBrace, isBindingBracket, isParamListOpen, needsSpace,
 } from './minify-tokenize.mjs';
+import { manglePrivateProps } from './minify-private.mjs';
 
 function analyzeTokens(tokens, allIdents, declared, forbidden, normalFreq, shorthandFreq) {
   const braceCache = new Map();
@@ -155,12 +156,6 @@ function analyzeTokens(tokens, allIdents, declared, forbidden, normalFreq, short
   }
 }
 
-function findPrevNonNlIdx(tokens, idx) {
-  let j = idx - 1;
-  while (j >= 0 && tokens[j].k === 'nl') j--;
-  return j;
-}
-
 function rewriteTokens(tokens, renameMap) {
   const braceCache = new Map();
   let out = '';
@@ -229,8 +224,8 @@ function rewriteTokens(tokens, renameMap) {
  * Safely compact local/module identifiers in an isolated module body.
  * `protectedNames` (Set<string>): names that must NOT be renamed (e.g. module exports, `__m*` thunks).
  */
-export function mangleModuleBody(code, protectedNames = new Set()) {
-  const tokens = tokenize(code);
+export function mangleModuleBody(code, protectedNames = new Set(), preTokens = null) {
+  const tokens = preTokens || tokenize(code);
   const allIdents = new Set();
   const declared = new Set();
   const forbidden = new Set(protectedNames);
@@ -247,7 +242,7 @@ export function mangleModuleBody(code, protectedNames = new Set()) {
     const sf = shorthandFreq.get(name) || 0;
     // Account for `:x` (+2 bytes min) expansion cost at each shorthand site
     const estSavings = nf * (name.length - 1) - sf * 2;
-    if (estSavings > 0 && (sf > 0 || (name.length >= 2 && nf >= 2) || name.length >= 4)) {
+    if (estSavings > 0) {
       candidates.push({ name, nf, sf, score: estSavings });
     }
   }
@@ -274,5 +269,17 @@ export function mangleModuleBody(code, protectedNames = new Set()) {
   return rewriteTokens(tokens, renameMap);
 }
 
+export function minify(code, opts = {}) {
+  const tokens = tokenize(code);
+  let out = code;
+  if (opts.mangle !== false) {
+    out = mangleModuleBody(out, opts.protectedNames || new Set(), tokens);
+  }
+  if (opts.manglePrivate) {
+    out = manglePrivateProps(out, opts.extraNoMangle || new Set());
+  }
+  return out;
+}
+
 export { tokenize, splitTemplateParts, needsSpace, makeShortNameGen } from './minify-tokenize.mjs';
-export { manglePrivateProps } from './minify-private.mjs';
+export { manglePrivateProps };

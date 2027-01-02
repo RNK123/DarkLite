@@ -175,8 +175,26 @@ export function updateStyleSheet(sheetObj, css) {
   }
 }
 
+// Per-microtask cached stylesheet <link> list shared between curtain probing and remote prefetch
+// so startup never runs duplicate `querySelectorAll('link[rel~="stylesheet" i]')` in the same tick.
+export function getHeadStyleLinks(eng) {
+  const doc = eng && eng.doc;
+  if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+  if (eng._headLinksTick === true && eng._headLinksCache) return eng._headLinksCache;
+  const links = doc.querySelectorAll('link[rel~="stylesheet" i]');
+  eng._headLinksCache = links;
+  eng._headLinksTick = true;
+  queueMicrotask(() => {
+    eng._headLinksTick = false;
+    eng._headLinksCache = null;
+  });
+  return links;
+}
+
 export function resetPendingQueues(eng, clearRemote = false) {
   eng.pendingSheetSync = false;
+  eng._headLinksTick = false;
+  eng._headLinksCache = null;
   if (eng.pendingInlineNodes) eng.pendingInlineNodes.length = 0;
   if (eng.pendingAttrNodes) eng.pendingAttrNodes.length = 0;
   if (eng.pendingUrgentInvCtrls) eng.pendingUrgentInvCtrls.length = 0;

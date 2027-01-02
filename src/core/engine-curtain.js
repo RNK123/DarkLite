@@ -15,6 +15,7 @@ import {
   registerOwnedSheet,
   sameSheet,
   readAdoptedCopy,
+  getHeadStyleLinks,
 } from './engine-sheet-utils.js';
 
 const SESSION_DARK_KEY = '__dl_nd_v2__';
@@ -68,7 +69,7 @@ export const curtainMethods = {
   _hasPendingHeadStylesheets() {
     const scope = this.doc;
     if (!scope || typeof scope.querySelectorAll !== 'function') return false;
-    const links = scope.querySelectorAll('link[rel~="stylesheet" i]');
+    const links = getHeadStyleLinks(this);
     for (let i = 0; i < links.length; i++) {
       const link = links[i];
       if (!this._isActiveStyleLink(link)) continue;

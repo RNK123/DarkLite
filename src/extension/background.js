@@ -140,7 +140,7 @@ async function probeRemoteImage(msg) {
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (kind === 'logo' && (ct.includes('svg') || (/\.svg(?:[?#]|$)/i.test(url) && (!ct || ct.includes('xml') || ct.includes('text/'))))) {
         const text = await res.text();
-        if (text && text.length < 262144 && /<(?:svg|symbol)\b/i.test(text)) {
+        if (text && text.length < 1048576 && /<(?:svg|symbol)\b/i.test(text)) {
           const verdict = { kind: 'svg-text', text };
           putImgCache(probeKey, verdict, text.length < 65536);
           return verdict;

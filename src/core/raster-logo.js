@@ -67,8 +67,8 @@ export function isDarkMonochromeRasterData(data, isSmallIcon, isSvgImg, isWideWo
       colorful++;
     }
     if (luma < 82 || (isSmallIcon && luma < 105 && spread <= 32)) dark++;
-    // Dark neutral ink (black/charcoal) OR near-black dark-navy wordmark ink (e.g. #1d2458)
-    const isDarkInk = (luma < 82 && spread <= 32) || (luma <= 48 && spread <= 75);
+    // Dark neutral ink (black/charcoal) OR near-black dark-navy wordmark ink (e.g. #1d2458, #00285a)
+    const isDarkInk = (luma < 82 && spread <= 32) || (luma <= 48 && spread <= 75) || (luma <= 42 && spread <= 125);
     if (isDarkInk) neutralDark++;
     if (luma > 165 && spread <= 40) lightNeutral++;
 

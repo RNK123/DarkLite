@@ -7,6 +7,8 @@ import { relativeLuminance } from './color-math.js';
 import { isDarkMonochromeRasterData, isLightMonochromeRasterData } from './raster-logo.js';
 
 const MAX_SVG_TEXT_CACHE = 128;
+const MAX_SVG_TEXT_CHARS = 1048576;
+const MAX_SVG_TEXT_CACHE_CHARS = 2 * 1024 * 1024;
 const MAX_LOGO_URL_CACHE = 256;
 const MAX_LOGO_PROBES = 96;
 const CHROME_LOGO_RESERVE = 16;
@@ -235,15 +237,19 @@ export const inlineLogoMethods = {
     const hasEmbeddedImg = /<image\b/i.test(slice);
     if (hasEmbeddedImg && hasLargeEmbeddedImage(slice)) return false;
 
-    // Strip <clipPath> and <mask> blocks so white Figma clipPath rects never fool monochrome detection
+    // Strip <clipPath>, <mask>, and zero-opacity gradient stops so white Figma clipPath rects
+    // or transparent gradient fade-out stops never fool monochrome/wordmark detection.
     const clean = slice
       .replace(/<clipPath\b[\s\S]*?<\/clipPath>/gi, '')
-      .replace(/<mask\b[\s\S]*?<\/mask>/gi, '');
+      .replace(/<mask\b[\s\S]*?<\/mask>/gi, '')
+      .replace(/<stop\b[^>]*\bstop-opacity\s*[:=]\s*["']?0(?:\.0+)?(?=["'\s;/>]|$)\b[^>]*\/?>/gi, '');
 
     const matches = clean.matchAll(/\b(?:fill|stroke|stop-color)\s*[:=]\s*["']?([^"';>)\n]+)/gi);
     let total = 0;
     let dark = 0;
+    let light = 0;
     let vivid = 0;
+    const isSpriteSheet = !symbolId && slice.length > 16384;
     for (const m of matches) {
       const v = m[1].trim().toLowerCase();
       if (!v || v === 'none' || v === 'transparent' || v === 'inherit' || v.startsWith('url(')) continue;
@@ -256,8 +262,14 @@ export const inlineLogoMethods = {
       if (!p || p[3] <= 0.05) continue;
       const lum = relativeLuminance(p[0], p[1], p[2]);
       const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-      // Already-light neutral ink (white/light-gray text or shapes) -> NEVER invert!
-      if (lum > 0.35 && spread <= 44) return false;
+      // Already-light neutral ink (white/light-gray text or shapes) -> NEVER invert single logos/icons!
+      // For large multi-icon SVG sprites, track light count so 1-2 tiny white knockout details out of
+      // dozens of dark icons don't disqualify the entire sprite sheet.
+      if (lum > 0.35 && spread <= 44) {
+        if (!isSpriteSheet) return false;
+        light++;
+        continue;
+      }
       if ((lum < 0.22 && spread < 45) || (lum < 0.065 && spread < 140)) {
         total++;
         dark++;
@@ -270,6 +282,8 @@ export const inlineLogoMethods = {
       total++;
       if ((lum < 0.22 && spread < 45) || (lum < 0.065 && spread < 110)) dark++;
     }
+
+    if (light > 0 && !(isSpriteSheet && dark >= 20 && light / (dark + light) <= 0.05)) return false;
 
     // No explicit fill/stroke in SVG defaults to solid black!
     if (total === 0 && vivid === 0) return !hasEmbeddedImg && /<(?:path|circle|rect|polygon|polyline|line|ellipse|text)\b/i.test(clean);
@@ -467,43 +481,66 @@ export const inlineLogoMethods = {
           }
         } catch {}
       }
-      const valid = typeof text === 'string' && text.length > 0 && text.length < 262144 && /<(?:svg|symbol)\b/i.test(text);
+      const valid = typeof text === 'string' && text.length > 0 && text.length < MAX_SVG_TEXT_CHARS && /<(?:svg|symbol)\b/i.test(text);
       const cached = valid ? text : null;
-      if (this.svgTextCache.size >= MAX_SVG_TEXT_CACHE) {
-        this.svgTextCache.delete(this.svgTextCache.keys().next().value);
+      if (this._svgTextCacheChars === undefined) this._svgTextCacheChars = 0;
+      const addLen = cached ? cached.length : 0;
+      while (this.svgTextCache.size > 0 && (this.svgTextCache.size >= MAX_SVG_TEXT_CACHE || this._svgTextCacheChars + addLen > MAX_SVG_TEXT_CACHE_CHARS)) {
+        const oldKey = this.svgTextCache.keys().next().value;
+        const oldVal = this.svgTextCache.get(oldKey);
+        this.svgTextCache.delete(oldKey);
+        if (typeof oldVal === 'string') this._svgTextCacheChars = Math.max(0, this._svgTextCacheChars - oldVal.length);
       }
-      this.svgTextCache.set(absUrl, cached);
+      if (!cached || addLen <= 262144) { this.svgTextCache.set(absUrl, cached); this._svgTextCacheChars += addLen; }
       return cached;
     })();
 
     this.svgInFlight.set(absUrl, task);
-    try {
-      return await task;
-    } finally {
-      this.svgInFlight.delete(absUrl);
-    }
+    try { return await task; } finally { this.svgInFlight.delete(absUrl); }
   },
 
   _inspectExternalSvgAndInvert(el, rawUrl, symbolId = '') {
     if (!el || !rawUrl || el.getAttribute('data-dl-inv') === '1') return;
+    const absUrl = this._resolveHttpUrl(rawUrl);
+    const vKey = absUrl ? `${absUrl}#${symbolId || ''}` : '';
+    const applySvgVerdict = (verdict) => {
+      if (!this.transformer || !el.isConnected || el.getAttribute('data-dl-inv') === '1') return;
+      if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
+      if (verdict === 'dark') {
+        if (this._isOnDarkSurface(el)) this._markInverted(el);
+        else {
+          if (el.tagName === 'IMG' && this.probedImgs) this.probedImgs.delete(el);
+          if (this.probedBgSvgs) this.probedBgSvgs.delete(el);
+        }
+      } else if (verdict === 'light') this._maybeNeutralizeLightAuthorInvert(el);
+    };
+    if (vKey && this._svgVerdictCache && this._svgVerdictCache.has(vKey)) { applySvgVerdict(this._svgVerdictCache.get(vKey)); return; }
     const gen = this._gen;
     this._fetchSvgText(rawUrl).then((svgText) => {
-      if (gen !== this._gen || !this.transformer || !el.isConnected) return;
-      if (el.getAttribute('data-dl-inv') === '1') return;
+      if (gen !== this._gen || !this.transformer || !el.isConnected || el.getAttribute('data-dl-inv') === '1') return;
       if (!svgText) {
         if (el.tagName === 'IMG' && this.probeImage) {
           const src = el.currentSrc || el.getAttribute('src') || rawUrl;
-          const isSvgImg = /\.svg(?:[?#]|$)/i.test(src);
-          this._probeRemoteLogo(el, src, true, isSvgImg);
+          this._probeRemoteLogo(el, src, true, /\.svg(?:[?#]|$)/i.test(src));
         }
         return;
       }
-      if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
-      if (this._isDarkMonochromeSvgText(svgText, symbolId) && this._isOnDarkSurface(el)) {
-        this._markInverted(el);
-      } else if (this._isLightMonochromeSvgText(svgText, symbolId)) {
-        this._maybeNeutralizeLightAuthorInvert(el);
+      const isDark = this._isDarkMonochromeSvgText(svgText, symbolId);
+      const isLight = !isDark && this._isLightMonochromeSvgText(svgText, symbolId);
+      const verdict = isDark ? 'dark' : (isLight ? 'light' : 'none');
+      if (vKey) {
+        if (!this._svgVerdictCache) this._svgVerdictCache = new Map();
+        if (this._svgVerdictCache.size >= MAX_LOGO_URL_CACHE) this._svgVerdictCache.delete(this._svgVerdictCache.keys().next().value);
+        this._svgVerdictCache.set(vKey, verdict);
       }
+      if (el.tagName === 'IMG') {
+        const src = el.currentSrc || el.getAttribute('src') || rawUrl;
+        const isSvgImg = /\.svg(?:[?#]|$)/i.test(src);
+        this._setCachedLogoVerdict(src, false, isSvgImg, isDark);
+        this._setCachedLogoVerdict(src, true, isSvgImg, isDark);
+        if (isLight) { this._setCachedLightMonoLogo(src, false, isSvgImg, true); this._setCachedLightMonoLogo(src, true, isSvgImg, true); }
+      }
+      applySvgVerdict(verdict);
     });
   },
 
@@ -521,11 +558,18 @@ export const inlineLogoMethods = {
       if (!shouldInvert && res.kind === 'svg-text' && typeof res.text === 'string') {
         shouldInvert = this._isDarkMonochromeSvgText(res.text, '');
       }
+      const imgSrc = img.currentSrc || img.getAttribute('src') || rawUrl;
+      if (shouldInvert) this._setCachedLogoVerdict(imgSrc, isSmallIcon, isSvgImg, true);
       if (!this._isOnDarkSurface) this._ensurePostPaintMixins();
-      if (shouldInvert && this._isOnDarkSurface(img)) {
-        this._markInverted(img);
+      if (shouldInvert) {
+        if (this._isOnDarkSurface(img)) {
+          this._markInverted(img);
+        } else {
+          if (this.probedImgs) this.probedImgs.delete(img);
+          if (this.probedRemoteImgs) this.probedRemoteImgs.delete(img);
+        }
       } else if (res.lightMono || (res.kind === 'svg-text' && typeof res.text === 'string' && this._isLightMonochromeSvgText(res.text, ''))) {
-        this._setCachedLightMonoLogo(img.currentSrc || img.getAttribute('src') || '', isSmallIcon, isSvgImg, true);
+        this._setCachedLightMonoLogo(imgSrc, isSmallIcon, isSvgImg, true);
         this._maybeNeutralizeLightAuthorInvert(img);
       }
     };
@@ -633,13 +677,24 @@ export const inlineLogoMethods = {
     const nw = img.naturalWidth;
     const nh = img.naturalHeight;
     const rect = (!img.width && !img.height && img.getBoundingClientRect) ? img.getBoundingClientRect() : null;
-    const w = img.width || (rect && rect.width > 0 ? rect.width : nw);
-    const h = img.height || (rect && rect.height > 0 ? rect.height : nh);
+    const layoutW = img.width || (rect && rect.width > 0 ? rect.width : 0);
+    const layoutH = img.height || (rect && rect.height > 0 ? rect.height : 0);
     const inUiChrome = !!(img.closest && img.closest('button,a,header,nav'));
+    // Unlaid-out / display:none responsive logo (e.g. desktop SVG logo before header CSS finishes):
+    // don't permanently blacklist it by falling back to oversized Figma naturalWidth (e.g. 456x96)!
+    if (isSvgImg && inUiChrome && layoutW === 0 && layoutH === 0 && (nw > MAX_LOGO_W || nh > MAX_LOGO_H || nw * nh > MAX_LOGO_AREA)) {
+      return;
+    }
+    const w = layoutW || nw;
+    const h = layoutH || nh;
     const isSmallIcon = (w <= 48 && h <= 48) || (isSvgImg && inUiChrome && w <= 64 && h <= 64);
     // Probe small UI icons (e.g. hamburger/chevron .svg/.png) and horizontal navbar logos/badges only
     if (nw < 4 || nh < 4 || w > MAX_LOGO_W || h > MAX_LOGO_H || (w * h > MAX_LOGO_AREA)) {
-      this.probedImgs.add(img);
+      // While the early/remote veil is still active, external header CSS (e.g. `height: 22px`) may not
+      // have loaded yet so an SVG logo temporarily renders at its intrinsic 3x export size -> retry post-veil!
+      if (!(isSvgImg && inUiChrome && this.isVeilActive && this.isVeilActive())) {
+        this.probedImgs.add(img);
+      }
       return;
     }
     // Skip raster logo inversion on ad/sponsor/banner containers and >=64x64 non-logo raster media
@@ -691,6 +746,8 @@ export const inlineLogoMethods = {
           if (this.probeImage && !/^data:|^blob:/i.test(resolvedSrc)) {
             this._probeRemoteLogo(img, resolvedSrc, isSmallIcon, isSvgImg);
           }
+        } else if (this.probeImage || isSvgImg) {
+          this.probedImgs.delete(img);
         }
         return;
       }

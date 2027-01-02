@@ -185,11 +185,13 @@ export const curtainMethods = {
 
   _queueThemeRecheck(withTrailing = true) {
     if (!this.config.autoDetectDark || this.reason === 'site-forced') return;
+    this._recheckSeq = (this._recheckSeq || 0) + 1;
     if (!this.recheckMicrotaskQueued) {
       this.recheckMicrotaskQueued = true;
       queueMicrotask(() => {
         this.recheckMicrotaskQueued = false;
         if (!this.config.autoDetectDark || this.reason === 'site-forced') return;
+        const seq = this._recheckSeq;
         if (this.status === 'probing') {
           this._tryResolveProbe(false);
           return;
@@ -202,12 +204,20 @@ export const curtainMethods = {
           }
           return;
         }
-        this._applyNativeDarkRecheck(true);
+        const changed = this._applyNativeDarkRecheck(true);
+        // Cancel redundant trailing `_withoutOwnSheets()` when state already settled or
+        // the document is already complete with no pending stylesheets!
+        if (this.pendingDarkRecheck && this._recheckSeq === seq &&
+            (changed || (this.doc.readyState === 'complete' && !this._hasPendingHeadStylesheets()))) {
+          clearTimeout(this.pendingDarkRecheck);
+          this.pendingDarkRecheck = 0;
+        }
       });
     }
     if (withTrailing) {
       clearTimeout(this.pendingDarkRecheck);
       this.pendingDarkRecheck = setTimeout(() => {
+        this.pendingDarkRecheck = 0;
         if (!this.doc.body || !this.config.autoDetectDark || this.reason === 'site-forced') return;
         this._applyNativeDarkRecheck(true);
       }, 80);
@@ -399,6 +409,9 @@ export const curtainMethods = {
     const el = this.doc.getElementById(CURTAIN_ID);
     if (el) el.remove();
     this.curtainRemoved = true;
+    if (this.active && this.mode === 'dynamic' && !this.remoteVeilSheet) {
+      this._pageRevealed = true;
+    }
     // Scan inverted monochrome pills synchronously right after dropping the curtain (same turn, BEFORE paint!)
     // so active `bg-black text-white` pills never flash black on first post-curtain paint.
     if (this.active && this.mode === 'dynamic' && this.doc.body && !this._hasActiveVeil()) {
@@ -469,6 +482,7 @@ export const curtainMethods = {
     }
 
     let noTrans = null;
+    let fallbackNoTransEl = null;
     if (hadOwned) {
       if (this.useAdopted && hasNonCurtain) {
         if (!this.noTransSheet) {
@@ -480,6 +494,18 @@ export const curtainMethods = {
         noTrans = this.noTransSheet;
         this._attachDocumentSheets([noTrans]);
       } else {
+        if (!this.useAdopted && hasNonCurtain && this.doc && typeof this.doc.createElement === 'function') {
+          try {
+            const host = this.doc.head || this.doc.documentElement;
+            if (host) {
+              fallbackNoTransEl = this.doc.createElement('style');
+              fallbackNoTransEl.setAttribute('data-darklite', 'notrans');
+              registerOwnedSheet(fallbackNoTransEl, false);
+              fallbackNoTransEl.textContent = '*,*::before,*::after{transition:none!important;transition-duration:0s!important;transition-delay:0s!important;}';
+              host.appendChild(fallbackNoTransEl);
+            }
+          } catch { fallbackNoTransEl = null; }
+        }
         this._detachDocumentSheets(prevAdopted);
       }
     }
@@ -513,6 +539,12 @@ export const curtainMethods = {
         } else {
           this._attachDocumentSheets(restore);
         }
+      }
+      if (fallbackNoTransEl) {
+        const rmEl = fallbackNoTransEl;
+        const cleanup = () => { try { if (rmEl.parentNode) rmEl.parentNode.removeChild(rmEl); } catch {} };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(cleanup, 0));
+        else setTimeout(cleanup, 16);
       }
       for (let i = 0; i < curtainEls.length; i++) {
         curtainEls[i].disabled = false;
@@ -552,6 +584,25 @@ export const curtainMethods = {
       this._lastEarlyHintOk = null;
     }
     return res;
+  },
+
+  _hasUntrackedSourceSheets() {
+    if (typeof this._collectSourceSheets !== 'function') {
+      return !!(this.doc.styleSheets && this.doc.styleSheets.length > this.sheetEntries.size);
+    }
+    const sources = this._collectSourceSheets();
+    const seenKeys = new Set();
+    for (const entry of this.sheetEntries.values()) {
+      if (entry && entry.linkKey) seenKeys.add(entry.linkKey);
+    }
+    for (let i = 0; i < sources.length; i++) {
+      const s = sources[i];
+      if (this.sheetEntries.has(s)) continue;
+      const lk = s.href && typeof this._getSheetLinkKey === 'function' ? this._getSheetLinkKey(s) : '';
+      if (lk && seenKeys.has(lk)) continue;
+      return true;
+    }
+    return false;
   },
 
   _probeNativeDark() {

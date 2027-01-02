@@ -319,6 +319,10 @@ export const sheetMethods = {
   },
 
   _syncAllDocumentSheets() {
+    this._syncingSheets = true;
+    try { return this._syncAllDocumentSheetsInner(); } finally { this._syncingSheets = false; }
+  },
+  _syncAllDocumentSheetsInner() {
     const sources = this._collectSourceSheets();
     // Fast short-circuit: exact same sheet list, rule counts, and no dirty flags
     if (this._hasMajorSheetSynced && !this._isRetheming && !this._rethemePending && (!this.dirtyCssomSheets || this.dirtyCssomSheets.size === 0) && (!this.dirtyStyleNodes || this.dirtyStyleNodes.size === 0) && this._lastSyncSources && this._lastSyncSources.length === sources.length && this._lastSyncOrderedLen === this.orderedEntries.length) {
@@ -515,15 +519,9 @@ export const sheetMethods = {
     if (anyChanged) {
       this._hasMajorSheetSynced = true;
       this._lastSyncMajor = majorChanged;
-      if (this.doc.readyState === 'loading' || !this.nativeDarkChecked) {
-        this._probeDirty = true;
-      }
-      if (majorChanged && this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') {
-        this.inlineEngine.bumpSheetGen();
-      }
-    } else {
-      this._lastSyncMajor = false;
-    }
+      if (this.doc.readyState === 'loading' || !this.nativeDarkChecked) this._probeDirty = true;
+      if (majorChanged && this.inlineEngine && typeof this.inlineEngine.bumpSheetGen === 'function') this.inlineEngine.bumpSheetGen();
+    } else this._lastSyncMajor = false;
     return anyChanged;
   },
 

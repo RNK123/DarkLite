@@ -21,7 +21,7 @@ const INDICATOR_DOT_SELECTOR =
   'ol[class*="dots"] > li:empty,div:empty[class*="w-["],span:empty[class*="w-["]';
 const FORM_CHECK_SELECTOR = '[role="checkbox"],[role="radio"],[role="switch"],[role="menuitemcheckbox"],[role="menuitemradio"],[aria-checked],input[type="checkbox"],input[type="radio"]';
 const REPEATING_PATTERN_GRAD_RE = /repeating-(?:conic|linear)-gradient\(/i;
-const MASK_ICON_SELECTOR = '[class*="icon"],[class*="picto"],[class*="mask-"]';
+const MASK_ICON_SELECTOR = '[class*="icon" i],[class*="picto" i],[class*="mask-" i],[data-icon],[data-sem="Icon"],i:empty[class]';
 const GRAD_COLOR_TOKEN_RE = /rgba?\(\s*[^)]+\)|#[0-9a-f]{3,8}\b/gi;
 function liftDarkSwatchColor(r, g, b, a = 1) {
   const [L, oa, ob] = rgb255ToOklab(r, g, b);
@@ -266,7 +266,7 @@ export const inlineUiIconMethods = {
     // Start the UI chrome deadline AFTER the accent-dot pass so an initial layout flush
     // triggered by the first getBoundingClientRect() never starves button/nav icon lifting.
     this._scanUiContainers(scope, containers, 0, visited, surfaceCache, writes, pseudoBatch, checks, 0);
-    if (this.hasCssMaskImg !== false) this._scanMaskIcons(scope, visited, surfaceCache, writes);
+    if (this.hasCssMaskImg !== false || this.hasCssBgUrl !== false) this._scanMaskIcons(scope, visited, surfaceCache, writes);
 
     // (g) Empty dark circular indicator dots & chromatic swatches outside UI chrome
     // (e.g. timeline bullets `w-3 h-3 rounded-full bg-brand-plum`, legend squares `w-4 h-4 bg-brand-yellow`).
@@ -391,13 +391,47 @@ export const inlineUiIconMethods = {
     }
   },
 
+  _inspectBgIconUrl(el, bgImg, w, h, surfaceCache, writes) {
+    if (el.getAttribute('data-dl-inv') === '1' && !this._isOnDarkSurface(el, false, surfaceCache)) {
+      el.removeAttribute('data-dl-inv'); this._dropInvertedRef(el); this.probedBgSvgs.delete(el);
+    }
+    if (!bgImg || bgImg === 'none') return false;
+    const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
+    if (!urlMatch || !urlMatch[1]) return false;
+    const rawUrl = urlMatch[1].trim();
+    if (this.probedBgSvgs.get(el) === rawUrl) return false;
+    if (el.getAttribute('data-dl-inv') === '1') { el.removeAttribute('data-dl-inv'); this._dropInvertedRef(el); }
+    if (/^data:image\/svg\+xml/i.test(rawUrl)) {
+      this.probedBgSvgs.set(el, rawUrl);
+      if (this._isDarkMonochromeSvgDataUri(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
+        if (writes) writes.push([2, el]); else this._markInverted(el);
+        return true;
+      }
+    } else if (/\.svg(?:[?#]|$)/i.test(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
+      this.probedBgSvgs.set(el, rawUrl);
+      this._inspectExternalSvgAndInvert(el, rawUrl, '');
+      return true;
+    } else if (w > 0 && w <= 40 && h > 0 && h <= 40 && /\.(?:png|webp)(?:[?#]|$)/i.test(rawUrl) && this.probeImage && this._isOnDarkSurface(el, false, surfaceCache)) {
+      this.probedBgSvgs.set(el, rawUrl);
+      const absUrl = this._resolveHttpUrl(rawUrl);
+      if (absUrl) {
+        const gen = this._gen;
+        Promise.resolve(this.probeImage({ url: absUrl, kind: 'logo', isSmallIcon: true, isSvgImg: false })).then((res) => {
+          if (gen === this._gen && this.transformer && el.isConnected && res && res.invert === true) this._markInverted(el);
+        }).catch(() => {});
+        return true;
+      }
+    }
+    return false;
+  },
+
   _scanMaskIcons(scope, visited, surfaceCache, writes) {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
-    const deadline = performance.now() + 1.5;
+    const deadline = performance.now() + 2.5;
     let checks = 0;
     const nodes = scope.querySelectorAll(MASK_ICON_SELECTOR);
     for (let i = 0; i < nodes.length; i++) {
-      if (checks >= 96 || ((i & 7) === 7 && performance.now() >= deadline)) break;
+      if (checks >= 120 || ((i & 7) === 7 && performance.now() >= deadline)) break;
       const el = nodes[i];
       if (!el || visited.has(el)) continue;
       if (el.childElementCount > 0) continue;
@@ -407,18 +441,32 @@ export const inlineUiIconMethods = {
       const cs = getElCS(el);
       if (!cs) continue;
       const maskImg = (cs.maskImage || cs.webkitMaskImage || '').toLowerCase();
-      if (!maskImg || maskImg === 'none' || !maskImg.includes('url(')) continue;
+      if (maskImg && maskImg !== 'none' && maskImg.includes('url(')) {
+        checks++;
+        const lifted = liftMaskIconBg(this.transformer, cs.backgroundColor);
+        if (!lifted) continue;
+        if (el.getBoundingClientRect) {
+          const rect = el.getBoundingClientRect();
+          if (!(rect.width > 0 && rect.height > 0 && rect.width <= 64 && rect.height <= 64)) continue;
+        }
+        if (this._isOnDarkSurface(el, false, surfaceCache)) {
+          writeUiProp(this, writes, el, 'background-color', lifted);
+          visited.add(el);
+        }
+        continue;
+      }
+      if (this.hasCssBgUrl === false) continue;
+      const bgImg = cs.backgroundImage || '';
+      if (!bgImg || bgImg === 'none' || !bgImg.includes('url(')) continue;
       checks++;
-      const lifted = liftMaskIconBg(this.transformer, cs.backgroundColor);
-      if (!lifted) continue;
+      let w = 24, h = 24;
       if (el.getBoundingClientRect) {
         const rect = el.getBoundingClientRect();
-        if (!(rect.width > 0 && rect.height > 0 && rect.width <= 64 && rect.height <= 64)) continue;
+        w = rect.width;
+        h = rect.height;
+        if (!(w > 0 && h > 0 && w <= 48 && h <= 48)) continue;
       }
-      if (this._isOnDarkSurface(el, false, surfaceCache)) {
-        writeUiProp(this, writes, el, 'background-color', lifted);
-        visited.add(el);
-      }
+      if (this._inspectBgIconUrl(el, bgImg, w, h, surfaceCache, writes)) visited.add(el);
     }
   },
 
@@ -710,46 +758,7 @@ export const inlineUiIconMethods = {
     }
 
     // (d) External CSS `background-image: url(".../burger.svg")` on small empty icon element
-    const bgImg = cs.backgroundImage || '';
-    const isCurrentlyInv = el.getAttribute('data-dl-inv') === '1';
-    if (isCurrentlyInv && !this._isOnDarkSurface(el, false, surfaceCache)) {
-      el.removeAttribute('data-dl-inv');
-      this._dropInvertedRef(el);
-      this.probedBgSvgs.delete(el);
-    }
-    if (bgImg && bgImg !== 'none') {
-      const urlMatch = bgImg.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
-      if (urlMatch && urlMatch[1]) {
-        const rawUrl = urlMatch[1].trim();
-        const prevSig = this.probedBgSvgs.get(el);
-        if (prevSig !== rawUrl) {
-          if (el.getAttribute('data-dl-inv') === '1') {
-            el.removeAttribute('data-dl-inv');
-            this._dropInvertedRef(el);
-          }
-          if (/^data:image\/svg\+xml/i.test(rawUrl)) {
-            this.probedBgSvgs.set(el, rawUrl);
-            if (this._isDarkMonochromeSvgDataUri(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
-              if (writes) writes.push([2, el]);
-              else this._markInverted(el);
-            }
-          } else if (/\.svg(?:[?#]|$)/i.test(rawUrl) && this._isOnDarkSurface(el, false, surfaceCache)) {
-            this.probedBgSvgs.set(el, rawUrl);
-            this._inspectExternalSvgAndInvert(el, rawUrl, '');
-          } else if (w <= 40 && h <= 40 && /\.(?:png|webp)(?:[?#]|$)/i.test(rawUrl) && this.probeImage && this._isOnDarkSurface(el, false, surfaceCache)) {
-            this.probedBgSvgs.set(el, rawUrl);
-            const absUrl = this._resolveHttpUrl(rawUrl);
-            if (absUrl) {
-              const gen = this._gen;
-              Promise.resolve(this.probeImage({ url: absUrl, kind: 'logo', isSmallIcon: true, isSvgImg: false })).then((res) => {
-                if (gen !== this._gen || !this.transformer || !el.isConnected) return;
-                if (res && res.invert === true) this._markInverted(el);
-              }).catch(() => {});
-            }
-          }
-        }
-      }
-    }
+    this._inspectBgIconUrl(el, cs.backgroundImage || '', w, h, surfaceCache, writes);
   },
 
   _svgComputedPaintIsLightMono(svg, paintPairs = null) {

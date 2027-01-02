@@ -514,7 +514,7 @@ export class InlineEngine {
     if (len === 0) return 0;
 
     const deadline = performance.now() + Math.max(0.25, budgetMs);
-    const childProbeSelector = this.smartIcons ? `${UI_CHROME_SELECTOR},canvas` : 'img,canvas';
+    const childProbeSelector = this.smartIcons ? `${UI_CHROME_SELECTOR},canvas,i:empty[class]` : 'img,canvas';
     const seen = len > 1 ? new Set() : null;
     const processedRoots = len > 1 ? new Set() : null;
     const parentChromeCache = this.smartIcons && len > 4 ? new Map() : null;
@@ -556,7 +556,7 @@ export class InlineEngine {
       }
 
       const isSvgInternal = tag.charCodeAt(0) >= 97 && el.namespaceURI === 'http://www.w3.org/2000/svg' && tag !== 'svg' && tag !== 'image';
-      let scheduleUi = !isSvgInternal && (tag === 'IMG' || tag === 'SVG' || tag === 'svg' || tag === 'CANVAS');
+      let scheduleUi = !isSvgInternal && (tag === 'IMG' || tag === 'SVG' || tag === 'svg' || tag === 'CANVAS' || (this.smartIcons && tag === 'I' && !hasKids && !!el.getAttribute('class')));
       if (!scheduleUi && !isSvgInternal && this.smartIcons && el.closest) {
         if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' || tag === 'LABEL' || tag === 'HEADER' || tag === 'NAV') {
           scheduleUi = true;

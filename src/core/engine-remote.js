@@ -156,9 +156,9 @@ export const remoteMethods = {
     if (this.remoteRawCache.has(href) || hasFreshCompiled || this.remoteInFlight.has(href)) return false;
     const cachedRec = this._readSessionRemoteDelta(href, this.themeHash);
     if (cachedRec && !cachedRec.hv && !cachedRec.stale) return false;
-    // Engage anti-flash veil immediately when an uncached cross-origin <link> is discovered
-    // so Gecko/Blink cannot paint a bright white frame between stylesheet download & link.onload!
-    const engageVeil = !cachedRec && !this.prefetchedVeilUrls.has(href);
+    // Engage anti-flash veil ONLY before the initial page reveal so lazy/late cross-origin
+    // chunks (modals, route bundles, cookie banners) never re-flatten an already-visible page!
+    const engageVeil = !cachedRec && !this.prefetchedVeilUrls.has(href) && this._canEngageRemoteVeil();
     const gen = this._teardownGen;
     if (engageVeil) {
       this.prefetchedVeilUrls.add(href);
@@ -254,8 +254,8 @@ export const remoteMethods = {
       } else if (this.active && this.mode === 'dynamic') {
         // Compile immediately (zero 16ms rAF white flash between stylesheet load and first paint!)
         const changed = this._syncAllDocumentSheets();
-        if (changed) {
-          this._flushVarSheet();
+        if (changed || this.remoteVeilSheet) {
+          if (changed) this._flushVarSheet();
           this._commitAdoptedOrder();
         }
         if (this.curtainSheet && this.doc.readyState !== 'loading' && this.doc.body && !this._hasPendingHeadStylesheets()) {
@@ -263,7 +263,8 @@ export const remoteMethods = {
         }
         if (changed) {
           this._scheduleUiIconScan(this.doc.body);
-          if (this.config.autoDetectDark && this.reason !== 'site-forced' && this.doc.body) {
+          if (this.config.autoDetectDark && this.reason !== 'site-forced' && this.doc.body &&
+              (!this.nativeDarkChecked || this._probeDirty || !this._pageRevealed || this.doc.readyState !== 'complete')) {
             this._queueThemeRecheck(false);
           }
         }
@@ -453,6 +454,13 @@ export const remoteMethods = {
     this._writeStorageDeltaStore(this.win.sessionStorage, key, rec, SESSION_XCSS_MAX_TOTAL, SESSION_XCSS_MAX_LOCAL);
   },
 
+  _canEngageRemoteVeil() {
+    if (!this.active || this.mode !== 'dynamic') return false;
+    if (this._pageRevealed) return false;
+    if (this._hasActiveVeil()) return true;
+    return !this.curtainRemoved;
+  },
+
   _engageRemoteVeil() {
     if (!this.transformer) return;
     if (!this.remoteVeilSheet) {
@@ -477,6 +485,7 @@ export const remoteMethods = {
       try { old.parentNode.removeChild(old); } catch {}
     }
     if (this.active && this.mode === 'dynamic') {
+      if (!this._hasActiveVeil()) this._pageRevealed = true;
       this._commitAdoptedOrder();
       if (this.pendingUiIconScan && !this._hasActiveVeil()) {
         this._scheduleUiIconScan(this.doc.body);
@@ -495,7 +504,7 @@ export const remoteMethods = {
       if (entry.importSheets.some(x => x.url === imp.url)) continue;
       const slot = { url: imp.url, css: '', sheet: this._makeSheet('', 'imp'), wrappers: imp.wrappers || [] };
       entry.importSheets.push(slot);
-      const needsVeil = !this.remoteRawCache.has(imp.url);
+      const needsVeil = !this.remoteRawCache.has(imp.url) && this._canEngageRemoteVeil();
       if (needsVeil) {
         this.pendingRemoteCount++;
         this._engageRemoteVeil();
@@ -659,10 +668,12 @@ export const remoteMethods = {
     if (this.failedRemoteUrls && this.failedRemoteUrls.has(url)) return;
 
     const op = (async () => {
-      const trackVeil = !!useVeil;
+      const trackVeil = !!useVeil && this._canEngageRemoteVeil();
       if (trackVeil) {
+        const hadVeil = !!this.remoteVeilSheet;
         this.pendingRemoteCount++;
         this._engageRemoteVeil();
+        if (!hadVeil && !this._syncingSheets) this._commitAdoptedOrder();
       }
       let failureCause = null;
       try {

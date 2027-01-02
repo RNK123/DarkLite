@@ -153,35 +153,20 @@ export class DarkLiteEngine {
     this.batchRaf = 0;
     this._initialShadowScanRaf = 0;
     this.curtainRemoved = false;
+    this._pageRevealed = false;
+    this._syncingSheets = false;
+    this._recheckSeq = 0;
     this.nativeDarkChecked = false;
     this._inWithoutOwn = false;
 
     // Telemetry
     this.metrics = {
-      initMs: 0,
-      lastUpdateMs: 0,
-      maxUpdateMs: 0,
-      totalUpdateMs: 0,
-      mutationPasses: 0,
-      sheetsMs: 0,
-      inlineMs: 0,
-      remoteMs: 0,
-      sheetsTotal: 0,
-      sheetsCached: 0,
-      sheetsCacheable: 0,
-      sheetsCrossOrigin: 0,
-      sheetsFailed: 0,
-      rulesScanned: 0,
-      rulesRewritten: 0,
-      rulesSkipped: 0,
-      varsMapped: 0,
-      shadowRoots: 0,
-      shadowSheetsReused: 0,
-      inlineTouched: 0,
-      iconsInverted: 0,
-      deltaBytes: 0,
-      curtainTimedOut: false,
-      errors: [],
+      initMs: 0, lastUpdateMs: 0, maxUpdateMs: 0, totalUpdateMs: 0, mutationPasses: 0,
+      sheetsMs: 0, inlineMs: 0, remoteMs: 0, sheetsTotal: 0, sheetsCached: 0,
+      sheetsCacheable: 0, sheetsCrossOrigin: 0, sheetsFailed: 0, rulesScanned: 0,
+      rulesRewritten: 0, rulesSkipped: 0, varsMapped: 0, shadowRoots: 0,
+      shadowSheetsReused: 0, inlineTouched: 0, iconsInverted: 0, deltaBytes: 0,
+      curtainTimedOut: false, errors: [],
     };
 
     this._onHookEvent = (e) => this._handleHookEvent(e);
@@ -244,6 +229,7 @@ export class DarkLiteEngine {
         const cachedHint = this._readHostHint();
         if (cachedHint === 'e') {
           this.removeEarlyCurtain();
+          if (this.active || this.baseSheet || this.filterSheet) this._teardownDynamic();
           this.active = false;
           this.status = 'paused-native-dark';
           this.reason = 'cached-native-dark';
@@ -265,6 +251,7 @@ export class DarkLiteEngine {
           }
         }
         if (cachedHint !== 'l') {
+          if (this.active || this.baseSheet || this.filterSheet) this._teardownDynamic();
           this.active = false;
           this.status = 'probing';
           this.reason = 'probing-native-dark';
@@ -308,6 +295,7 @@ export class DarkLiteEngine {
     }
 
     // Dynamic mode
+    const wasFilter = !!this.filterSheet;
     if (this.filterSheet) {
       this._detachDocumentSheets([this.filterSheet]);
       this.filterSheet = null;
@@ -315,6 +303,12 @@ export class DarkLiteEngine {
 
     const wasActive = this.active;
     const themeChanged = this.themeHash !== newHash || !this.transformer;
+    // Skip redundant full re-sync when authoritative storage config matches the already-active
+    // cached startup theme & mode (e.g. only unrelated host rules changed in storage).
+    if (!wasFilter && wasActive && !themeChanged && this._initialDomScanned && !this._probeDirty && !this._hasActiveVeil()) {
+      this._emitState();
+      return;
+    }
     const isRetheme = wasActive && themeChanged && !!this.inlineEngine;
     const prevSmartIcons = this.inlineEngine ? this.inlineEngine.smartIcons : theme.smartIcons;
     const prevShadowRefs = themeChanged && this.shadowRefs.size > 0 ? Array.from(this.shadowRefs) : null;
@@ -503,7 +497,8 @@ export class DarkLiteEngine {
       this.nativeDarkChecked = true;
       this._probeDirty = false;
       if (this._applyNativeDarkRecheck(this.status === 'paused-native-dark')) return;
-      this._writeHostHint('l');
+      if (this.active) this._writeHostHint('l');
+      else if (this.status === 'paused-native-dark' && this._readHostHint() !== 'e') this._writeHostHint('d');
     }
 
     let hasPending = false;
@@ -544,7 +539,9 @@ export class DarkLiteEngine {
     const prefersDark = this._prefersDark();
     const resolved = resolveSiteState(this.config, this.host, { prefersDark });
     if (this.active && this.mode === 'dynamic') {
-      const hasNewSheets = !!(this.doc.styleSheets && this.doc.styleSheets.length > this.sheetEntries.size);
+      const hasNewSheets = typeof this._hasUntrackedSourceSheets === 'function'
+        ? this._hasUntrackedSourceSheets()
+        : !!(this.doc.styleSheets && this.doc.styleSheets.length > this.sheetEntries.size);
       // Re-probe native dark BEFORE compiling late-arriving stylesheets so dark sites never waste 20-40ms!
       if (resolved.theme.autoDetectDark && resolved.reason !== 'site-forced' && this.doc.body && (!this.nativeDarkChecked || this._probeDirty || hasNewSheets)) {
         this.nativeDarkChecked = true;
@@ -649,6 +646,7 @@ export class DarkLiteEngine {
     this.pendingRemoteCount = 0;
     const oldVeil = this.remoteVeilSheet;
     this.remoteVeilSheet = null;
+    this._pageRevealed = false;
     if (oldVeil && !SUPPORTS_ADOPTED && oldVeil.parentNode) {
       oldVeil.parentNode.removeChild(oldVeil);
     }
@@ -664,8 +662,9 @@ export class DarkLiteEngine {
       this.childEngines.clear();
     }
 
-    if (this.filterSheet || this.baseSheet || this.overlaySheet || this.varSheet || this.remoteVeilSheet || this.orderedEntries.length > 0) {
+    if (this.filterSheet || this.baseSheet || this.overlaySheet || this.varSheet || oldVeil || this.orderedEntries.length > 0) {
       const owned = this._getOwnedDocSheets();
+      if (oldVeil) owned.push(oldVeil);
       if (owned.length > 0) this._detachDocumentSheets(owned);
     }
 

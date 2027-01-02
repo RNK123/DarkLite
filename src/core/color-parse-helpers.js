@@ -31,11 +31,15 @@ export function linearToSrgb255(x) {
   return (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055) * 255;
 }
 
+const HEX_LUT = new Int8Array(128).fill(-1);
+for (let i = 0; i < 10; i++) HEX_LUT[48 + i] = i;
+for (let i = 0; i < 6; i++) {
+  HEX_LUT[65 + i] = 10 + i;
+  HEX_LUT[97 + i] = 10 + i;
+}
+
 export function hexVal(cc) {
-  if (cc >= 48 && cc <= 57) return cc - 48;
-  if (cc >= 97 && cc <= 102) return cc - 87;
-  if (cc >= 65 && cc <= 70) return cc - 55;
-  return -1;
+  return cc < 128 ? HEX_LUT[cc] : -1;
 }
 
 export function findMatchingParen(str, openIdx) {
@@ -599,26 +603,34 @@ export function parseColorFunction(body) {
 export function parseHex(str) {
   const len = str.length;
   if (len === 7 || len === 9) {
-    const r1 = hexVal(str.charCodeAt(1)), r2 = hexVal(str.charCodeAt(2));
-    const g1 = hexVal(str.charCodeAt(3)), g2 = hexVal(str.charCodeAt(4));
-    const b1 = hexVal(str.charCodeAt(5)), b2 = hexVal(str.charCodeAt(6));
+    const c1 = str.charCodeAt(1), c2 = str.charCodeAt(2);
+    const c3 = str.charCodeAt(3), c4 = str.charCodeAt(4);
+    const c5 = str.charCodeAt(5), c6 = str.charCodeAt(6);
+    if ((c1 | c2 | c3 | c4 | c5 | c6) >= 128) return null;
+    const r1 = HEX_LUT[c1], r2 = HEX_LUT[c2];
+    const g1 = HEX_LUT[c3], g2 = HEX_LUT[c4];
+    const b1 = HEX_LUT[c5], b2 = HEX_LUT[c6];
     if ((r1 | r2 | g1 | g2 | b1 | b2) < 0) return null;
     let a = 1;
     if (len === 9) {
-      const a1 = hexVal(str.charCodeAt(7)), a2 = hexVal(str.charCodeAt(8));
+      const c7 = str.charCodeAt(7), c8 = str.charCodeAt(8);
+      if ((c7 | c8) >= 128) return null;
+      const a1 = HEX_LUT[c7], a2 = HEX_LUT[c8];
       if ((a1 | a2) < 0) return null;
       a = ((a1 << 4) | a2) / 255;
     }
     return [(r1 << 4) | r2, (g1 << 4) | g2, (b1 << 4) | b2, a];
   }
   if (len === 4 || len === 5) {
-    const r = hexVal(str.charCodeAt(1));
-    const g = hexVal(str.charCodeAt(2));
-    const b = hexVal(str.charCodeAt(3));
+    const c1 = str.charCodeAt(1), c2 = str.charCodeAt(2), c3 = str.charCodeAt(3);
+    if ((c1 | c2 | c3) >= 128) return null;
+    const r = HEX_LUT[c1], g = HEX_LUT[c2], b = HEX_LUT[c3];
     if ((r | g | b) < 0) return null;
     let a = 1;
     if (len === 5) {
-      const av = hexVal(str.charCodeAt(4));
+      const c4 = str.charCodeAt(4);
+      if (c4 >= 128) return null;
+      const av = HEX_LUT[c4];
       if (av < 0) return null;
       a = (av * 17) / 255;
     }

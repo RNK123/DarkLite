@@ -52,9 +52,10 @@ import {
   doesBorderMatchBg,
 } from './sheet-decl.js';
 import { stripPrintFromMedia, TEXT_GRADIENT_SEL_RE, collectBorderedTokens, matchesBorderedToken } from './sheet-decl-helpers.js';
-import { createRuleCoalescer } from './sheet-coalesce.js';
+import { createRuleCoalescer, dedupeDeclBody } from './sheet-coalesce.js';
 import { computeSvgRuleFlags, preserveOrResolveBgImage, canReuseCachedBody } from './sheet-rule-core.js';
 import { computeBodySeenMask, emitKeyframesList, resolveImportsList } from './sheet-text-helpers.js';
+import { getCachedFlatPlan, setCachedFlatPlan } from './sheet-text-cache.js';
 
 const _textRoleCtx = { swatchKind: 0, isTextClip: false, isMaskIconRule: false, isThinBarRule: false, isSmallIconBox: false, isPartialIconBorder: false, hasLightSvgStrokeHalo: false, isSvgBgFillSel: false, gFlags: 0, isCssText: true };
 const _textBorderScratch = [null, null, null, null];
@@ -86,7 +87,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
   const bgLonghandsPool = new Map();
 
   function emitDecls(decls, fullSel, wrappers, gFlags = 0, dFlags = -1, varUseCb = onVarUse, rawSel = fullSel, isNested = false) {
-    bgLonghandsPool.clear();
+    if (bgLonghandsPool.size !== 0) bgLonghandsPool.clear();
     const bgLonghands = bgLonghandsPool;
     const nDecls = decls.length;
     if (nDecls === 0) return '';
@@ -191,7 +192,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       if (emittedBgShorthand && bgLonghands && bgLonghands.size > 0) {
         for (const [lp, lv] of bgLonghands) body += `${lp}:${lv};`;
       }
-      bgLonghandsPool.clear();
+      if (bgLonghandsPool.size !== 0) bgLonghandsPool.clear();
       return body;
     }
 
@@ -396,7 +397,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       if (varUseCb) varUseCb('--tw-gradient-stops', ROLE.TEXT);
       body += '--_dl-b-tw-gradient-stops:var(--_dl-t-tw-gradient-stops, var(--tw-gradient-stops));';
     }
-    bgLonghandsPool.clear();
+    if (bgLonghandsPool.size !== 0) bgLonghandsPool.clear();
     return body + flushBorderSides(b);
   }
 
@@ -480,30 +481,35 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     return parts.join('');
   }
 
+  // Auto-lookup bounded LRU flatPlan cache when no explicit preScanned IR is supplied.
+  if (!preScanned && cssText && cssText.length >= 4096) {
+    const cached = getCachedFlatPlan(cssText, opts, baseHref);
+    if (cached) preScanned = cached;
+  }
+
   // Fast-path: re-emit a large flat stylesheet from its compact deduplicated retheme plan
-  // (compiles only unique rule bodies once instead of re-scanning 10,000+ rules on slider drags!).
+  // (compiles only unique pre-parsed rule bodies once instead of re-scanning 10,000+ rules on slider drags!).
   if (preScanned && preScanned._flatPlan) {
-    const { bodies, sels, idx, stats: pStats } = preScanned;
+    const { bodies, parsedBodies, sels, idx, varDefs, stats: pStats } = preScanned;
+    if (varGraph && varDefs && varDefs.length > 0) {
+      for (let v = 0; v < varDefs.length; v++) {
+        const vd = varDefs[v];
+        varGraph.addDef(sheetId, vd[0], [], vd[1], vd[2], vd[3]);
+      }
+    }
     const nb = bodies.length;
     const compiled = new Array(nb);
-    let activeCapUses = null;
-    const captureVarUse = (vn, vr) => {
-      if (!activeCapUses) activeCapUses = [];
-      activeCapUses.push(vn, vr);
-      if (onVarUse) onVarUse(vn, vr);
-    };
+    let appliedMasks = 0;
     for (let b = 0; b < nb; b++) {
-      const raw = bodies[b];
-      const flatRes = scanFlatBodySlice(raw, 0, raw.length, null, null);
+      const flatRes = parsedBodies ? parsedBodies[b] : scanFlatBodySlice(bodies[b], 0, bodies[b].length, null, null);
       if (!flatRes) { compiled[b] = ''; continue; }
-      activeCapUses = null;
-      const body = emitDecls(flatRes.decls, '', [], flatRes.gFlags, flatRes.dFlags, captureVarUse);
-      activeCapUses = null;
+      const rawOut = emitDecls(flatRes.decls, '', [], flatRes.gFlags, flatRes.dFlags, onVarUse);
+      const body = rawOut ? dedupeDeclBody(rawOut) : '';
       if (body) {
         compiled[b] = body;
         if (!seen._all) {
           const m = computeBodySeenMask(body, flatRes.dFlags);
-          if (m) applySeenMask(seen, m);
+          if (m && (m & ~appliedMasks) !== 0) { applySeenMask(seen, m); appliedMasks |= m; }
         }
       } else {
         compiled[b] = '';
@@ -517,19 +523,29 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       if (cb) coalescer.push(sels[i], cb);
     }
     coalescer.flush();
-    return { css: out.join(''), scanned: null, layerStatements: [], crossOriginImports: [], stats: { ...pStats } };
+    return {
+      css: out.join(''),
+      scanned: null,
+      flatPlan: opts && opts.recordFlatPlan ? preScanned : null,
+      layerStatements: [],
+      crossOriginImports: [],
+      stats: { ...pStats },
+    };
   }
 
   // Single-pass zero-AST direct streaming compiler for stylesheets (handles @media, quotes, comments, nesting):
   // Uses fast-segment flat scanner + cross-sheet rawBody deduplication cache!
   if (!preScanned && cssText) {
     const sharedBodyCache = transformer._rawBodyCache || null;
-    let planActive = !!(opts && opts.recordFlatPlan && cssText.length >= 65536);
+    const wantRecordPlan = !!(opts && opts.recordFlatPlan && cssText.length >= 65536);
+    let planActive = wantRecordPlan || cssText.length >= 4096;
     const planBodies = planActive ? [] : null;
+    const planParsed = planActive ? [] : null;
     const planBodyMap = planActive ? new Map() : null;
     const planSels = planActive ? [] : null;
     const planIdx = planActive ? [] : null;
-    const recordPlanRule = (rawBody, sel) => {
+    const planVarDefs = planActive ? [] : null;
+    const recordPlanRule = (rawBody, sel, parsed) => {
       if (!planActive) return;
       let bi = planBodyMap.get(rawBody);
       if (bi === undefined) {
@@ -537,6 +553,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         bi = planBodies.length;
         const det = detachSlice(rawBody);
         planBodies.push(det);
+        planParsed.push(parsed || scanFlatBodySlice(det, 0, det.length, null, null));
         planBodyMap.set(det, bi);
       }
       planSels.push(detachSlice(sel));
@@ -593,7 +610,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                 appliedMasks |= hm;
               }
               stats.rewrittenRules++;
-              if (planActive) recordPlanRule(rawBody, sel);
+              if (planActive) recordPlanRule(rawBody, sel, null);
               streamHooks._sel = sel;
               streamHooks._body = hit.b;
               return '';
@@ -630,7 +647,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             }
           }
           activeCapUses = null;
-          body = emitDecls(flatRes.decls, sel, wrappers, flatRes.gFlags, flatRes.dFlags, captureVarUse);
+          const rawOut = emitDecls(flatRes.decls, sel, wrappers, flatRes.gFlags, flatRes.dFlags, captureVarUse);
+          body = rawOut ? dedupeDeclBody(rawOut) : '';
           const capUses = activeCapUses;
           activeCapUses = null;
           if (body) {
@@ -655,10 +673,19 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         } else {
           body = emitDecls(flatRes.decls, sel, wrappers, flatRes.gFlags, flatRes.dFlags, onVarUse, sel, false);
         }
+        if (planActive && flatRes.hasVarDef) {
+          const detSel = detachSlice(sel);
+          for (let d = 0; d < flatRes.decls.length; d++) {
+            const dl = flatRes.decls[d];
+            if (dl[0].charCodeAt(0) === 45 && dl[0].charCodeAt(1) === 45 && !isShadowVar(dl[0])) {
+              planVarDefs.push([detSel, dl[0], dl[1], dl[2]]);
+            }
+          }
+        }
         const extraOut = extraRules.length ? extraRules.splice(0).join('') : '';
         if (body || extraOut) {
           if (planActive) {
-            if (canCacheBody && !extraOut && body.indexOf('filter:') === -1) recordPlanRule(rawBody, sel);
+            if (canCacheBody && !extraOut && body.indexOf('filter:') === -1) recordPlanRule(rawBody, sel, flatRes);
             else planActive = false;
           }
           stats.rewrittenRules++;
@@ -687,9 +714,11 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     if (streamRes.layerStatements.length > 0) {
       css = streamRes.layerStatements.join('\n') + (css ? '\n' + css : '');
     }
-    const flatPlan = (planActive && streamRes.imports.length === 0 && streamRes.layerStatements.length === 0 && planSels.length >= 64)
-      ? { _flatPlan: true, bodies: planBodies, sels: planSels, idx: new Uint16Array(planIdx), stats: { ...stats } }
+    const builtPlan = (planActive && streamRes.imports.length === 0 && streamRes.layerStatements.length === 0 && planSels.length >= 16)
+      ? { _flatPlan: true, bodies: planBodies, parsedBodies: planParsed, sels: planSels, idx: new Uint16Array(planIdx), varDefs: planVarDefs.length ? planVarDefs : null, stats: { ...stats } }
       : null;
+    if (builtPlan) setCachedFlatPlan(cssText, opts, baseHref, builtPlan);
+    const flatPlan = (wantRecordPlan && builtPlan && builtPlan.sels.length >= 64) ? builtPlan : null;
     return {
       css,
       scanned: null,

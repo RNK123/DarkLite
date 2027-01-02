@@ -10,6 +10,10 @@ import {
   classifyCssRule,
   canReuseCachedBody,
 } from '../../src/core/sheet-rule-core.js';
+import { dedupeDeclBody, createRuleCoalescer } from '../../src/core/sheet-coalesce.js';
+import { compileCssText } from '../../src/core/sheet-text.js';
+import { clearFlatPlanCache } from '../../src/core/sheet-text-cache.js';
+import { parseHex } from '../../src/core/color-parse-helpers.js';
 
 describe('css-core overhaul invariants', () => {
   it('parseCssTextDeclsMap parses multiple shorthands, quoted semicolons, !important, and last-wins', () => {
@@ -129,5 +133,66 @@ describe('css-core overhaul invariants', () => {
       null
     );
     assert.deepEqual(replayUses, ['--outer-a', '--outer-b']);
+  });
+
+  it('dedupeDeclBody strips overridden duplicate properties and respects !important', () => {
+    assert.equal(dedupeDeclBody('color:#fff;'), 'color:#fff;');
+    assert.equal(dedupeDeclBody('background-color:#111;color:#fff;'), 'background-color:#111;color:#fff;');
+    assert.equal(dedupeDeclBody('color:#111;background-color:#222;color:#333;'), 'background-color:#222;color:#333;');
+    assert.equal(dedupeDeclBody('color:#111!important;background-color:#222;color:#333;'), 'color:#111!important;background-color:#222;');
+    assert.equal(dedupeDeclBody('color:#111!important;color:#333!important;'), 'color:#333!important;');
+    const out = [];
+    const c = createRuleCoalescer(out);
+    c.push('.a', dedupeDeclBody('color:#111;color:#222;'));
+    c.push('.b', dedupeDeclBody('color:#222;'));
+    c.flush();
+    assert.deepEqual(out, ['.a,.b{color:#222;}']);
+  });
+
+  it('compileCssText LRU flatPlan cache produces exact retheme parity and replays varDefs', () => {
+    clearFlatPlanCache();
+    const rules = [':root{--surf:#f5f5f5;--ink:#111111;}'];
+    for (let i = 0; i < 120; i++) {
+      rules.push(`.r-${i}{background-color:var(--surf);color:var(--ink);border:1px solid #e5e7eb;display:block;padding:${(i % 6) + 2}px;}`);
+    }
+    const css = rules.join('\n');
+    assert.ok(css.length >= 4096);
+
+    const t1 = new ThemeTransformer(DEFAULT_CONFIG);
+    const vg1 = new VarGraph();
+    const cold = compileCssText(css, 's1', t1, vg1);
+    assert.ok(cold.css.length > 0);
+    const vg1Css = vg1.emitCss(t1);
+    assert.ok(vg1Css.includes('--_dl-b-surf:'));
+
+    const cfg2 = { ...DEFAULT_CONFIG, brightness: 108, contrast: 106, sepia: 10 };
+    const t2 = new ThemeTransformer(cfg2);
+    const vg2 = new VarGraph();
+    // Second call with SAME raw CSS and NEW transformer/varGraph hits LRU cache!
+    const warm = compileCssText(css, 's1', t2, vg2);
+    const vg2Css = vg2.emitCss(t2);
+
+    // Compare against a completely uncached cold compile with the same t2/vg3.
+    clearFlatPlanCache();
+    const t3 = new ThemeTransformer(cfg2);
+    const vg3 = new VarGraph();
+    const fresh = compileCssText(css, 's1', t3, vg3);
+    const vg3Css = vg3.emitCss(t3);
+
+    assert.equal(warm.css, fresh.css);
+    assert.equal(vg2Css, vg3Css);
+    assert.deepEqual(warm.stats, fresh.stats);
+  });
+
+  it('parseHex LUT handles 3/4/6/8 digit hex, case, and rejects invalid/non-ASCII', () => {
+    assert.deepEqual(parseHex('#fff'), [255, 255, 255, 1]);
+    assert.deepEqual(parseHex('#AbC'), [170, 187, 204, 1]);
+    assert.deepEqual(parseHex('#0f08'), [0, 255, 0, (8 * 17) / 255]);
+    assert.deepEqual(parseHex('#1a2b3c'), [0x1a, 0x2b, 0x3c, 1]);
+    assert.deepEqual(parseHex('#1A2B3C80'), [0x1a, 0x2b, 0x3c, 0x80 / 255]);
+    assert.equal(parseHex('#12'), null);
+    assert.equal(parseHex('#ggg'), null);
+    assert.equal(parseHex('#123456zz'), null);
+    assert.equal(parseHex('#12\u00e9'), null);
   });
 });

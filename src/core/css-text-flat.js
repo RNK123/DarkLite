@@ -251,10 +251,15 @@ function maybeScanProp(css, ps, pe) {
 }
 
 export function hasColorPropFast(css, start, end) {
-  for (let pos = start; pos < end; ) {
-    while (pos < end && (css.charCodeAt(pos) <= 32 || css.charCodeAt(pos) === 59)) pos++;
+  let pos = start;
+  while (pos < end) {
+    let raw0 = 0;
+    while (pos < end) {
+      raw0 = css.charCodeAt(pos);
+      if (raw0 > 32 && raw0 !== 59) break;
+      pos++;
+    }
     if (pos + 2 >= end) return false;
-    const raw0 = css.charCodeAt(pos);
     const raw1 = css.charCodeAt(pos + 1);
     let hit = false;
     if (raw0 === 45) hit = raw1 === 45 || (raw1 | 32) === 119;

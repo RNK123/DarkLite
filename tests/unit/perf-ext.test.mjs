@@ -181,11 +181,11 @@ describe('Extension Shell & Background Performance Optimizations (perf-ext)', ()
   });
 
   it('early-curtain.js records skip-signal on window.__dlBootState for disabled and native-dark sites', () => {
-    const buildSrc = fs.readFileSync(path.join(ROOT, 'scripts/build.mjs'), 'utf8');
-    assert.match(buildSrc, /window\.__dlBootState=\{skip:true,reason,rawCfg,cfg\}/);
-    assert.match(buildSrc, /skip\('global-off'\)/);
-    assert.match(buildSrc, /skip\('native-dark-cache'\)/);
-    assert.match(buildSrc, /skip\('native-dark'\)/);
+    const curtainSrc = fs.readFileSync(path.join(ROOT, 'src/extension/early-curtain.js'), 'utf8');
+    assert.match(curtainSrc, /window\.__dlBootState\s*=\s*\{\s*skip:\s*true,\s*reason,\s*rawCfg,\s*cfg\s*\}/);
+    assert.match(curtainSrc, /skip\('global-off'\)/);
+    assert.match(curtainSrc, /skip\('native-dark-cache'\)/);
+    assert.match(curtainSrc, /skip\('native-dark'\)/);
   });
 
   it('content.js defers writeSyncCache after eng.start(cfg) via queueMicrotask on cold load', () => {

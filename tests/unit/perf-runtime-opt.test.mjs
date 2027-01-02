@@ -238,7 +238,8 @@ describe('engine-sheets.js unchanged non-STYLE sheet skip', () => {
 
 describe('build.mjs & background.js runtime contracts', () => {
   it('early-curtain sets data-dl-skip attribute on skip()', () => {
-    assert.match(BUILD_SRC, /setAttribute\('data-dl-skip'/);
+    const curtainSrc = fs.readFileSync(path.join(ROOT, 'src/extension/early-curtain.js'), 'utf8');
+    assert.match(curtainSrc, /setAttribute\('data-dl-skip'/);
   });
 
   it('background.js guards tab IDs, script sync inputs, and schedule flips', () => {

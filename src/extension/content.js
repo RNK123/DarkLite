@@ -203,6 +203,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
 
   const reportTabState = (state) => {
     if (!IS_TOP || !state) return;
+    if (state.active) ensureTelemetry();
     const sig = `${state.active ? 1 : 0}|${state.status}|${state.reason}`;
     if (sig === lastSentTabSig) return;
     // Manifest default icon is already ON with empty badge; skip initial wake-SW IPC when in default active state!

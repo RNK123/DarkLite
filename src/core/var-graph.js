@@ -132,6 +132,7 @@ export class VarGraph {
       }
     }
     if (removedDep) this._rolesNeedRebuild = true;
+    if (this._invariantMemo) this._invariantMemo.clear();
     this.dirty = true;
     this._lastEmitCss = undefined;
     this._propagated = false;
@@ -212,6 +213,7 @@ export class VarGraph {
     sNames.add(name);
 
     this._propagated = false;
+    if (this._invariantMemo) this._invariantMemo.clear();
     if (this.roles.has(name)) {
       this.dirty = true;
     }
@@ -248,6 +250,7 @@ export class VarGraph {
     }
     const queue = this._propQueue || (this._propQueue = []);
     const inQueue = this._propInQueue || (this._propInQueue = new Set());
+    const wrappedSet = this._wrappedSet || (this._wrappedSet = new Set());
     queue.length = 0;
     inQueue.clear();
     for (const [name, mask] of this.roles) {
@@ -263,27 +266,14 @@ export class VarGraph {
       const defs = this.defs.get(cur);
       if (!defs) continue;
 
-      let wrappedArr = null;
-      let wrappedSet = null;
+      wrappedSet.clear();
       for (let d = 0; d < defs.length; d++) {
         const wDeps = defs[d].wrappedDeps;
         if (!wDeps) continue;
         for (let k = 0; k < wDeps.length; k += 2) {
           const kind = wDeps[k];
           const dep = wDeps[k + 1];
-          if (wrappedSet) {
-            wrappedSet.add(dep);
-          } else if (!wrappedArr) {
-            wrappedArr = [dep];
-          } else if (wrappedArr.indexOf(dep) === -1) {
-            if (wrappedArr.length >= 8) {
-              wrappedSet = new Set(wrappedArr);
-              wrappedSet.add(dep);
-              wrappedArr = null;
-            } else {
-              wrappedArr.push(dep);
-            }
-          }
+          wrappedSet.add(dep);
           const wr = WRAPPED_ROLES[kind];
           let addMask = 0;
           if (wr) {
@@ -310,7 +300,7 @@ export class VarGraph {
         // Inner var() references inside ROLE.BG_IMG values resolve to ROLE.BG (--_dl-b-*)
         const propMask = (curMask & ROLE.BG_IMG) ? ((curMask & ~ROLE.BG_IMG) | ROLE.BG) : curMask;
         for (const dep of depSet) {
-          if (wrappedSet ? wrappedSet.has(dep) : (wrappedArr !== null && wrappedArr.indexOf(dep) !== -1)) continue;
+          if (wrappedSet.size > 0 && wrappedSet.has(dep)) continue;
           const prev = this.roles.get(dep) || 0;
           if ((prev & propMask) !== propMask) {
             this.roles.set(dep, prev | propMask);
@@ -324,6 +314,7 @@ export class VarGraph {
     }
     queue.length = 0;
     inQueue.clear();
+    wrappedSet.clear();
     this._propagated = true;
   }
 
@@ -390,7 +381,6 @@ export class VarGraph {
     const mVal = this._mVal || (this._mVal = []);
     const mReset = this._mReset || (this._mReset = []);
     const invariantMemo = this._invariantMemo || (this._invariantMemo = new Map());
-    invariantMemo.clear();
     const isInvariantVar = (varName) => {
       const cached = invariantMemo.get(varName);
       if (cached !== undefined) return cached;
@@ -522,38 +512,44 @@ export class VarGraph {
         }
       }
 
+      const selTrim = new Array(list.length);
+      const rawTrimArr = new Array(list.length);
+      for (let i = 0; i < list.length; i++) {
+        selTrim[i] = list[i].selector.trim();
+        rawTrimArr[i] = list[i].raw.trim();
+      }
       // Prune dead same-gKey overrides, no-op scalar roles, same-selector wrapped dupes (`@supports`/`@media`),
       // and static `:root` duplicates (`.theme-light`, `[data-theme=light]`).
       let pruneMask = realMask;
       while (pruneMask) {
         const bit = pruneMask & -pruneMask;
         pruneMask ^= bit;
-        // 1. Same-(wKey, selector) last-wins (same specificity & wrapper stack, including across sheets when not in an anon @layer).
+        // Single-pass: 1) same-(wKey, selector) last-wins; collect changed/static/root state.
+        let anyChanged = false;
+        let allStatic = true;
+        let rootK = -1;
         for (let k = 0; k < mLen; k++) {
           if (mBit[k] !== bit || mVal[k] === null) continue;
-          const d1 = list[mDef[k]];
+          const idx1 = mDef[k];
+          const d1 = list[idx1];
           const d1NoAnon = !d1.wrappers.includes('@layer');
+          let killed = false;
           for (let j = k + 1; j < mLen; j++) {
             if (mBit[j] !== bit || mVal[j] === null) continue;
             const d2 = list[mDef[j]];
             if ((d2.gKey === d1.gKey || (d1NoAnon && d2.wKey === d1.wKey && d2.selector === d1.selector && (d2.sheetId > d1.sheetId || (d2.sheetId === d1.sheetId && d2.seq > d1.seq)))) &&
                 (d2.important || !d1.important)) {
               mVal[k] = null;
+              killed = true;
               break;
             }
           }
-        }
-        let anyChanged = false;
-        let allStatic = true;
-        let rootK = -1;
-        for (let k = 0; k < mLen; k++) {
-          if (mBit[k] !== bit || mVal[k] === null) continue;
-          const def = list[mDef[k]];
+          if (killed) continue;
           if (!mReset[k]) {
-            const rawTrim = def.raw.trim();
+            const rawTrim = rawTrimArr[idx1];
             if (mVal[k] !== rawTrim) anyChanged = true;
             if (allStatic && (rawTrim.indexOf('var(') !== -1 || rawTrim.indexOf('VAR(') !== -1)) allStatic = false;
-            if (def.wrappers.length === 0 && DOC_ROOT_SEL_RE.test(def.selector.trim())) rootK = k;
+            if (d1.wrappers.length === 0 && DOC_ROOT_SEL_RE.test(selTrim[idx1])) rootK = k;
           }
         }
         if (!anyChanged && ((bit & SCALAR_L_MASK) !== 0 || allStatic)) {
@@ -565,14 +561,16 @@ export class VarGraph {
         if (mLen > 1) {
           for (let k = 0; k < mLen; k++) {
             if (mBit[k] !== bit || mVal[k] === null) continue;
-            const def = list[mDef[k]];
-            const sel = def.selector.trim(), val = mVal[k], imp = def.important;
+            const idxK = mDef[k];
+            const def = list[idxK];
+            const sel = selTrim[idxK], val = mVal[k], imp = def.important;
             for (let u = 0; u < mLen; u++) {
               if (u === k || mBit[u] !== bit || mVal[u] === null) continue;
-              const uDef = list[mDef[u]];
+              const idxU = mDef[u];
+              const uDef = list[idxU];
               const sameWrap = u < k && uDef.wKey === def.wKey && !def.wrappers.includes('@layer');
               const uncondCovers = def.wrappers.length > 0 && uDef.wrappers.length === 0;
-              if ((!sameWrap && !uncondCovers) || uDef.selector.trim() !== sel || mVal[u] !== val || uDef.important !== imp) continue;
+              if ((!sameWrap && !uncondCovers) || selTrim[idxU] !== sel || mVal[u] !== val || uDef.important !== imp) continue;
               const lo = u < k ? u : k, hi = u < k ? k : u;
               let blocked = false;
               for (let j = lo + 1; j < hi; j++) {
@@ -711,6 +709,7 @@ export class VarGraph {
     this.deps.clear();
     this.defs.clear();
     this.sheetDefNames.clear();
+    if (this._invariantMemo) this._invariantMemo.clear();
     this.dirty = false;
     this._propagated = false;
     this._rolesNeedRebuild = false;

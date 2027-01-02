@@ -4,7 +4,6 @@
 import { ROLE, computeThemeHash } from './constants.js';
 import {
   clamp,
-  srgb255ToLinear,
   linearToSrgb255,
   parseColor,
   rgb255ToHsl,
@@ -12,8 +11,9 @@ import {
   contrastRatio,
   formatCssColor,
 } from './color-parse.js';
+import { rgb255ToOklab } from './color-parse-helpers.js';
 
-export { relativeLuminance, contrastRatio, formatCssColor };
+export { relativeLuminance, contrastRatio, formatCssColor, rgb255ToOklab };
 
 function compRatio(fg, alpha, bgc, blum) {
   const inv = 1 - alpha;
@@ -33,20 +33,6 @@ const MAX_CACHE = 4096;
 // (BG/TEXT/BORDER/SHADOW), so compute it once per unique integer RGB triple.
 const _oklabCache = new Map();
 const OKLAB_CACHE_MAX = 4096;
-
-export function rgb255ToOklab(r, g, b) {
-  const lr = srgb255ToLinear(r);
-  const lg = srgb255ToLinear(g);
-  const lb = srgb255ToLinear(b);
-  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-  return [
-    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-  ];
-}
 
 // Reusable scratch buffer for linear sRGB gamut output (avoids per-iteration array allocs).
 let _glr = 0, _glg = 0, _glb = 0;
@@ -247,15 +233,8 @@ export class ThemeTransformer {
     if (oklabHit !== undefined) {
       L = oklabHit[0]; oa = oklabHit[1]; ob = oklabHit[2]; C = oklabHit[3];
     } else {
-      const lr = srgb255ToLinear(r);
-      const lg = srgb255ToLinear(g);
-      const lb = srgb255ToLinear(b);
-      const ll = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-      const lm = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-      const ls = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-      L = 0.2104542553 * ll + 0.7936177850 * lm - 0.0040720468 * ls;
-      oa = 1.9779984951 * ll - 2.4285922050 * lm + 0.4505937099 * ls;
-      ob = 0.0259040371 * ll + 0.7827717662 * lm - 0.8086757660 * ls;
+      const lab = rgb255ToOklab(r, g, b);
+      L = lab[0]; oa = lab[1]; ob = lab[2];
       C = Math.sqrt(oa * oa + ob * ob);
       if (isIntRgb) {
         if (_oklabCache.size >= OKLAB_CACHE_MAX) _oklabCache.clear();
@@ -523,6 +502,17 @@ export class ThemeTransformer {
     return m;
   }
 
+  _drainMap(map, limit) {
+    let dropped = 0;
+    for (const k of map.keys()) {
+      map.delete(k);
+      dropped++;
+      if (dropped >= limit) break;
+    }
+    this._cacheSize -= dropped;
+    return limit - dropped;
+  }
+
   /**
    * Transform a standalone CSS color string with LRU cache.
    * Returns transformed string, or null if input is not a parseable static color.
@@ -543,28 +533,16 @@ export class ThemeTransformer {
     if (this._cacheSize >= MAX_CACHE) {
       const isOtherRole = role > ROLE.SHADOW;
       let drop = MAX_CACHE >> 2;
-      // Drain rare/other roles first so inserting a rare role never wipes hot BG/TEXT entries.
       if (this._cOther.size > 0) {
         for (const [rk, pm] of this._cOther) {
-          for (const k of pm.keys()) {
-            pm.delete(k);
-            this._cacheSize--;
-            if (--drop <= 0) break;
-          }
+          drop = this._drainMap(pm, drop);
           if (pm.size === 0) this._cOther.delete(rk);
           if (drop <= 0) break;
         }
       }
       if (drop > 0 && !isOtherRole) {
         const pools = this._evictPools || (this._evictPools = [this._cShadow, this._cBorder, this._cText, this._cBg]);
-        for (let p = 0; p < pools.length && drop > 0; p++) {
-          const pm = pools[p];
-          for (const k of pm.keys()) {
-            pm.delete(k);
-            this._cacheSize--;
-            if (--drop <= 0) break;
-          }
-        }
+        for (let p = 0; p < pools.length && drop > 0; p++) drop = this._drainMap(pools[p], drop);
       }
       if (isOtherRole && this._cacheSize >= MAX_CACHE) return out;
     }

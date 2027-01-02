@@ -347,10 +347,8 @@ export const inlineControlMethods = {
       // tooltip `data-state` or border-only class toggles), skip layout & `withoutOwnSheets()` completely!
       const bgCss = cs.backgroundColor || '';
       const bgImg = cs.backgroundImage || '';
-      const posSelSig = this._invCtrlPosSelSig(el);
-      // Compute the foreground signature ONCE (reused by the fast-skip check below and
-      // by every cache entry / later `_readControlFgIsLightNeutral` call).
-      const fgCss = this._invCtrlFgSig(el, cs);
+      let posSelSig;
+      let fgCss;
       if (
         !strippedMark &&
         cached &&
@@ -358,21 +356,40 @@ export const inlineControlMethods = {
         !cached.inverted &&
         cached.bgCss !== undefined &&
         cached.bgCss === bgCss &&
-        cached.bgImg === bgImg &&
-        cached.posSelSig === posSelSig
+        cached.bgImg === bgImg
       ) {
-        if (cached.fgCss === undefined || cached.fgCss === fgCss) {
-          cached.sig = sig;
-          return;
+        posSelSig = this._invCtrlPosSelSig(el);
+        if (cached.posSelSig === posSelSig) {
+          if (cached.fgCss === undefined) {
+            cached.sig = sig;
+            return;
+          }
+          fgCss = this._invCtrlFgSig(el, cs);
+          if (cached.fgCss === fgCss) {
+            cached.sig = sig;
+            return;
+          }
         }
       }
 
-      const reject = (fgCss) => {
+      const reject = (rejectFgCss) => {
+        if (posSelSig === undefined) posSelSig = this._invCtrlPosSelSig(el);
         const rec = { sig, sheetGen: curGen, inverted: false, bgCss, bgImg, posSelSig };
-        if (fgCss !== undefined) rec.fgCss = fgCss;
+        if (rejectFgCss !== undefined) rec.fgCss = rejectFgCss;
         this.invCtrlState.set(el, rec);
         if (strippedMark) this._recordInvCtrlHistory(el, sig, curGen, false, false);
       };
+      // Fast-reject transparent or image-backed controls before calling `_invCtrlFgSig` / `_invCtrlPosSelSig`.
+      const isFastTransparent = !bgCss || bgCss === 'rgba(0, 0, 0, 0)' || bgCss === 'transparent';
+      if ((bgImg && bgImg !== 'none') || isFastTransparent) {
+        if (this.invStableClassCache && this.invStableClassCache.size === 0) {
+          if (cached || strippedMark) reject();
+          else this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg });
+          return;
+        }
+      }
+      if (posSelSig === undefined) posSelSig = this._invCtrlPosSelSig(el);
+      if (fgCss === undefined) fgCss = this._invCtrlFgSig(el, cs);
       // Transition-in-flight stable class cache (only when invStableClassCache is non-empty)
       let isHoverOrFocus = -1;
       let preSurf = null;

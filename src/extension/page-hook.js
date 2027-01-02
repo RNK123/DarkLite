@@ -25,10 +25,18 @@
     const ownedSheets = new WeakSet();
     const isOwnedSheet = (s) => !!(s && (s.__dlOwned || ownedSheets.has(s)));
     const recordOwnedFromAdopted = (val, prev) => {
-      if (!isAdoptedLocked() || !val) return;
+      if (!val || !val.length) return;
       try {
+        let allOwned = true;
+        for (let i = 0; i < val.length; i++) {
+          const s = val[i];
+          if (s && (typeof s === 'object' || typeof s === 'function') && !ownedSheets.has(s) && !s.__dlOwned) {
+            allOwned = false;
+            break;
+          }
+        }
+        if (allOwned) return;
         const prevLen = prev ? prev.length : 0;
-        if (!val.length) return;
         let prevSet = null;
         if (prevLen > 0) {
           prevSet = new Set();
@@ -37,7 +45,7 @@
         for (let i = 0; i < val.length; i++) {
           const s = val[i];
           if (!s || (typeof s !== 'object' && typeof s !== 'function')) continue;
-          if (prevSet && prevSet.has(s)) continue;
+          if (ownedSheets.has(s) || (prevSet && prevSet.has(s))) continue;
           ownedSheets.add(s);
         }
       } catch {}
@@ -230,11 +238,23 @@
           enumerable: docDesc.enumerable,
           get() {
             const arr = docDesc.get ? docDesc.get.call(this) : undefined;
+            if (window.__dlSettingAdopted) return arr;
             return wrapAdoptedArray(arr, queueDocAdopted);
           },
           set(val) {
-            const prev = docDesc.get ? docDesc.get.call(this) : null;
-            recordOwnedFromAdopted(val, prev);
+            const locked = isAdoptedLocked();
+            if (locked) {
+              const allKnownOwned = val && val.length > 0 && val.length <= 4 && (() => {
+                for (let i = 0; i < val.length; i++) if (!isOwnedSheet(val[i])) return false;
+                return true;
+              })();
+              if (!allKnownOwned) {
+                const prev = docDesc.get ? docDesc.get.call(this) : null;
+                recordOwnedFromAdopted(val, prev);
+              }
+              docDesc.set.call(this, val);
+              return;
+            }
             docDesc.set.call(this, val);
             queueDocAdopted();
           },
@@ -249,13 +269,25 @@
           configurable: true,
           enumerable: srDesc.enumerable,
           get() {
-            const sr = this;
             const arr = srDesc.get ? srDesc.get.call(this) : undefined;
+            if (window.__dlSettingAdopted) return arr;
+            const sr = this;
             return wrapAdoptedArray(arr, () => queueShadowAdopted(sr));
           },
           set(val) {
-            const prev = srDesc.get ? srDesc.get.call(this) : null;
-            recordOwnedFromAdopted(val, prev);
+            const locked = isAdoptedLocked();
+            if (locked) {
+              const allKnownOwned = val && val.length > 0 && val.length <= 4 && (() => {
+                for (let i = 0; i < val.length; i++) if (!isOwnedSheet(val[i])) return false;
+                return true;
+              })();
+              if (!allKnownOwned) {
+                const prev = srDesc.get ? srDesc.get.call(this) : null;
+                recordOwnedFromAdopted(val, prev);
+              }
+              srDesc.set.call(this, val);
+              return;
+            }
             srDesc.set.call(this, val);
             queueShadowAdopted(this);
           },

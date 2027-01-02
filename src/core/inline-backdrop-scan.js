@@ -549,6 +549,7 @@ export const inlineBackdropScanMethods = {
       return;
     }
 
+    const lumCache = new Map();
     const sampleMediaLum = (item, sampleRect) => {
       const el = item.el;
       if (item.bg) {
@@ -557,13 +558,23 @@ export const inlineBackdropScanMethods = {
         if (el.getAttribute && el.getAttribute('data-dl-dim') === '1') return 0.5;
         return null;
       }
-      return this._sampleMediaLuminance(el, item.rect, sampleRect ? [sampleRect] : null);
+      if (!sampleRect || sampleRect === item.rect) {
+        if (lumCache.has(el)) return lumCache.get(el);
+        const lum = this._sampleMediaLuminance(el, item.rect, sampleRect ? [sampleRect] : null);
+        lumCache.set(el, lum);
+        return lum;
+      }
+      return this._sampleMediaLuminance(el, item.rect, [sampleRect]);
     };
 
-    for (let m = 0; m < media.length; m++) {
-      const item = media[m];
-      const lum = sampleMediaLum(item, item.rect);
-      if (typeof lum === 'number' && lum >= 0.32) this._rememberLightMedia(item.el, item.rect);
+    // Only eagerly sample non-overlapping media when inverted dark controls exist and need
+    // light-media protection; otherwise sample lazily when a header/nav actually overlaps.
+    if (this.invCtrlEls && this.invCtrlEls.size > 0) {
+      for (let m = 0; m < media.length; m++) {
+        const item = media[m];
+        const lum = sampleMediaLum(item, item.rect);
+        if (typeof lum === 'number' && lum >= 0.32) this._rememberLightMedia(item.el, item.rect);
+      }
     }
 
     // Batch-read overlay rects before any DOM mutations

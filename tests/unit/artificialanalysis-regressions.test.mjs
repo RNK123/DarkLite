@@ -415,7 +415,7 @@ describe('artificialanalysis.ai visual & performance regressions', () => {
         return null;
       },
       querySelector() { return null; },
-      querySelectorAll(sel) { return sel === 'text' ? [1, 2, 3, 4] : []; },
+      querySelectorAll(sel) { return (sel === 'text' || /\btext\b/.test(sel)) ? [{ tagName: 'text' }, { tagName: 'text' }, { tagName: 'text' }, { tagName: 'text' }] : []; },
     };
 
     // 1. Solid dark OpenAI bar (<path class="recharts-rectangle" fill="#1f1f1f">) must lift to dark charcoal, NOT bleach to #d0cecb

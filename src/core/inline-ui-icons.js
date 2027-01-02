@@ -330,6 +330,13 @@ export const inlineUiIconMethods = {
     // Skip non-chrome leaves with visible text BEFORE touching layout!
     if (!isChromeSelf && el.textContent && el.textContent.trim().length > 0) return;
 
+    // For text-only chrome controls (e.g. plain `<a href="#">link</a>`), inspect ::before/::after
+    // pseudo-elements WITHOUT forcing a `getBoundingClientRect()` layout read!
+    if (isChromeSelf && el.childElementCount === 0 && el.textContent && el.textContent.trim().length > 0) {
+      this._inspectPseudoBars(el, true, surfaceCache, writes, isSelectedTabEl(el), pseudoBatch);
+      return;
+    }
+
     const rect = getCachedRect(el, rectCache);
     if (!rect) return;
     const w = rect.width;

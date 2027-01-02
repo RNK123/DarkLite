@@ -180,13 +180,16 @@ export function updateStyleSheet(sheetObj, css) {
 export function getHeadStyleLinks(eng) {
   const doc = eng && eng.doc;
   if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-  if (eng._headLinksTick === true && eng._headLinksCache) return eng._headLinksCache;
+  const qsa = doc.querySelectorAll;
+  if (eng._headLinksTick === true && eng._headLinksCache && eng._headLinksQsa === qsa) return eng._headLinksCache;
   const links = doc.querySelectorAll('link[rel~="stylesheet" i]');
   eng._headLinksCache = links;
+  eng._headLinksQsa = qsa;
   eng._headLinksTick = true;
   queueMicrotask(() => {
     eng._headLinksTick = false;
     eng._headLinksCache = null;
+    eng._headLinksQsa = null;
   });
   return links;
 }
@@ -195,6 +198,7 @@ export function resetPendingQueues(eng, clearRemote = false) {
   eng.pendingSheetSync = false;
   eng._headLinksTick = false;
   eng._headLinksCache = null;
+  eng._headLinksQsa = null;
   if (eng.pendingInlineNodes) eng.pendingInlineNodes.length = 0;
   if (eng.pendingAttrNodes) eng.pendingAttrNodes.length = 0;
   if (eng.pendingUrgentInvCtrls) eng.pendingUrgentInvCtrls.length = 0;

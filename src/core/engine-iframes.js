@@ -47,7 +47,25 @@ export const iframeMethods = {
     const hasPending = this.pendingIframeObservers && this.pendingIframeObservers.size > 0;
     const hasChildren = this.childEngines && this.childEngines.size > 0;
     if (!hasPending && !hasChildren) { this._iframesDirty = false; return; }
-    if (this._iframesDirty === false) return;
+    if (this._iframesDirty === false) {
+      // Even without DOM removals, a reused connected iframe can swap `contentDocument`
+      // or get wiped via `document.open()/write()`.
+      if (hasChildren) {
+        for (const [frame, child] of this.childEngines) {
+          let staleDoc = false;
+          try {
+            const curDoc = frame.contentDocument;
+            if (curDoc && (curDoc !== child.doc || this._isIframeDocWiped(child, curDoc))) staleDoc = true;
+          } catch {}
+          if (staleDoc) {
+            try { const cw = child.win; child.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
+            this.childEngines.delete(frame);
+            if (this.active && this.mode === 'dynamic' && frame.isConnected) this._tryAttachIframe(frame);
+          }
+        }
+      }
+      return;
+    }
     this._iframesDirty = false;
     for (const [f, obs] of this.pendingIframeObservers || []) {
       if (!f.isConnected || this.childEngines.has(f)) { try { obs.disconnect(); } catch {} this.pendingIframeObservers.delete(f); }

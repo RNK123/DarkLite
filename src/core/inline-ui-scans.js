@@ -97,7 +97,7 @@ export const inlineUiScanMethods = {
     for (let i = 0; i < list.length; i++) {
       if ((i & 7) === 7 && performance.now() >= deadline) break;
       const el = list[i];
-      if (!el || !el.isConnected || visited.has(el) || !el.getBoundingClientRect) continue;
+      if (!el || !el.isConnected || visited.has(el) || !el.getBoundingClientRect || !isFormCheckControl(el)) continue;
       const rect = getCachedRect(el, rectCache);
       if (!(rect && rect.width > 0 && rect.height > 0 && rect.width <= 64 && rect.height <= 64)) continue;
       visited.add(el);

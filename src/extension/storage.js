@@ -95,6 +95,49 @@ export function canonicalJson(val) {
   return '{' + keys.filter((k) => val[k] !== undefined).map((k) => JSON.stringify(k) + ':' + canonicalJson(val[k])).join(',') + '}';
 }
 
+export function shallowEqualArray(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function shallowEqualObject(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+export function shallowEqualSchedule(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return a.mode === b.mode && a.start === b.start && a.end === b.end;
+}
+
+export function shallowEqualSiteOverrides(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!shallowEqualObject(a[k], b[k])) return false;
+  }
+  return true;
+}
+
 export function pickLang(cfgLang) {
   if (cfgLang === 'fr' || cfgLang === 'en') return cfgLang;
   const nav = (typeof navigator !== 'undefined' && navigator.language) || 'en';

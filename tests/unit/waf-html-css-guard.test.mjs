@@ -499,7 +499,7 @@ test('content.js guards FETCH_CSS and fallback responses', () => {
 });
 
 test('background.js imports and calls purgeLegacyPersistCaches on extension update', () => {
-  const src = readFileSync(join(ROOT, 'src', 'extension', 'background.js'), 'utf8');
-  assert.match(src, /import\s+\{[\s\S]*?purgeLegacyPersistCaches[\s\S]*?\}/, 'background.js should import purgeLegacyPersistCaches');
-  assert.match(src, /purgeLegacyPersistCaches\(\)/, 'background.js should call purgeLegacyPersistCaches');
+  const src = readFileSync(join(ROOT, 'src', 'extension', 'bg-lifecycle.js'), 'utf8');
+  assert.match(src, /import\s+\{[\s\S]*?purgeLegacyPersistCaches[\s\S]*?\}/, 'bg-lifecycle.js should import purgeLegacyPersistCaches');
+  assert.match(src, /purgeLegacyPersistCaches\(\)/, 'bg-lifecycle.js should call purgeLegacyPersistCaches');
 });

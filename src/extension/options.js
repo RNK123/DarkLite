@@ -380,11 +380,19 @@ async function init() {
   config = await storageGet();
   render();
   refreshShortcuts();
-  setTimeout(() => {
+  const deferIdle = (fn) => {
+    const run = () => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 600 });
+      else setTimeout(fn, 0);
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 0);
+  };
+  deferIdle(() => {
     refreshCacheStats();
     refreshTelemetry();
     refreshUpdateState();
-  }, 0);
+  });
 
   window.addEventListener('pagehide', flushPendingSave);
   document.addEventListener('visibilitychange', () => {

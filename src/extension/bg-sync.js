@@ -10,7 +10,9 @@ export const MENU_CAPTURE_BUG = 'darklite-capture-bug';
 
 let lastMenuLang = '';
 
-function isValidTabIdLocal(tabId) {
+const HOT_INJECT_CONCURRENCY = 4;
+
+export function isValidTabIdLocal(tabId) {
   return typeof tabId === 'number' && Number.isInteger(tabId) && tabId > 0;
 }
 
@@ -43,20 +45,38 @@ export async function injectTab(tabId) {
   }
 }
 
-export async function hotInjectMatchingTabs(cfg) {
-  if (!cfg || !cfg.enabled || !api.tabs || !api.scripting) return;
+export async function hotInjectMatchingTabs(cfg, deps = null) {
+  if (!cfg || !cfg.enabled) return 0;
+  const queryTabs = (deps && deps.queryTabs) || (api.tabs && api.tabs.query && ((q) => api.tabs.query(q)));
+  const doInject = (deps && deps.injectTab) || injectTab;
+  if (!queryTabs || (!deps && !api.scripting)) return 0;
   try {
-    const tabs = await api.tabs.query({});
-    const tasks = [];
+    const tabs = await queryTabs({});
+    const targetIds = [];
     for (const tab of tabs) {
-      if (!tab || !isValidTabIdLocal(tab.id) || !isInjectableTabUrl(tab.url)) continue;
+      if (!tab || !isValidTabIdLocal(tab.id) || tab.discarded || !isInjectableTabUrl(tab.url)) continue;
       const host = normalizeHost(tab.url);
       if (!host) continue;
       const st = resolveSiteState(cfg, host);
-      if (st.active) tasks.push(injectTab(tab.id));
+      if (st.active) targetIds.push(tab.id);
     }
-    if (tasks.length > 0) await Promise.all(tasks);
-  } catch {}
+    if (targetIds.length === 0) return 0;
+    let cursor = 0;
+    const workerCount = Math.min(HOT_INJECT_CONCURRENCY, targetIds.length);
+    const workers = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push((async () => {
+        while (cursor < targetIds.length) {
+          const id = targetIds[cursor++];
+          await doInject(id);
+        }
+      })());
+    }
+    await Promise.all(workers);
+    return targetIds.length;
+  } catch {
+    return 0;
+  }
 }
 
 export function execTabScript(tabId, file) {

@@ -494,7 +494,11 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     if (varGraph && varDefs && varDefs.length > 0) {
       for (let v = 0; v < varDefs.length; v++) {
         const vd = varDefs[v];
-        varGraph.addDef(sheetId, vd[0], [], vd[1], vd[2], vd[3]);
+        if (typeof vd[2] === 'string' && vd[2].charCodeAt(0) === 45 && vd[2].charCodeAt(1) === 45) {
+          varGraph.addDef(sheetId, vd[0], vd[1] ? vd[1].split('\x01') : [], vd[2], vd[3], !!vd[4]);
+        } else {
+          varGraph.addDef(sheetId, vd[0], [], vd[1], vd[2], vd[3]);
+        }
       }
     }
     const nb = bodies.length;
@@ -718,7 +722,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       ? { _flatPlan: true, bodies: planBodies, parsedBodies: planParsed, sels: planSels, idx: new Uint16Array(planIdx), varDefs: planVarDefs.length ? planVarDefs : null, stats: { ...stats } }
       : null;
     if (builtPlan) setCachedFlatPlan(cssText, opts, baseHref, builtPlan);
-    const flatPlan = (wantRecordPlan && builtPlan && builtPlan.sels.length >= 64) ? builtPlan : null;
+    const flatPlan = (wantRecordPlan && builtPlan && builtPlan.sels.length >= 64) ? { ...builtPlan } : null;
     return {
       css,
       scanned: null,

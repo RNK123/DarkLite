@@ -51,6 +51,9 @@ export function compactJs(src, transformOpts = null) {
   let pendingNl = false;
   const ctrlParenStack = [];
   let lastClosedCtrlParen = false;
+  // Stack of { kind: '{'|'('|'[', inLet: boolean } to safely merge consecutive `let`/`const` statements
+  const frameStack = [{ kind: '{', inLet: false }];
+  let pendingLetMerge = false;
 
   const emit = (tok, kind) => {
     if (out.length > 0) {
@@ -105,11 +108,25 @@ export function compactJs(src, transformOpts = null) {
           continue;
         }
       }
-      if (tk.t === 'const' && lastTok !== '.' && lastTok !== '?.') {
+      if ((tk.t === 'const' || tk.t === 'let') && lastTok !== '.' && lastTok !== '?.') {
         let pk = i + 1;
         while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
         const nt = pk < tokens.length ? tokens[pk].t : '';
         if (nt !== ':' && nt !== '(' && nt !== '.' && nt !== '?.') {
+          const top = frameStack[frameStack.length - 1];
+          if (pendingLetMerge && top.kind === '{') {
+            pendingLetMerge = false;
+            pendingNl = false;
+            top.inLet = true;
+            continue;
+          }
+          if (
+            top.kind === '{' &&
+            (out.length === 0 || lastTok === ';' || lastTok === '{' || lastTok === '}' || lastTok === ':' || pendingNl)
+          ) {
+            top.inLet = true;
+          }
+          pendingLetMerge = false;
           emit('let', 'id');
           continue;
         }
@@ -145,16 +162,49 @@ export function compactJs(src, transformOpts = null) {
     if (tk.t === '(') {
       ctrlParenStack.push(lastTok === 'if' || lastTok === 'while' || lastTok === 'for' || lastTok === 'with');
       lastClosedCtrlParen = false;
+      frameStack.push({ kind: '(', inLet: false });
     } else if (tk.t === ')') {
       lastClosedCtrlParen = ctrlParenStack.length > 0 ? ctrlParenStack.pop() : true;
+      if (frameStack.length > 1) frameStack.pop();
+    } else if (tk.t === '[') {
+      lastClosedCtrlParen = false;
+      frameStack.push({ kind: '[', inLet: false });
+    } else if (tk.t === ']') {
+      lastClosedCtrlParen = false;
+      if (frameStack.length > 1) frameStack.pop();
+    } else if (tk.t === '{') {
+      lastClosedCtrlParen = false;
+      frameStack.push({ kind: '{', inLet: false });
+    } else if (tk.t === '}') {
+      lastClosedCtrlParen = false;
+      if (frameStack.length > 1) frameStack.pop();
     } else if (
       tk.t === ';' &&
       !lastClosedCtrlParen &&
       lastTok !== 'else' && lastTok !== 'do' && lastTok !== ':' && lastTok !== ';'
     ) {
+      const top = frameStack[frameStack.length - 1];
       let pk = i + 1;
       while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
-      if (pk < tokens.length && tokens[pk].t === '}') continue;
+      const nextTk = pk < tokens.length ? tokens[pk] : null;
+      if (nextTk && nextTk.t === '}') {
+        top.inLet = false;
+        pendingLetMerge = false;
+        continue;
+      }
+      if (top.kind === '{' && top.inLet && nextTk && nextTk.k === 'id' && (nextTk.t === 'let' || nextTk.t === 'const')) {
+        let pk2 = pk + 1;
+        while (pk2 < tokens.length && tokens[pk2].k === 'nl') pk2++;
+        const nt2 = pk2 < tokens.length ? tokens[pk2].t : '';
+        if (nt2 !== ':' && nt2 !== '(' && nt2 !== '.' && nt2 !== '?.') {
+          pendingLetMerge = true;
+          top.inLet = false;
+          emit(',', 'p');
+          continue;
+        }
+      }
+      top.inLet = false;
+      pendingLetMerge = false;
       lastClosedCtrlParen = false;
     } else {
       lastClosedCtrlParen = false;

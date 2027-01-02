@@ -105,3 +105,12 @@ test('build.mjs: module IDs never use $ prefix and declarations avoid TDZ let', 
     'replace() must use a function replacer so $ patterns are never interpreted',
   );
 });
+
+test('compactJs: merges consecutive let/const statements safely', () => {
+  assert.equal(compactJs('const a=1;const b=2;let c=a+b;'), 'let a=1,b=2,c=a+b;');
+  assert.equal(compactJs('const{a}=x;const[b]=y;'), 'let{a}=x,[b]=y;');
+  assert.equal(compactJs('let a=1;{let b=2;}'), 'let a=1;{let b=2}');
+  assert.equal(compactJs('for(let i=0;i<3;i++){let x=i;let y=x*2;}'), 'for(let i=0;i<3;i++){let x=i,y=x*2}');
+  const out = compactJs('const fn=()=>{const a=1;const b=2;return a+b;};const r=fn();r');
+  assert.equal(vm.runInNewContext(out), 3);
+});

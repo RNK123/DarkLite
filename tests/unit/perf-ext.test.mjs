@@ -164,11 +164,14 @@ describe('Extension Shell & Background Performance Optimizations (perf-ext)', ()
   });
 
   it('background.js checks compiledL2 before rawL2, syncContentScripts, and lazy-imports submodules', () => {
-    const bgSrc = fs.readFileSync(path.join(ROOT, 'src/extension/background.js'), 'utf8');
-    assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{\s*isDarkMonochromeRasterData(?:\s*,\s*isLightMonochromeRasterData)?\s*\}\s+from\s+'\.\.\/core\/raster-logo\.js'/);
-    assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*ingestTelemetryEvent[^}]*\}\s+from\s+'\.\/bg-telemetry\.js'/);
-    assert.match(bgSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*syncUpdateAlarm[^}]*\}\s+from\s+'\.\/bg-updater\.js'/);
-    assert.match(bgSrc, /if\s*\(!force\s*&&\s*lastScriptSpecJson\s*&&\s*specJson\s*===\s*lastScriptSpecJson\)\s*return;/);
+    const imgSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-image-probe.js'), 'utf8');
+    const lifeSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-lifecycle.js'), 'utf8');
+    const csSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-content-scripts.js'), 'utf8');
+    const routerSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-message-router.js'), 'utf8');
+    assert.match(imgSrc, /import\s+\/\*@lazy\*\/\s+\{\s*isDarkMonochromeRasterData(?:\s*,\s*isLightMonochromeRasterData)?\s*\}\s+from\s+'\.\.\/core\/raster-logo\.js'/);
+    assert.match(routerSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*ingestTelemetryEvent[^}]*\}\s+from\s+'\.\/bg-telemetry\.js'/);
+    assert.match(lifeSrc, /import\s+\/\*@lazy\*\/\s+\{[^}]*syncUpdateAlarm[^}]*\}\s+from\s+'\.\/bg-updater\.js'/);
+    assert.match(csSrc, /if\s*\(!force\s*&&\s*lastScriptSpecJson\s*&&\s*specJson\s*===\s*lastScriptSpecJson\)\s*return;/);
     const cacheSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-cache.js'), 'utf8');
     const m = cacheSrc.match(/(?:export\s+)?async function resolveCssRequest\([^)]*\)\s*\{[\s\S]*?\n\}/);
     assert.ok(m, 'resolveCssRequest must exist');

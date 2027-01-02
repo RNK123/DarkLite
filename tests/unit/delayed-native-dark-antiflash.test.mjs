@@ -129,7 +129,7 @@ test('curtainMethods _tryResolveProbe native-dark', () => {
 });
 
 test('background script ids', () => {
-  const code = fs.readFileSync(new URL('src/extension/background.js', ROOT), 'utf8');
+  const code = fs.readFileSync(new URL('src/extension/bg-content-scripts.js', ROOT), 'utf8');
   const mEarly = code.match(/SCRIPT_ID_EARLY\s*=\s*['"]([^'"]+)['"]/);
   const mContent = code.match(/SCRIPT_ID_CONTENT\s*=\s*['"]([^'"]+)['"]/);
   assert.ok(mEarly && mContent);

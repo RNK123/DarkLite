@@ -5,7 +5,7 @@ const PERSIST_IMG_CACHE_NAME = 'darklite-img-v1';
 const PERSIST_LEGACY_CACHE_NAME = 'darklite-cache-v1';
 const PERSIST_LEGACY_CSS_CACHE_NAME = 'darklite-css-v1';
 const PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const PERSIST_CSS_MAX_ENTRIES = 260;
+const PERSIST_CSS_MAX_ENTRIES = 400; // Holds ~200 raw+compiled pairs across sites without thrashing
 const PERSIST_IMG_MAX_ENTRIES = 200;
 
 const MAX_RAW_ENTRIES = 120;
@@ -19,9 +19,13 @@ let rawCacheBytes = 0;
 const compiledCache = new Map(); // (url + '\0' + themeHash) -> string
 const imgProbeCache = new Map(); // probeKey -> object | null
 const inFlightFetches = new Map(); // url -> Promise<string|null>
+const inFlightResolves = new Map(); // (url + '\0' + themeHash) -> Promise<object|null>
 
 const persistCachePromises = { css: null, img: null };
 const persistWriteCounters = { css: 0, img: 0 };
+// Bounded LRU index (reqUrl -> ts) avoids calling cache.match on already-indexed live entries
+const persistIndex = { css: new Map(), img: new Map() };
+const persistIndexSynced = { css: false, img: false };
 let legacyPurgeDone = false;
 
 async function purgeLegacyPersistCaches() {
@@ -55,7 +59,8 @@ function makePersistKey(kind, key) {
 }
 
 async function persistGet(kind, key) {
-  const cache = await openPersistCache(persistBucketForKind(kind));
+  const bucket = persistBucketForKind(kind);
+  const cache = await openPersistCache(bucket);
   if (!cache) return null;
   try {
     const reqUrl = makePersistKey(kind, key);
@@ -64,11 +69,67 @@ async function persistGet(kind, key) {
     const ts = Number(res.headers.get('x-dl-ts') || 0);
     if (ts > 0 && Date.now() - ts > PERSIST_TTL_MS) {
       cache.delete(reqUrl).catch(() => {});
+      persistIndex[bucket].delete(reqUrl);
       return null;
     }
+    // Refresh LRU order in the bounded index so hot sheets survive eviction
+    const idx = persistIndex[bucket];
+    if (idx.has(reqUrl)) idx.delete(reqUrl);
+    idx.set(reqUrl, ts || Date.now());
     return await res.text();
   } catch {
     return null;
+  }
+}
+
+async function prunePersistBucket(cache, bucket, now) {
+  const cap = bucket === 'img' ? PERSIST_IMG_MAX_ENTRIES : PERSIST_CSS_MAX_ENTRIES;
+  const idx = persistIndex[bucket];
+
+  // On cold SW (or first sweep), reconcile keys once and only call cache.match for unindexed keys
+  if (!persistIndexSynced[bucket]) {
+    persistIndexSynced[bucket] = true;
+    const keys = await cache.keys();
+    const present = new Set();
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const url = typeof k === 'string' ? k : (k && k.url ? k.url : String(k));
+      present.add(url);
+      if (!idx.has(url)) {
+        let ts = 0;
+        try {
+          const hit = await cache.match(k);
+          ts = hit ? Number(hit.headers.get('x-dl-ts') || 0) : 0;
+        } catch {}
+        if (ts > 0 && now - ts > PERSIST_TTL_MS) {
+          cache.delete(k).catch(() => {});
+        } else {
+          idx.set(url, ts || now);
+        }
+      }
+    }
+    for (const url of idx.keys()) {
+      if (!present.has(url)) idx.delete(url);
+    }
+  }
+
+  // O(n) in-memory TTL expiry sweep (zero cache.match calls for indexed entries!)
+  for (const [url, ts] of idx.entries()) {
+    if (ts > 0 && now - ts > PERSIST_TTL_MS) {
+      idx.delete(url);
+      cache.delete(url).catch(() => {});
+    }
+  }
+
+  // Bounded LRU eviction for overflow entries
+  if (idx.size > cap) {
+    let dropCount = idx.size - cap;
+    for (const url of idx.keys()) {
+      if (dropCount <= 0) break;
+      idx.delete(url);
+      cache.delete(url).catch(() => {});
+      dropCount--;
+    }
   }
 }
 
@@ -79,36 +140,20 @@ async function persistPut(kind, key, text) {
   if (!cache) return;
   try {
     const reqUrl = makePersistKey(kind, key);
+    const now = Date.now();
     const resp = new Response(text, {
       headers: {
         'content-type': 'text/plain; charset=utf-8',
-        'x-dl-ts': String(Date.now()),
+        'x-dl-ts': String(now),
       },
     });
     await cache.put(reqUrl, resp);
+    const idx = persistIndex[bucket];
+    if (idx.has(reqUrl)) idx.delete(reqUrl);
+    idx.set(reqUrl, now);
     persistWriteCounters[bucket]++;
     if (persistWriteCounters[bucket] % 16 === 0) {
-      const cap = bucket === 'img' ? PERSIST_IMG_MAX_ENTRIES : PERSIST_CSS_MAX_ENTRIES;
-      const keys = await cache.keys();
-      const now = Date.now();
-      const liveKeys = [];
-      // Sweep TTL-expired entries first so live entries stay cached longer
-      for (let i = 0; i < keys.length; i++) {
-        let expired = false;
-        try {
-          const hit = await cache.match(keys[i]);
-          const ts = hit ? Number(hit.headers.get('x-dl-ts') || 0) : 0;
-          if (ts > 0 && now - ts > PERSIST_TTL_MS) expired = true;
-        } catch {}
-        if (expired) cache.delete(keys[i]).catch(() => {});
-        else liveKeys.push(keys[i]);
-      }
-      if (liveKeys.length > cap) {
-        const dropCount = liveKeys.length - cap;
-        for (let i = 0; i < dropCount; i++) {
-          cache.delete(liveKeys[i]).catch(() => {});
-        }
-      }
+      await prunePersistBucket(cache, bucket, now);
     }
   } catch {}
 }
@@ -123,6 +168,10 @@ async function persistCount() {
 
 async function persistClear() {
   persistCachePromises.css = persistCachePromises.img = null;
+  persistIndex.css.clear();
+  persistIndex.img.clear();
+  persistIndexSynced.css = false;
+  persistIndexSynced.img = false;
   if (typeof caches === 'undefined' || !caches || typeof caches.delete !== 'function') return;
   try {
     await Promise.all([PERSIST_CSS_CACHE_NAME, PERSIST_IMG_CACHE_NAME, PERSIST_LEGACY_CACHE_NAME, PERSIST_LEGACY_CSS_CACHE_NAME].map((n) => caches.delete(n).catch(() => {})));
@@ -231,20 +280,31 @@ async function resolveCssRequest(url, themeHash) {
   if (compiledL1 !== undefined) {
     return { compiledCss: compiledL1, hasVars: compiledL1.charCodeAt(0) === 2 };
   }
-  const compiledL2 = await persistGet('compiled', key);
-  if (compiledL2 !== null && !isHtmlPayload(compiledL2)) {
-    putCompiledCache(key, compiledL2, false);
-    return { compiledCss: compiledL2, hasVars: compiledL2.charCodeAt(0) === 2 };
+  if (inFlightResolves.has(key)) return inFlightResolves.get(key);
+
+  const task = (async () => {
+    const compiledL2 = await persistGet('compiled', key);
+    if (compiledL2 !== null && !isHtmlPayload(compiledL2)) {
+      putCompiledCache(key, compiledL2, false);
+      return { compiledCss: compiledL2, hasVars: compiledL2.charCodeAt(0) === 2 };
+    }
+    const rawL1Entry = lruGet(rawCache, url);
+    const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
+    const rawL2 = rawL1 !== undefined ? rawL1 : await persistGet('raw', url);
+    if (rawL2 !== null && !isHtmlPayload(rawL2)) {
+      if (rawL1 === undefined) putRawCache(url, rawL2, false);
+      return { css: rawL2 };
+    }
+    const css = await fetchRemoteCss(url, true);
+    return css !== null ? { css } : null;
+  })();
+
+  inFlightResolves.set(key, task);
+  try {
+    return await task;
+  } finally {
+    inFlightResolves.delete(key);
   }
-  const rawL1Entry = lruGet(rawCache, url);
-  const rawL1 = rawL1Entry ? rawL1Entry.css : undefined;
-  const rawL2 = rawL1 !== undefined ? rawL1 : await persistGet('raw', url);
-  if (rawL2 !== null && !isHtmlPayload(rawL2)) {
-    if (rawL1 === undefined) putRawCache(url, rawL2, false);
-    return { css: rawL2 };
-  }
-  const css = await fetchRemoteCss(url, true);
-  return css !== null ? { css } : null;
 }
 
 export function getCacheStats() {

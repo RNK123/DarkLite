@@ -28,14 +28,40 @@ function queryTabState(tabId) {
   return tabId ? callWebExt(api.tabs.sendMessage, api.tabs, null, tabId, { type: 'GET_STATE' }) : Promise.resolve(null);
 }
 
-function sendPreview(cfg) {
-  if (!activeTab || !activeTab.id) return;
+let previewRaf = 0;
+let pendingPreviewCfg = null;
+
+function flushPreview() {
+  previewRaf = 0;
+  if (!pendingPreviewCfg || !activeTab || !activeTab.id) return;
+  const cfg = pendingPreviewCfg;
+  pendingPreviewCfg = null;
   callWebExt(api.tabs.sendMessage, api.tabs, null, activeTab.id, { type: 'PREVIEW_CONFIG', config: cfg }).then((resp) => {
     if (resp) { tabState = resp; renderStatus(); renderPerf(); }
   }).catch(() => {});
 }
 
+function sendPreview(cfg) {
+  if (!activeTab || !activeTab.id) return;
+  pendingPreviewCfg = cfg;
+  if (!previewRaf) {
+    previewRaf = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(flushPreview)
+      : setTimeout(flushPreview, 16);
+  }
+}
+
+function cancelPreview() {
+  if (previewRaf) {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(previewRaf);
+    else clearTimeout(previewRaf);
+    previewRaf = 0;
+  }
+  pendingPreviewCfg = null;
+}
+
 function flushPendingSave() {
+  cancelPreview();
   if (!dirtyConfig) return;
   clearTimeout(saveTimer);
   saveTimer = 0;
@@ -47,8 +73,9 @@ function scheduleSave(immediate = false) {
   clearTimeout(saveTimer);
   saveTimer = 0;
   if (immediate) {
+    cancelPreview();
     dirtyConfig = false;
-    storageSet(config).then(() => setTimeout(refreshTabState, 80));
+    storageSet(config);
   } else {
     dirtyConfig = true;
     sendPreview(config);
@@ -375,8 +402,18 @@ async function init() {
   buildPresets();
   renderControls();
   const tabStatePromise = refreshTabState();
-  checkHostPermission();
-  setTimeout(() => { checkUpdateBanner(); }, 0);
+
+  const deferAfterPaint = (fn) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(fn, 0));
+    } else {
+      setTimeout(fn, 0);
+    }
+  };
+  deferAfterPaint(() => {
+    checkHostPermission();
+    checkUpdateBanner();
+  });
 
   window.addEventListener('pagehide', flushPendingSave);
   document.addEventListener('visibilitychange', () => {
@@ -385,7 +422,7 @@ async function init() {
 
   // Wire listeners before awaiting tab state so controls respond immediately
   if ($('btnCaptureBug')) {
-    setTimeout(() => {
+    deferAfterPaint(() => {
       sendRuntimeMessage({ type: 'GET_BUG_INBOX' }).then((inbox) => {
         const n = inbox && Array.isArray(inbox.items) ? inbox.items.length : 0;
         if (n > 0) {
@@ -393,7 +430,7 @@ async function init() {
           $('btnCaptureBug').setAttribute('data-bug-count', n > 9 ? '9+' : String(n));
         }
       }).catch(() => {});
-    }, 0);
+    });
     $('btnCaptureBug').addEventListener('click', async () => {
       if (!activeTab || !activeTab.id || !currentHost) return;
       await sendRuntimeMessage({ type: 'START_BUG_CAPTURE', tabId: activeTab.id });
@@ -424,13 +461,18 @@ async function init() {
 
   $('toggleGlobal').addEventListener('change', async (e) => {
     config.enabled = e.target.checked;
+    if (!config.enabled && tabState) {
+      tabState = { ...tabState, active: false, status: 'disabled', reason: 'global-off' };
+    } else if (config.enabled && tabState && tabState.reason === 'global-off') {
+      tabState = { ...tabState, active: true, status: 'active', reason: 'active' };
+    }
     renderControls();
     renderStatus();
     await storageSet(config);
     if (config.enabled && activeTab && activeTab.id && !tabState) {
       await sendRuntimeMessage({ type: 'INJECT_TAB', tabId: activeTab.id });
+      setTimeout(refreshTabState, 120);
     }
-    setTimeout(refreshTabState, 120);
   });
 
   $('btnToggleSite').addEventListener('click', async () => {
@@ -457,10 +499,12 @@ async function init() {
     if (isPausedNative) {
       config.siteOverrides[currentHost] = { ...(config.siteOverrides[currentHost] || {}), enabled: true };
       needsInject = !tabState;
+      if (tabState) tabState = { ...tabState, active: true, status: 'active', reason: 'forced' };
     } else if (tabState && tabState.active) {
       if (config.listMode === 'include') {
         config.includedSites = config.includedSites.filter((p) => !hostMatchesPattern(currentHost, p));
         if (config.siteOverrides[currentHost]) delete config.siteOverrides[currentHost].enabled;
+        tabState = { ...tabState, active: false, status: 'disabled', reason: 'not-included' };
       } else {
         if (config.siteOverrides[currentHost] && config.siteOverrides[currentHost].enabled === true) {
           delete config.siteOverrides[currentHost].enabled;
@@ -468,6 +512,7 @@ async function init() {
         if (!config.excludedSites.some((p) => hostMatchesPattern(currentHost, p))) {
           config.excludedSites.push(currentHost);
         }
+        tabState = { ...tabState, active: false, status: 'disabled', reason: 'site-excluded' };
       }
     } else {
       // Currently disabled/excluded -> re-enable cleanly and hot-inject if needed
@@ -479,14 +524,16 @@ async function init() {
         config.includedSites.push(currentHost);
       }
       needsInject = !tabState;
+      if (tabState) tabState = { ...tabState, active: true, status: 'active', reason: 'active' };
     }
 
-    await storageSet(config);
     renderControls();
+    renderStatus();
+    await storageSet(config);
     if (needsInject && activeTab && activeTab.id) {
       await sendRuntimeMessage({ type: 'INJECT_TAB', tabId: activeTab.id });
+      setTimeout(refreshTabState, 120);
     }
-    setTimeout(refreshTabState, 120);
   });
 
   $('tabMain').addEventListener('click', () => setTabView('main'));

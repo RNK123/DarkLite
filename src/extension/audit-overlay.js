@@ -239,19 +239,40 @@ function mountAuditOverlay() {
   }
 
   let scrollTimer = 0;
+  let idleHandle = 0;
+  function cancelScheduledScan() {
+    if (scrollTimer) { clearTimeout(scrollTimer); scrollTimer = 0; }
+    if (idleHandle) {
+      if (typeof cancelIdleCallback === 'function') cancelIdleCallback(idleHandle);
+      else clearTimeout(idleHandle);
+      idleHandle = 0;
+    }
+  }
   function rescan() {
+    cancelScheduledScan();
     lastResult = runVisualAudit(document, { maxViewports: 2.5 });
     render();
   }
   function onScrollOrResize() {
-    clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(rescan, 180);
+    cancelScheduledScan();
+    scrollTimer = setTimeout(() => {
+      scrollTimer = 0;
+      if (typeof requestIdleCallback === 'function') {
+        idleHandle = requestIdleCallback(() => {
+          idleHandle = 0;
+          lastResult = runVisualAudit(document, { maxViewports: 2.5 });
+          render();
+        }, { timeout: 600 });
+      } else {
+        rescan();
+      }
+    }, 260);
   }
   function onKeyDown(e) {
     if (e.key === 'Escape') cleanup();
   }
   function cleanup() {
-    clearTimeout(scrollTimer);
+    cancelScheduledScan();
     window.removeEventListener('scroll', onScrollOrResize, true);
     window.removeEventListener('resize', onScrollOrResize);
     window.removeEventListener('keydown', onKeyDown, true);

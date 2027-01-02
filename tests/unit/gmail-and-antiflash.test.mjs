@@ -186,7 +186,7 @@ describe('Anti-flash curtain timeout & separate early-curtain registration', () 
   });
 
   it('registers early-curtain.js as its own dedicated content script separate from content.js', () => {
-    const bgSrc = fs.readFileSync(path.join(ROOT, 'src', 'extension', 'background.js'), 'utf8');
+    const bgSrc = fs.readFileSync(path.join(ROOT, 'src', 'extension', 'bg-content-scripts.js'), 'utf8');
     assert.ok(bgSrc.includes("SCRIPT_ID_EARLY = 'dl-early-curtain'"), 'background.js must define SCRIPT_ID_EARLY');
     assert.ok(bgSrc.includes("js: ['early-curtain.js']"), 'early-curtain.js must be registered in its own entry');
     assert.ok(bgSrc.includes("js: ['content.js']"), 'content.js must be registered separately from early-curtain.js');

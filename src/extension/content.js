@@ -5,6 +5,7 @@ import /*@lazy*/ { DarkLiteEngine } from '../core/engine.js';
 import { api, STORAGE_KEY, ND_STORE_KEY, storageGetKeys, storageSetObj, sendRuntimeMessage } from './storage.js';
 import { acquireAdoptedLock, releaseAdoptedLock, sameSheet } from '../core/engine-sheet-utils.js';
 import /*@lazy*/ { toggleContextElementRule } from './content-context-rule.js';
+import /*@lazy*/ { startContentTelemetry } from './content-telemetry.js';
 import { isAcceptableCssContentType, isHtmlPayload } from '../core/css-fetch-guard.js';
 
 const ND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -420,6 +421,17 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     }
   }
 
+  let telemetryStarted = false;
+  const ensureTelemetry = () => {
+    if (telemetryStarted || !IS_TOP) return;
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    telemetryStarted = true;
+    startContentTelemetry({
+      getEngine: () => engine,
+      getState: getLightweightState,
+    });
+  };
+
   // 2. Load authoritative config from extension storage
   loadConfig().then((cfg) => {
     latestConfig = cfg;
@@ -443,6 +455,8 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       } else if (writeSyncCache(cfg, pageHost)) {
         eng.applyConfig(cfg);
       }
+      if (eng.getState && eng.getState().active) ensureTelemetry();
+      else if (eng.status === 'active') ensureTelemetry();
     } catch (err) {
       clearBootCurtain();
       if (typeof eng._recordError === 'function') eng._recordError('start', err);
@@ -450,121 +464,6 @@ if (isHtmlDoc && !window.__darkliteStarted) {
   }).catch(() => {
     clearBootCurtain();
   });
-
-  // 2b. Zero-overhead automatic telemetry reporter (top-level web pages only, strictly off critical path)
-  if (IS_TOP && (location.protocol === 'http:' || location.protocol === 'https:')) {
-    let telemetrySent = false;
-    let postLoadSent = false;
-    let telemetryTimer = 0;
-    let baseMetrics = null;
-    let extVersion = '';
-    try {
-      if (api.runtime && typeof api.runtime.getManifest === 'function') {
-        extVersion = String(api.runtime.getManifest().version || '');
-      }
-    } catch {}
-
-    const flushTelemetry = () => {
-      if (telemetrySent) return;
-      const st = engine ? engine.getState() : (skipState ? getLightweightState() : null);
-      if (!st || !st.host || st.status === 'probing') return;
-      telemetrySent = true;
-      clearTimeout(telemetryTimer);
-      const m = st.metrics || {};
-      baseMetrics = {
-        mutationPasses: m.mutationPasses || 0,
-        totalUpdateMs: m.totalUpdateMs || 0,
-        maxUpdateMs: m.maxUpdateMs || 0,
-        sheetsFailed: m.sheetsFailed || 0,
-        inlineTouched: m.inlineTouched || 0,
-        errorsLen: Array.isArray(m.errors) ? m.errors.length : 0,
-      };
-      try {
-        sendRuntimeMessage({
-          type: 'TELEMETRY_EVENT',
-          sample: {
-            ts: Date.now(),
-            v: extVersion,
-            host: st.host,
-            status: st.status,
-            reason: st.reason,
-            mode: st.mode,
-            metrics: st.metrics,
-          },
-        });
-      } catch {}
-    };
-
-    const flushPostLoadDelta = () => {
-      if (!telemetrySent || postLoadSent || !engine || !baseMetrics) return;
-      const st = engine.getState();
-      if (!st || !st.host || !st.metrics) return;
-      const m = st.metrics;
-      const deltaPasses = Math.max(0, (m.mutationPasses || 0) - baseMetrics.mutationPasses);
-      const deltaUpdateMs = Math.max(0, Math.round(((m.totalUpdateMs || 0) - baseMetrics.totalUpdateMs) * 100) / 100);
-      const maxUp = m.maxUpdateMs || 0;
-      const deltaFailed = Math.max(0, (m.sheetsFailed || 0) - baseMetrics.sheetsFailed);
-      const deltaInline = Math.max(0, (m.inlineTouched || 0) - baseMetrics.inlineTouched);
-      const errs = Array.isArray(m.errors) ? m.errors.slice(baseMetrics.errorsLen) : [];
-      const hasNotableActivity =
-        errs.length > 0 ||
-        deltaFailed > 0 ||
-        maxUp >= 25 ||
-        deltaUpdateMs >= 50 ||
-        deltaInline >= 200;
-      if (!hasNotableActivity) return;
-      postLoadSent = true;
-      try {
-        sendRuntimeMessage({
-          type: 'TELEMETRY_UPDATE',
-          sample: {
-            ts: Date.now(),
-            v: extVersion,
-            host: st.host,
-            status: st.status,
-            reason: st.reason,
-            mode: st.mode,
-            metrics: {
-              maxUpdateMs: maxUp,
-              totalUpdateMs: deltaUpdateMs,
-              mutationPasses: deltaPasses,
-              inlineTouched: m.inlineTouched || 0,
-              sheetsFailed: deltaFailed,
-              errors: errs,
-            },
-          },
-        });
-      } catch {}
-    };
-
-    const scheduleTelemetry = () => {
-      if (telemetrySent) return;
-      clearTimeout(telemetryTimer);
-      telemetryTimer = setTimeout(() => {
-        if (typeof requestIdleCallback === 'function') {
-          requestIdleCallback(flushTelemetry, { timeout: 2000 });
-        } else {
-          flushTelemetry();
-        }
-      }, 2500);
-    };
-
-    if (document.readyState === 'complete') scheduleTelemetry();
-    else window.addEventListener('load', scheduleTelemetry, { once: true });
-
-    const onVisChange = () => {
-      if (document.visibilityState === 'hidden') {
-        if (!telemetrySent) flushTelemetry();
-        else flushPostLoadDelta();
-        if (telemetrySent && postLoadSent) document.removeEventListener('visibilitychange', onVisChange);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisChange, { passive: true });
-    window.addEventListener('pagehide', () => {
-      if (!telemetrySent) flushTelemetry();
-      else flushPostLoadDelta();
-    }, { once: true, passive: true });
-  }
 
   // 3. Live sync whenever settings change in Popup, Options, or via keyboard shortcut / context menu
   api.storage.onChanged.addListener((changes, area) => {
@@ -574,6 +473,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     writeSyncCache(next, pageHost);
     if (engine) {
       engine.applyConfig(next);
+      if (engine.getState && engine.getState().active) ensureTelemetry();
     } else {
       const skip = resolveSkipState(next);
       if (skip) {
@@ -582,7 +482,9 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       } else {
         skipState = null;
         clearDlSkipAndInstallHook();
-        getEngine().start(next);
+        const eng = getEngine();
+        eng.start(next);
+        if (eng.getState && eng.getState().active) ensureTelemetry();
       }
     }
   });
@@ -597,12 +499,15 @@ if (isHtmlDoc && !window.__darkliteStarted) {
     if (msg.type === 'RECHECK_SCHEDULE') {
       if (engine) {
         engine.applyConfig(engine.config);
+        if (engine.getState && engine.getState().active) ensureTelemetry();
       } else if (latestConfig) {
         const skip = resolveSkipState(latestConfig);
         if (!skip) {
           skipState = null;
           clearDlSkipAndInstallHook();
-          getEngine().start(latestConfig);
+          const eng = getEngine();
+          eng.start(latestConfig);
+          if (eng.getState && eng.getState().active) ensureTelemetry();
         } else {
           skipState = skip;
         }
@@ -618,6 +523,7 @@ if (isHtmlDoc && !window.__darkliteStarted) {
       const eng = getEngine();
       if (hadEngine) eng.applyConfig(next);
       else eng.start(next);
+      if (eng.getState && eng.getState().active) ensureTelemetry();
       if (IS_TOP) sendResponse(eng.getState());
       return false;
     }

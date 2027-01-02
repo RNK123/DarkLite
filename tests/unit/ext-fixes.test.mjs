@@ -156,7 +156,7 @@ describe('bg-telemetry.js — inFlightFlush & retry on failure', () => {
 });
 
 describe('background.js / bg-cache.js — cache clear, parallel L2 reads, replyAsync', () => {
-  const src = readSrc('src/extension/background.js');
+  const src = readSrc('src/extension/bg-message-router.js');
   const cacheSrc = readSrc('src/extension/bg-cache.js');
 
   it('persistClear() resets split bucket promises before caches.delete and in finally, including legacy cache', () => {

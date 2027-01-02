@@ -242,10 +242,14 @@ describe('build.mjs & background.js runtime contracts', () => {
   });
 
   it('background.js guards tab IDs, script sync inputs, and schedule flips', () => {
-    assert.match(BG_SRC, /function isValidTabId\(/);
-    assert.match(BG_SRC, /function scriptRulesInputChanged\(/);
-    assert.match(BG_SRC, /lastScheduleActive/);
-    assert.match(BG_SRC, /isScheduleActive\(/);
+    const syncSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-sync.js'), 'utf8');
+    const csSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-content-scripts.js'), 'utf8');
+    const lifeSrc = fs.readFileSync(path.join(ROOT, 'src/extension/bg-lifecycle.js'), 'utf8');
+    assert.match(syncSrc, /function isValidTabIdLocal\(/);
+    assert.match(csSrc, /function scriptRulesInputChanged\(/);
+    assert.match(lifeSrc, /lastScheduleActive/);
+    assert.match(lifeSrc, /isScheduleActive\(/);
+    assert.ok(BG_SRC.includes('registerLifecycleListeners'));
   });
 
   it('page-hook.js removes __dl_hook_install__ listener only after install runs', () => {

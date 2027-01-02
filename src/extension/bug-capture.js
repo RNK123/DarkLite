@@ -550,12 +550,17 @@ function mountBugCapture() {
     return hit;
   }
 
-  function onMouseMove(e) {
+  let moveRaf = 0;
+  let lastMoveX = 0;
+  let lastMoveY = 0;
+
+  function flushMouseMove() {
+    moveRaf = 0;
     if (!picking) return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    if (path.includes(bar)) return;
-    const { el, offsetX, offsetY } = pickAtPoint(e.clientX, e.clientY);
+    const { el, offsetX, offsetY } = pickAtPoint(lastMoveX, lastMoveY);
     if (!el || el === host || host.contains(el)) return;
+    // Element-identity skip: avoid expensive getComputedStyle + DOM updates when hovering the same node
+    if (el === hovered) return;
     hovered = el;
     const r = el.getBoundingClientRect();
     const left = r.left + offsetX;
@@ -577,6 +582,19 @@ function mountBugCapture() {
     tip.style.display = 'block';
     tip.style.left = `${Math.min(window.innerWidth - 350, Math.max(8, left))}px`;
     tip.style.top = `${top > 36 ? top - 28 : Math.min(window.innerHeight - 32, bottom + 6)}px`;
+  }
+
+  function onMouseMove(e) {
+    if (!picking) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    if (path.includes(bar)) return;
+    lastMoveX = e.clientX;
+    lastMoveY = e.clientY;
+    if (!moveRaf) {
+      moveRaf = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(flushMouseMove)
+        : setTimeout(flushMouseMove, 16);
+    }
   }
 
   function onClick(e) {
@@ -608,6 +626,11 @@ function mountBugCapture() {
 
   function cleanup() {
     clearTimeout(dismissTimer);
+    if (moveRaf) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(moveRaf);
+      else clearTimeout(moveRaf);
+      moveRaf = 0;
+    }
     window.removeEventListener('mousemove', onMouseMove, true);
     window.removeEventListener('click', onClick, true);
     window.removeEventListener('keydown', onKeyDown, true);

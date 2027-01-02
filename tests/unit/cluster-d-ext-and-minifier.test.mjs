@@ -130,7 +130,7 @@ test('periodic pruning sweeps TTL-expired entries before dropping live entries',
 // 3. Static / contract checks
 // ================================================================
 test('background.js: contextMenus.onClicked async body wrapped in try/catch and bug-capture guarded by isValidTabId', () => {
-  const src = readFileSync(join(ROOT, 'src', 'extension', 'background.js'), 'utf8');
+  const src = readFileSync(join(ROOT, 'src', 'extension', 'bg-lifecycle.js'), 'utf8');
   assert.match(src, /contextMenus\.onClicked\.addListener\(async\s*\(/, 'onClicked listener should be async');
   const listenerIdx = src.indexOf('contextMenus.onClicked.addListener');
   const body = src.slice(listenerIdx);

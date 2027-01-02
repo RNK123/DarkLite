@@ -16,7 +16,7 @@ test('content.js has single ND storage flush and readBootState fallback', () => 
 });
 
 test('background.js imports UPDATE_ALARM_NAME from bg-updater.js', () => {
-  const src = readFileSync(resolve(root, 'src/extension/background.js'), 'utf8');
+  const src = readFileSync(resolve(root, 'src/extension/bg-lifecycle.js'), 'utf8');
   assert.match(src, /import\s+(?:\/\*@lazy\*\/\s+)?\{[^}]*UPDATE_ALARM_NAME[^}]*\}\s*from\s*['"]\.\/bg-updater\.js['"]/);
   assert.equal((src.match(/const\s+UPDATE_ALARM_NAME/g) || []).length, 0);
 });

@@ -251,7 +251,7 @@ describe('v1.5.7 bug inbox cleanup on extension update', () => {
   });
 
   it('prunes dlBugInbox on runtime.onInstalled update without touching fresh-install reports later', () => {
-    const bg = fs.readFileSync(path.join(ROOT, 'src/extension/background.js'), 'utf8');
+    const bg = fs.readFileSync(path.join(ROOT, 'src/extension/bg-lifecycle.js'), 'utf8');
     const bugs = fs.readFileSync(path.join(ROOT, 'src/extension/bg-bugs.js'), 'utf8');
     assert.match(bg, /details\.reason === 'update'/);
     assert.match(bg, /pruneBugInboxOnUpdate/);

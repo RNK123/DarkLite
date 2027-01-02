@@ -92,3 +92,14 @@ test('compactJs: omits redundant newline between + and string literal', () => {
   assert.equal(out, "let s='a'+'b';");
   assert.doesNotThrow(() => new vm.Script(out));
 });
+
+test('build.mjs: module IDs never use $ prefix and declarations avoid TDZ let', () => {
+  const buildSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'build.mjs'), 'utf8');
+  assert.ok(!/rec\.id\s*=\s*`\$/.test(buildSrc), 'rec.id must not start with $');
+  assert.ok(buildSrc.includes('var _L=(f,c)=>()=>c||=f();'), '_L must be declared with var to avoid TDZ');
+  assert.ok(buildSrc.includes('var ${pendingDecls.join(\',\')};'), 'module decls must use var to avoid TDZ');
+  assert.ok(
+    buildSrc.includes('() => `const{${binds}}=${access};`'),
+    'replace() must use a function replacer so $ patterns are never interpreted',
+  );
+});

@@ -244,7 +244,7 @@ function bundleIife(entryPath, opts = {}) {
     rec.deps = deps;
     rec.body = src;
     rec.exports = exports;
-    rec.id = `$${base62(order.length)}`;
+    rec.id = `M${base62(order.length)}`;
     order.push(rec);
     return rec;
   }
@@ -297,7 +297,7 @@ function bundleIife(entryPath, opts = {}) {
       const { depRec, items } = rec.deps[d];
       const binds = items.map((it) => `${depRec.exportKeyMap.get(it.expName)}:${it.localName}`).join(',');
       const access = depRec.eager ? depRec.id : `${depRec.id}()`;
-      body = body.replace(`__IMPORT_PLACEHOLDER_${d}__`, `const{${binds}}=${access};`);
+      body = body.replace(`__IMPORT_PLACEHOLDER_${d}__`, () => `const{${binds}}=${access};`);
     }
     const resolvedLazy = new Map();
     for (const [localName, info] of rec.lazyMap) {
@@ -328,11 +328,11 @@ function bundleIife(entryPath, opts = {}) {
 
   const hasLazy = chunks.some((c) => c.lazy);
   const parts = [];
-  if (hasLazy) parts.push('let _L=(f,c)=>()=>c||=f();');
+  if (hasLazy) parts.push('var _L=(f,c)=>()=>c||=f();');
   let pendingDecls = [];
   const flushDecls = () => {
     if (pendingDecls.length > 0) {
-      parts.push(`let ${pendingDecls.join(',')};`);
+      parts.push(`var ${pendingDecls.join(',')};`);
       pendingDecls = [];
     }
   };

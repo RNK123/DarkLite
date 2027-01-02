@@ -142,6 +142,47 @@ describe('bg-lifecycle.js — toolbar badge memoization', () => {
     assert.equal(updateTabBadge(7, { reason: 'active' }, mockAction), true);
     assert.equal(calls.length, 4);
   });
+
+  it('clears tabBadgeCache on tabs.onUpdated when loading or url changes', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const modUrl = new URL('../../src/extension/bg-lifecycle.js', import.meta.url).href;
+    const script = `
+      const assert = (await import('node:assert/strict')).default;
+      const updatedListeners = [];
+      globalThis.chrome = {
+        runtime: { lastError: null, onInstalled: { addListener() {} }, onStartup: { addListener() {} }, onMessage: { addListener() {} } },
+        storage: { onChanged: { addListener() {} } },
+        action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+        tabs: {
+          onRemoved: { addListener() {} },
+          onUpdated: { addListener(fn) { updatedListeners.push(fn); } },
+        },
+      };
+      const { updateTabBadge, clearTabBadgeCache, registerLifecycleListeners } = await import(${JSON.stringify(modUrl)});
+      clearTabBadgeCache();
+      registerLifecycleListeners();
+      assert.equal(updatedListeners.length, 1);
+
+      const calls = [];
+      const mockAction = {
+        setBadgeText(arg) { calls.push(['text', arg.tabId, arg.text]); },
+        setBadgeBackgroundColor(arg) { calls.push(['bg', arg.tabId, arg.color]); },
+      };
+
+      assert.equal(updateTabBadge(9, { reason: 'canvas-app' }, mockAction), true);
+      assert.equal(calls.length, 2);
+      updatedListeners[0](9, { status: 'loading' });
+      assert.equal(updateTabBadge(9, { reason: 'canvas-app' }, mockAction), true);
+      assert.equal(calls.length, 4);
+      updatedListeners[0](9, { url: 'https://other.canvas.example/' });
+      assert.equal(updateTabBadge(9, { reason: 'canvas-app' }, mockAction), true);
+      assert.equal(calls.length, 6);
+      updatedListeners[0](9, { title: 'New Title' });
+      assert.equal(updateTabBadge(9, { reason: 'canvas-app' }, mockAction), false);
+      assert.equal(calls.length, 6);
+    `;
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], { stdio: 'inherit' });
+  });
 });
 
 describe('bg-sync.js — hotInjectMatchingTabs concurrency cap & discarded skip', () => {
@@ -184,6 +225,7 @@ describe('content.js — lazy telemetry gating', () => {
     assert.ok(!contentSrc.includes("type: 'TELEMETRY_EVENT'"), 'TELEMETRY_EVENT must live in content-telemetry.js');
     assert.ok(!contentSrc.includes("type: 'TELEMETRY_UPDATE'"), 'TELEMETRY_UPDATE must live in content-telemetry.js');
     assert.match(contentSrc, /if \(skip\) \{[\s\S]{0,220}return;/, 'skipped sites must return before ensureTelemetry');
+    assert.match(contentSrc, /const reportTabState = \(state\) => \{[\s\S]{0,120}if \(state\.active\) ensureTelemetry\(\);/, 'reportTabState must call ensureTelemetry() when transitioning to active');
     const telSrc = fs.readFileSync(path.join(ROOT, 'src/extension/content-telemetry.js'), 'utf8');
     assert.match(telSrc, /export function startContentTelemetry\(/);
     assert.match(telSrc, /type: 'TELEMETRY_EVENT'/);

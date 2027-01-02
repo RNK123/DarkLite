@@ -118,6 +118,14 @@ export function registerLifecycleListeners() {
     });
   }
 
+  if (api.tabs && api.tabs.onUpdated) {
+    api.tabs.onUpdated.addListener((tabId, changeInfo) => {
+      if (changeInfo && (changeInfo.status === 'loading' || changeInfo.url)) {
+        tabBadgeCache.delete(tabId);
+      }
+    });
+  }
+
   if (api.contextMenus && api.contextMenus.onClicked) {
     api.contextMenus.onClicked.addListener(async (info, tab) => {
       try {

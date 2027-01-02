@@ -2,7 +2,7 @@
 import { parseColor } from './color-parse.js';
 import { relativeLuminance } from './color-math.js';
 import { CANVAS_DARK_FILTER, applyBackdropFilterClause, isChartCanvas, isExcludedCanvasBackdrop, observeCanvasResize, sampleChartCanvas, watchPendingCanvasBackdrop } from './inline-canvas-backdrop.js';
-import { getElCS } from './inline-pseudo-icons.js';
+import { getElCS, getCachedRect } from './inline-pseudo-icons.js';
 
 const BACKDROP_BUDGET_MS = 12.0;
 const MAX_BACKDROP_CHECKS = 320;
@@ -464,16 +464,21 @@ export const inlineBackdropScanMethods = {
     return hits;
   },
 
-  _considerBgMedia(el, media) {
+  _considerBgMedia(el, media, rectCache = null, mediaSet = null) {
     if (!el || !el.isConnected || !el.getBoundingClientRect || media.length >= 16) return;
+    if (mediaSet && mediaSet.has(el)) return;
     const cs = getElCS(el);
     if (!cs) return;
     const bgImg = cs.backgroundImage ? cs.backgroundImage : '';
     if (!bgImg || bgImg === 'none' || bgImg.indexOf('url(') === -1) return;
     let rect;
-    try { rect = el.getBoundingClientRect(); } catch { return; }
+    try { rect = getCachedRect(el, rectCache); } catch { return; }
     if (!rect || rect.width < 120 || rect.height < 64) return;
-    for (let i = 0; i < media.length; i++) if (media[i].el === el) return;
+    if (!mediaSet) {
+      for (let i = 0; i < media.length; i++) if (media[i].el === el) return;
+    } else {
+      mediaSet.add(el);
+    }
     media.push({ el, rect, bg: true });
   },
 
@@ -483,12 +488,14 @@ export const inlineBackdropScanMethods = {
     const root = (doc && doc.body) || scope;
     if (!root || typeof root.querySelectorAll !== 'function') return;
 
+    const rectCache = new Map();
+    const mediaSet = new Set();
     const media = [];
     const mediaFound = root.querySelectorAll('img,video,canvas');
     const mediaLim = Math.min(mediaFound.length, 24);
     for (let i = 0; i < mediaLim && media.length < 12; i++) {
       const el = mediaFound[i];
-      if (!el || !el.isConnected || !el.getBoundingClientRect) continue;
+      if (!el || !el.isConnected || !el.getBoundingClientRect || mediaSet.has(el)) continue;
       const tag = el.tagName;
       if (tag !== 'IMG' && tag !== 'VIDEO' && tag !== 'CANVAS') continue;
       if (tag === 'IMG' && el.complete === false) continue;
@@ -501,18 +508,18 @@ export const inlineBackdropScanMethods = {
         }
       }
       let rect;
-      try { rect = el.getBoundingClientRect(); } catch { continue; }
+      try { rect = getCachedRect(el, rectCache); } catch { continue; }
       if (!rect || rect.width < 120 || rect.height < 64) continue;
+      mediaSet.add(el);
       media.push({ el, rect });
     }
 
     const known = this._lightMediaRects || [];
     for (let i = 0; i < known.length && media.length < 16; i++) {
       const hit = known[i];
-      if (!hit || !hit.el || !hit.rect) continue;
-      let already = false;
-      for (let j = 0; j < media.length; j++) if (media[j].el === hit.el) { already = true; break; }
-      if (!already) media.push({ el: hit.el, rect: hit.rect, bg: hit.el.tagName !== 'IMG' && hit.el.tagName !== 'VIDEO' && hit.el.tagName !== 'CANVAS' });
+      if (!hit || !hit.el || !hit.rect || mediaSet.has(hit.el)) continue;
+      mediaSet.add(hit.el);
+      media.push({ el: hit.el, rect: hit.rect, bg: hit.el.tagName !== 'IMG' && hit.el.tagName !== 'VIDEO' && hit.el.tagName !== 'CANVAS' });
     }
 
     const overlays = [];
@@ -528,9 +535,9 @@ export const inlineBackdropScanMethods = {
 
     for (let o = 0; o < overlays.length; o++) {
       const overlay = overlays[o];
-      this._considerBgMedia(overlay.parentElement, media);
+      this._considerBgMedia(overlay.parentElement, media, rectCache, mediaSet);
       let sib = overlay.nextElementSibling;
-      for (let hop = 0; sib && hop < 4; hop++, sib = sib.nextElementSibling) this._considerBgMedia(sib, media);
+      for (let hop = 0; sib && hop < 4; hop++, sib = sib.nextElementSibling) this._considerBgMedia(sib, media, rectCache, mediaSet);
     }
     if (media.length === 0) {
       for (let o = 0; o < overlays.length; o++) {
@@ -559,11 +566,17 @@ export const inlineBackdropScanMethods = {
       if (typeof lum === 'number' && lum >= 0.32) this._rememberLightMedia(item.el, item.rect);
     }
 
+    // Batch-read overlay rects before any DOM mutations
+    const overlayRects = new Array(overlays.length);
     for (let o = 0; o < overlays.length; o++) {
       const overlay = overlays[o];
       if (!overlay || !overlay.isConnected || !overlay.getBoundingClientRect) continue;
-      let oRect;
-      try { oRect = overlay.getBoundingClientRect(); } catch { continue; }
+      try { overlayRects[o] = getCachedRect(overlay, rectCache); } catch {}
+    }
+
+    for (let o = 0; o < overlays.length; o++) {
+      const overlay = overlays[o];
+      const oRect = overlayRects[o];
       if (!oRect || oRect.width < 80 || oRect.height < 24 || oRect.height > 220) continue;
       const ocs = getElCS(overlay);
       if (!ocs) continue;

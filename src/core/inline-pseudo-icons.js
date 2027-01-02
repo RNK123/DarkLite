@@ -12,15 +12,23 @@ export function getElCS(n, pseudo) {
   try { return pseudo ? win.getComputedStyle(n, pseudo) : win.getComputedStyle(n); } catch { return null; }
 }
 
-const isThinBarDim = (w, h) => (h >= 0.5 && h <= 5 && w >= 6 && w <= 44) || (w >= 0.5 && w <= 5 && h >= 6 && h <= 44);
-const isRoundedRadius = (brStr) => (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
-const isBurgerBorderStyle = (cs) => {
+export const isThinBarDim = (w, h) => (h >= 0.5 && h <= 5 && w >= 6 && w <= 44) || (w >= 0.5 && w <= 5 && h >= 6 && h <= 44);
+export const isRoundedRadius = (brStr) => (parseFloat(brStr) || 0) >= 2 || brStr.includes('%');
+export const isBurgerBorderStyle = (cs) => {
   const btW = parseFloat(cs.borderTopWidth) || 0, bbW = parseFloat(cs.borderBottomWidth) || 0;
   const blW = parseFloat(cs.borderLeftWidth) || 0, brW = parseFloat(cs.borderRightWidth) || 0;
   return (btW >= 1.5 || bbW >= 1.5) && ((blW < 0.5 && brW < 0.5) || cs.borderTopStyle === 'double' || cs.borderBottomStyle === 'double');
 };
 
-const markUiPseudo = (self, writes, el, tokens, replace = false) => {
+export function getCachedRect(el, rectCache) {
+  if (!el || !el.getBoundingClientRect) return null;
+  if (rectCache && rectCache.has(el)) return rectCache.get(el);
+  const rect = el.getBoundingClientRect();
+  if (rectCache) rectCache.set(el, rect);
+  return rect;
+}
+
+export const markUiPseudo = (self, writes, el, tokens, replace = false) => {
   if (writes) writes.push([1, el, tokens, replace]);
   else self._markPseudoBar(el, tokens, replace);
 };

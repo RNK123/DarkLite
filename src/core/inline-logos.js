@@ -2,9 +2,8 @@
 // including pre-paint rAF eager probes, 16x16 canvas sampling, and remote OffscreenCanvas relay,
 // attached to InlineEngine.prototype.
 
-import { parseColor } from './color-parse.js';
-import { relativeLuminance } from './color-math.js';
 import { isDarkMonochromeRasterData, isLightMonochromeRasterData } from './raster-logo.js';
+import { analyzeMonochromeSvgText, decodeSvgDataUri } from './inline-logo-svg-analysis.js';
 
 const MAX_SVG_TEXT_CACHE = 128;
 const MAX_SVG_TEXT_CHARS = 1048576;
@@ -28,73 +27,6 @@ function isAdOrBannerContainer(img) {
     if (AD_CONTAINER_RE.test(cls) || AD_CONTAINER_RE.test(id)) return true;
   }
   return false;
-}
-
-function parseSvgAttrNum(tag, attr) {
-  const m = new RegExp(`(?:^|\\s)${attr}\\s*=\\s*(?:"([\\d.]+)(?:px)?"|'([\\d.]+)(?:px)?'|([\\d.]+)(?:px)?(?=[\\s/>]))`, 'i').exec(tag);
-  if (!m) return NaN;
-  const n = parseFloat(m[1] || m[2] || m[3]);
-  return Number.isFinite(n) && n > 0 ? n : NaN;
-}
-
-// Returns true if embedded `<image>` elements occupy >18% of the SVG canvas (or cannot be safely measured),
-// so full-bleed raster wrappers are never inverted while badges with a small embedded mark (e.g. Alma 3.4%) are.
-function hasLargeEmbeddedImage(slice) {
-  const svgOpen = /<svg\b[^>]*>/i.exec(slice);
-  if (!svgOpen) return true;
-  let vbW = NaN, vbH = NaN;
-  const vb = /\bviewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(svgOpen[0]);
-  if (vb) {
-    vbW = parseFloat(vb[1]);
-    vbH = parseFloat(vb[2]);
-  } else {
-    vbW = parseSvgAttrNum(svgOpen[0], 'width');
-    vbH = parseSvgAttrNum(svgOpen[0], 'height');
-  }
-  const vbArea = vbW * vbH;
-  if (!Number.isFinite(vbArea) || vbArea <= 0) return true;
-
-  const imgIds = new Set();
-  for (const m of slice.matchAll(/<image\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*>/gi)) imgIds.add(m[1]);
-  const imgPatIds = new Set();
-  for (const m of slice.matchAll(/<pattern\b([^>]*)>([\s\S]*?)<\/pattern>/gi)) {
-    const idm = /\bid\s*=\s*["']([^"']+)["']/i.exec(m[1]);
-    if (!idm) continue;
-    if (/<image\b/i.test(m[2])) {
-      imgPatIds.add(idm[1]);
-    } else if (imgIds.size > 0) {
-      for (const um of m[2].matchAll(/\b(?:xlink:)?href\s*=\s*["']#([^"']+)["']/gi)) {
-        if (imgIds.has(um[1])) { imgPatIds.add(idm[1]); break; }
-      }
-    }
-  }
-
-  const visible = slice.replace(/<defs\b[\s\S]*?<\/defs>/gi, '');
-  let imgArea = 0;
-  for (const m of visible.matchAll(/<image\b[^>]*>/gi)) {
-    const w = parseSvgAttrNum(m[0], 'width'), h = parseSvgAttrNum(m[0], 'height');
-    if (!Number.isFinite(w) || !Number.isFinite(h)) return true;
-    imgArea += w * h;
-  }
-  if (imgIds.size > 0) {
-    for (const m of visible.matchAll(/<use\b[^>]*>/gi)) {
-      const hm = /\b(?:xlink:)?href\s*=\s*["']#([^"']+)["']/i.exec(m[0]);
-      if (!hm || !imgIds.has(hm[1])) continue;
-      const w = parseSvgAttrNum(m[0], 'width'), h = parseSvgAttrNum(m[0], 'height');
-      if (!Number.isFinite(w) || !Number.isFinite(h)) return true;
-      imgArea += w * h;
-    }
-  }
-  if (imgPatIds.size > 0) {
-    for (const m of visible.matchAll(/<([a-z][\w:-]*)\b[^>]*\bfill\s*[:=]\s*["']?\s*url\(\s*#([^)"'\s]+)\s*\)[^>]*>/gi)) {
-      if (!imgPatIds.has(m[2])) continue;
-      if (m[1].toLowerCase() !== 'rect') return true;
-      const w = parseSvgAttrNum(m[0], 'width'), h = parseSvgAttrNum(m[0], 'height');
-      if (!Number.isFinite(w) || !Number.isFinite(h)) return true;
-      imgArea += w * h;
-    }
-  }
-  return imgArea <= 0 || (imgArea / vbArea) > 0.18;
 }
 
 export const inlineLogoMethods = {
@@ -215,164 +147,21 @@ export const inlineLogoMethods = {
   },
 
   _isDarkMonochromeSvgText(svgText, symbolId = '') {
-    if (!svgText || typeof svgText !== 'string') return false;
-    let slice = svgText;
-    if (symbolId) {
-      const escaped = symbolId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const idRe = new RegExp(`<([a-z][\\w:-]*)\\b[^>]*\\bid\\s*=\\s*["']${escaped}["'][^>]*>`, 'i');
-      const m = idRe.exec(svgText);
-      if (!m) return false;
-      const tag = m[1];
-      const start = m.index;
-      if (m[0].endsWith('/>')) {
-        slice = m[0];
-      } else {
-        const closeTag = `</${tag}>`;
-        const closeIdx = svgText.toLowerCase().indexOf(closeTag.toLowerCase(), start + m[0].length);
-        slice = closeIdx !== -1 ? svgText.slice(start, closeIdx + closeTag.length) : svgText.slice(start, start + 4096);
-      }
-    }
-
-    if (!/<(?:svg|symbol|path|rect|circle|ellipse|line|polyline|polygon|g)\b/i.test(slice)) return false;
-    const hasEmbeddedImg = /<image\b/i.test(slice);
-    if (hasEmbeddedImg && hasLargeEmbeddedImage(slice)) return false;
-
-    // Strip <clipPath>, <mask>, and zero-opacity gradient stops so white Figma clipPath rects
-    // or transparent gradient fade-out stops never fool monochrome/wordmark detection.
-    const clean = slice
-      .replace(/<clipPath\b[\s\S]*?<\/clipPath>/gi, '')
-      .replace(/<mask\b[\s\S]*?<\/mask>/gi, '')
-      .replace(/<stop\b[^>]*\bstop-opacity\s*[:=]\s*["']?0(?:\.0+)?(?=["'\s;/>]|$)\b[^>]*\/?>/gi, '');
-
-    const matches = clean.matchAll(/\b(?:fill|stroke|stop-color)\s*[:=]\s*["']?([^"';>)\n]+)/gi);
-    let total = 0;
-    let dark = 0;
-    let light = 0;
-    let vivid = 0;
-    const isSpriteSheet = !symbolId && slice.length > 16384;
-    for (const m of matches) {
-      const v = m[1].trim().toLowerCase();
-      if (!v || v === 'none' || v === 'transparent' || v === 'inherit' || v.startsWith('url(')) continue;
-      if (v === 'currentcolor') {
-        // Inside isolated external <img> / background-image SVGs, currentColor resolves to black
-        if (!symbolId) { total++; dark++; }
-        continue;
-      }
-      const p = parseColor(v);
-      if (!p || p[3] <= 0.05) continue;
-      const lum = relativeLuminance(p[0], p[1], p[2]);
-      const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-      // Already-light neutral ink (white/light-gray text or shapes) -> NEVER invert single logos/icons!
-      // For large multi-icon SVG sprites, track light count so 1-2 tiny white knockout details out of
-      // dozens of dark icons don't disqualify the entire sprite sheet.
-      if (lum > 0.35 && spread <= 44) {
-        if (!isSpriteSheet) return false;
-        light++;
-        continue;
-      }
-      if ((lum < 0.22 && spread < 45) || (lum < 0.065 && spread < 140)) {
-        total++;
-        dark++;
-        continue;
-      }
-      if (spread > 92 || (spread > 44 && lum > 0.08) || lum > 0.35) {
-        vivid++;
-        continue;
-      }
-      total++;
-      if ((lum < 0.22 && spread < 45) || (lum < 0.065 && spread < 110)) dark++;
-    }
-
-    if (light > 0 && !(isSpriteSheet && dark >= 20 && light / (dark + light) <= 0.05)) return false;
-
-    // No explicit fill/stroke in SVG defaults to solid black!
-    if (total === 0 && vivid === 0) return !hasEmbeddedImg && /<(?:path|circle|rect|polygon|polyline|line|ellipse|text)\b/i.test(clean);
-    if (vivid === 0) return dark > 0 && dark === total && (!hasEmbeddedImg || dark >= 3);
-    // Allow horizontal brand wordmarks with a colored mark + predominantly dark letters (e.g. SubQ, Suez)
-    const hasStyleBlock = /<style\b/i.test(clean);
-    if ((dark >= 3 || (hasStyleBlock && dark >= 1)) && dark / total >= 0.75 && vivid / (dark + vivid) <= 0.52) {
-      const vb = /\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(clean);
-      if (vb) {
-        const vbW = parseFloat(vb[1]);
-        const vbH = parseFloat(vb[2]);
-        if (vbH > 0 && vbW >= vbH * 2.0) return true;
-      }
-    }
-    return false;
+    return analyzeMonochromeSvgText(svgText, symbolId).isDark;
   },
 
   _isDarkMonochromeSvgDataUri(src) {
-    const comma = src.indexOf(',');
-    if (comma === -1) return false;
-    const meta = src.slice(0, comma);
-    const payload = src.slice(comma + 1);
-    let text;
-    if (/;base64\b/i.test(meta)) {
-      try { text = atob(payload); } catch { return false; }
-    } else {
-      try {
-        text = decodeURIComponent(payload);
-      } catch {
-        if (!/<svg\b/i.test(payload)) return false;
-        text = payload;
-      }
-    }
-    return this._isDarkMonochromeSvgText(text, '');
+    const text = decodeSvgDataUri(src, true);
+    return text ? analyzeMonochromeSvgText(text, '').isDark : false;
   },
 
   _isLightMonochromeSvgDataUri(src) {
-    const comma = src.indexOf(',');
-    if (comma === -1) return false;
-    const meta = src.slice(0, comma);
-    const payload = src.slice(comma + 1);
-    let text;
-    try {
-      text = /;base64$/i.test(meta) ? atob(payload) : decodeURIComponent(payload);
-    } catch {
-      return false;
-    }
-    return this._isLightMonochromeSvgText(text, '');
+    const text = decodeSvgDataUri(src, false);
+    return text ? analyzeMonochromeSvgText(text, '').isLight : false;
   },
 
   _isLightMonochromeSvgText(svgText, symbolId = '') {
-    if (!svgText || typeof svgText !== 'string') return false;
-    let slice = svgText;
-    if (symbolId) {
-      if (!this._isDarkMonochromeSvgText && typeof this._ensureLogoMixin === 'function') this._ensureLogoMixin();
-      const escaped = symbolId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const idRe = new RegExp(`<([a-z][\\w:-]*)\\b[^>]*\\bid\\s*=\\s*["']${escaped}["'][^>]*>`, 'i');
-      const m = idRe.exec(svgText);
-      if (!m) return false;
-      const tag = m[1];
-      const start = m.index;
-      if (m[0].endsWith('/>')) slice = m[0];
-      else {
-        const closeTag = `</${tag}>`;
-        const closeIdx = svgText.toLowerCase().indexOf(closeTag.toLowerCase(), start + m[0].length);
-        slice = closeIdx !== -1 ? svgText.slice(start, closeIdx + closeTag.length) : svgText.slice(start, start + 4096);
-      }
-    }
-    if (!/<(?:svg|symbol|path|rect|circle|ellipse|line|polyline|polygon|g)\b/i.test(slice)) return false;
-    if (/<image\b/i.test(slice) && hasLargeEmbeddedImage(slice)) return false;
-    const clean = slice
-      .replace(/<clipPath\b[\s\S]*?<\/clipPath>/gi, '')
-      .replace(/<mask\b[\s\S]*?<\/mask>/gi, '');
-    const matches = clean.matchAll(/\b(?:fill|stroke|stop-color)\s*[:=]\s*["']?([^"';>)\n]+)/gi);
-    let total = 0;
-    let light = 0;
-    for (const m of matches) {
-      const v = m[1].trim().toLowerCase();
-      if (!v || v === 'none' || v === 'transparent' || v === 'inherit' || v.startsWith('url(')) continue;
-      if (v === 'currentcolor') continue;
-      const p = parseColor(v);
-      if (!p || p[3] <= 0.05) continue;
-      const lum = relativeLuminance(p[0], p[1], p[2]);
-      const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-      if (spread > 44 && lum < 0.92) return false;
-      total++;
-      if (lum >= 0.55 && spread <= 48) light++;
-    }
-    return total > 0 && light === total;
+    return analyzeMonochromeSvgText(svgText, symbolId).isLight;
   },
 
   _filterInvertAmount(filterValue) {

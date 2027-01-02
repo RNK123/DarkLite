@@ -74,33 +74,33 @@ function estimateSvgPathBBoxSize(d) {
   return { w: maxX - minX, h: maxY - minY };
 }
 
+function getSvgCachedRect(self, svgRoot, wAttr, hAttr) {
+  if (!self.svgSizeCache) self.svgSizeCache = new WeakMap();
+  const styleAttr = svgRoot.getAttribute('style') || '';
+  const clsAttr = typeof svgRoot.className === 'string' ? svgRoot.className : (svgRoot.getAttribute('class') || '');
+  const win = (svgRoot.ownerDocument && svgRoot.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
+  const vpKey = win ? `${win.innerWidth || 0}x${win.innerHeight || 0}` : '';
+  const key = `${wAttr}|${hAttr}|${styleAttr}|${clsAttr}|${self.sheetGen || 0}|${self._svgLayoutEpoch || 0}|${vpKey}`;
+  const cached = self.svgSizeCache.get(svgRoot);
+  if (cached && cached.key === key) return cached.rectSize;
+  const rect = svgRoot.getBoundingClientRect ? svgRoot.getBoundingClientRect() : null;
+  const rectSize = (rect && rect.width > 0 && rect.height > 0) ? { w: rect.width, h: rect.height } : null;
+  self.svgSizeCache.set(svgRoot, { key, rectSize });
+  return rectSize;
+}
+
 export const inlineSvgMethods = {
   _getSvgRenderedSize(svgRoot) {
     if (!svgRoot) return { w: 0, h: 0 };
-    // Check explicit numeric HTML width/height attributes first to avoid forcing a synchronous layout reflow!
     const wAttr = (svgRoot.getAttribute('width') || '').trim();
     const hAttr = (svgRoot.getAttribute('height') || '').trim();
     const aw = wAttr && !wAttr.endsWith('%') ? parseFloat(wAttr) : 0;
     const ah = hAttr && !hAttr.endsWith('%') ? parseFloat(hAttr) : 0;
     if (aw > 0 && ah > 0) return { w: aw, h: ah };
-    if (!this.svgSizeCache) this.svgSizeCache = new WeakMap();
-    const styleAttr = svgRoot.getAttribute('style') || '';
-    const clsAttr = typeof svgRoot.className === 'string' ? svgRoot.className : (svgRoot.getAttribute('class') || '');
-    const win = (svgRoot.ownerDocument && svgRoot.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
-    const vpKey = win ? `${win.innerWidth || 0}x${win.innerHeight || 0}` : '';
-    const key = `${wAttr}|${hAttr}|${styleAttr}|${clsAttr}|${this.sheetGen || 0}|${this._svgLayoutEpoch || 0}|${vpKey}`;
-    const cached = this.svgSizeCache.get(svgRoot);
-    if (cached && cached.key === key) return cached.size;
-    const rect = svgRoot.getBoundingClientRect ? svgRoot.getBoundingClientRect() : null;
-    let size;
-    if (rect && rect.width > 0 && rect.height > 0) {
-      size = { w: rect.width, h: rect.height };
-    } else {
-      const vb = svgRoot.viewBox && svgRoot.viewBox.baseVal;
-      size = (vb && vb.width > 0 && vb.height > 0) ? { w: vb.width, h: vb.height } : { w: 0, h: 0 };
-    }
-    this.svgSizeCache.set(svgRoot, { key, size });
-    return size;
+    const rectSize = getSvgCachedRect(this, svgRoot, wAttr, hAttr);
+    if (rectSize) return rectSize;
+    const vb = svgRoot.viewBox && svgRoot.viewBox.baseVal;
+    return (vb && vb.width > 0 && vb.height > 0) ? { w: vb.width, h: vb.height } : { w: 0, h: 0 };
   },
 
   _getSvgCoordSize(svgRoot) {
@@ -112,9 +112,7 @@ export const inlineSvgMethods = {
     const aw = wAttr && !wAttr.endsWith('%') ? parseFloat(wAttr) : 0;
     const ah = hAttr && !hAttr.endsWith('%') ? parseFloat(hAttr) : 0;
     if (aw > 0 && ah > 0) return { w: aw, h: ah };
-    const rect = svgRoot.getBoundingClientRect ? svgRoot.getBoundingClientRect() : null;
-    if (rect && rect.width > 0 && rect.height > 0) return { w: rect.width, h: rect.height };
-    return { w: 0, h: 0 };
+    return getSvgCachedRect(this, svgRoot, wAttr, hAttr) || { w: 0, h: 0 };
   },
 
   _classifySvg(svgRoot) {
@@ -144,7 +142,31 @@ export const inlineSvgMethods = {
       }
     };
 
-    const hasDiagramChild = !!svgRoot.querySelector('marker,foreignObject');
+    // Single combined DOM query replaces 4 separate querySelector/querySelectorAll passes
+    const allNodes = svgRoot.querySelectorAll('marker,foreignObject,text,image,path,rect,circle,ellipse,polygon,polyline,line');
+    let hasDiagramChild = false;
+    let hasImageChild = false;
+    let textCount = 0;
+    let hasChartShape = false;
+    let hasGeoShape = false;
+    let paintedCount = 0;
+    const shapeNodes = [];
+    for (let i = 0; i < allNodes.length; i++) {
+      const n = allNodes[i];
+      const tl = n.tagName ? n.tagName.toLowerCase() : '';
+      if (tl === 'marker' || tl === 'foreignobject') {
+        hasDiagramChild = true;
+      } else if (tl === 'text') {
+        textCount++;
+      } else if (tl === 'image') {
+        hasImageChild = true;
+      } else {
+        shapeNodes.push(n);
+        if (tl === 'path' || tl === 'line' || tl === 'polyline') hasChartShape = true;
+        if (tl === 'rect' || tl === 'line' || tl === 'polyline' || tl === 'polygon') hasGeoShape = true;
+        if (n.hasAttribute && (n.hasAttribute('fill') || n.hasAttribute('stroke'))) paintedCount++;
+      }
+    }
 
     let kind = 'icon';
     const isKnownTinyIcon = measured && w <= 64 && h <= 64 && !hasDiagramChild;
@@ -154,20 +176,8 @@ export const inlineSvgMethods = {
         (svgRoot.id || '') + ' ' +
         (svgRoot.getAttribute('aria-roledescription') || '');
       const isGraphicDoc = (svgRoot.getAttribute('role') || '').toLowerCase() === 'graphics-document';
-      const textCount = svgRoot.querySelectorAll('text').length;
       const hasDiagramHint = DIAGRAM_HINT_RE.test(hintStr);
-      const shapeNodes = svgRoot.querySelectorAll('path,rect,circle,ellipse,polygon,polyline,line');
-      let hasChartShape = false;
-      let hasGeoShape = false;
-      let paintedCount = 0;
-      for (let i = 0; i < shapeNodes.length; i++) {
-        const n = shapeNodes[i];
-        const tl = n.tagName ? n.tagName.toLowerCase() : '';
-        if (tl === 'path' || tl === 'line' || tl === 'polyline') hasChartShape = true;
-        if (tl === 'rect' || tl === 'line' || tl === 'polyline' || tl === 'polygon') hasGeoShape = true;
-        if (n.hasAttribute && (n.hasAttribute('fill') || n.hasAttribute('stroke'))) paintedCount++;
-      }
-      const hasChartMedia = !!svgRoot.querySelector('image') && hasChartShape;
+      const hasChartMedia = hasImageChild && hasChartShape;
       hasGeoShape = textCount >= 2 && hasGeoShape;
 
       if (hasDiagramChild || isGraphicDoc || textCount >= 3 ||
@@ -186,24 +196,20 @@ export const inlineSvgMethods = {
         }
       }
 
-      if (kind === 'icon') {
-        // Only check illustration (> 25 shapes + >= 5 chroma colors + w > 240 && h > 180)
-        // when the SVG actually has > 25 painted shapes (skips layout on all small UI icons!).
-        if (paintedCount > 25) {
-          ensureSize();
-          if (w > 240 && h > 180) {
-            const chromaColors = new Set();
-            for (let i = 0; i < Math.min(shapeNodes.length, 60); i++) {
-              const f = shapeNodes[i].getAttribute('fill');
-              if (!f || f === 'none' || f === 'currentColor' || f.startsWith('url(')) continue;
-              const p = parseColor(f);
-              if (p) {
-                const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
-                if (spread > 28) chromaColors.add((p[0] >> 4) + ',' + (p[1] >> 4) + ',' + (p[2] >> 4));
-                if (chromaColors.size >= 5) {
-                  kind = 'illustration';
-                  break;
-                }
+      if (kind === 'icon' && paintedCount > 25) {
+        ensureSize();
+        if (w > 240 && h > 180) {
+          const chromaColors = new Set();
+          for (let i = 0; i < Math.min(shapeNodes.length, 60); i++) {
+            const f = shapeNodes[i].getAttribute('fill');
+            if (!f || f === 'none' || f === 'currentColor' || f.startsWith('url(')) continue;
+            const p = parseColor(f);
+            if (p) {
+              const spread = Math.max(p[0], p[1], p[2]) - Math.min(p[0], p[1], p[2]);
+              if (spread > 28) chromaColors.add((p[0] >> 4) + ',' + (p[1] >> 4) + ',' + (p[2] >> 4));
+              if (chromaColors.size >= 5) {
+                kind = 'illustration';
+                break;
               }
             }
           }

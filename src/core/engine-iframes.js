@@ -44,6 +44,11 @@ export const iframeMethods = {
   },
 
   _pruneDetachedIframes() {
+    const hasPending = this.pendingIframeObservers && this.pendingIframeObservers.size > 0;
+    const hasChildren = this.childEngines && this.childEngines.size > 0;
+    if (!hasPending && !hasChildren) { this._iframesDirty = false; return; }
+    if (this._iframesDirty === false) return;
+    this._iframesDirty = false;
     for (const [f, obs] of this.pendingIframeObservers || []) {
       if (!f.isConnected || this.childEngines.has(f)) { try { obs.disconnect(); } catch {} this.pendingIframeObservers.delete(f); }
     }

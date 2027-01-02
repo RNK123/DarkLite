@@ -16,19 +16,12 @@ import /*@lazy*/ {
 } from './sheet-base-css.js';
 import /*@lazy*/ { InlineEngine } from './inline-engine.js';
 import { resolveSiteState, getCustomCssForHost } from './site-rules.js';
-import { SUPPORTS_ADOPTED, filterNonOwnedAdopted, isActiveStyleLink, updateStyleSheet, resetPendingQueues } from './engine-sheet-utils.js';
-import { curtainMethods } from './engine-curtain.js';
-import /*@lazy*/ { sheetMethods } from './engine-sheets.js';
+import { SUPPORTS_ADOPTED, isActiveStyleLink, updateStyleSheet, getHeadStyleLinks } from './engine-sheet-utils.js';
 import /*@lazy*/ { remoteMethods } from './engine-remote.js';
-import /*@lazy*/ { shadowMethods } from './engine-shadow.js';
-import { domMethods } from './engine-dom.js';
+import { attachEngineMixins } from './engine-mixins.js';
 
 const HOOK_EVENT = '__dl_hook__';
 const PROBE_TIMEOUT_MS = 800;
-
-let _sheetMixed = false;
-let _remoteMixed = false;
-let _shadowMixed = false;
 
 export class DarkLiteEngine {
   /**
@@ -612,130 +605,6 @@ export class DarkLiteEngine {
     this.metrics.deltaBytes = bytes;
   }
 
-  _teardownDynamic() {
-    if (this.batchRaf) {
-      cancelAnimationFrame(this.batchRaf);
-      this.batchRaf = 0;
-    }
-    if (this._initialShadowScanRaf) {
-      cancelAnimationFrame(this._initialShadowScanRaf);
-      this._initialShadowScanRaf = 0;
-    }
-    this._clearNoTransCleanup();
-    if (this._htmlRescanTimer) {
-      clearTimeout(this._htmlRescanTimer);
-      this._htmlRescanTimer = 0;
-    }
-    if (this._listenerAbort) {
-      try { this._listenerAbort.abort(); } catch {}
-      this._listenerAbort = typeof AbortController === 'function' ? new AbortController() : null;
-    }
-    if (this._cleanupFallbackIframeListeners) this._cleanupFallbackIframeListeners();
-    this.watchedIframes = new WeakSet();
-    this.watchedLinks = new WeakSet();
-    this._lastEarlyHintOk = null;
-    this._teardownGen++;
-    this.prefetchedVeilUrls.clear();
-    this.urgentMicrotaskQueued = false;
-    this.pendingUiIconScan = false;
-    resetPendingQueues(this, true);
-    clearTimeout(this.probeTimer);
-    this.probeTimer = 0;
-    clearTimeout(this.remoteVeilTimer);
-    this.remoteVeilTimer = 0;
-    this.pendingRemoteCount = 0;
-    const oldVeil = this.remoteVeilSheet;
-    this.remoteVeilSheet = null;
-    this._pageRevealed = false;
-    if (oldVeil && !SUPPORTS_ADOPTED && oldVeil.parentNode) {
-      oldVeil.parentNode.removeChild(oldVeil);
-    }
-
-    if (this.pendingIframeObservers && this.pendingIframeObservers.size > 0) {
-      for (const [, mo] of this.pendingIframeObservers) { try { mo.disconnect(); } catch {} }
-      this.pendingIframeObservers.clear();
-    }
-    if (this.childEngines.size > 0) {
-      for (const [, child] of this.childEngines) {
-        try { const cw = child.win; child.destroy(); if (cw) cw.__darkliteStarted = false; } catch {}
-      }
-      this.childEngines.clear();
-    }
-
-    if (this.filterSheet || this.baseSheet || this.overlaySheet || this.varSheet || oldVeil || this.orderedEntries.length > 0) {
-      const owned = this._getOwnedDocSheets();
-      if (oldVeil) owned.push(oldVeil);
-      if (owned.length > 0) this._detachDocumentSheets(owned);
-    }
-
-    // Detach shared shadow observer & all shadow root sheets
-    if (this.sharedShadowObserver) {
-      this.sharedShadowObserver.disconnect();
-      this.sharedShadowObserver = null;
-    }
-    for (const ref of this.shadowRefs) {
-      const sr = ref.deref();
-      if (!sr) continue;
-      if (SUPPORTS_ADOPTED && 'adoptedStyleSheets' in sr) {
-        this._setAdopted(sr, filterNonOwnedAdopted(sr));
-      }
-    }
-    this.metrics.shadowSheetsReused = 0;
-    this.shadowMap = new WeakMap();
-    this._shadowCount = 0;
-    this._shadowAttachCache.clear();
-    this.shadowRefs.clear();
-    this.shadowDeltaCache.clear();
-    this.shadowBaseSheet = null;
-    this.shadowFormSheet = null;
-    this._lastShadowRaw = '';
-    this._lastShadowHash = '';
-    this._lastShadowThemeHash = '';
-    this._lastShadowCacheKey = '';
-    this._lastShadowEntry = undefined;
-    this._initialDomScanned = false;
-
-    if (this.inlineEngine) {
-      if (this.inlineEngine._dotScanTimers) {
-        for (const tid of this.inlineEngine._dotScanTimers) clearTimeout(tid);
-        this.inlineEngine._dotScanTimers.clear();
-      }
-      if (this.inlineEngine._logoProbeIdleIds) {
-        const cancelIdle = typeof cancelIdleCallback === 'function' ? cancelIdleCallback : null;
-        if (cancelIdle) {
-          for (const id of this.inlineEngine._logoProbeIdleIds) cancelIdle(id);
-        }
-        this.inlineEngine._logoProbeIdleIds.clear();
-      }
-      if (this.inlineEngine._logoProbeTimerIds) {
-        for (const tid of this.inlineEngine._logoProbeTimerIds) clearTimeout(tid);
-        this.inlineEngine._logoProbeTimerIds.clear();
-      }
-      this.inlineEngine.restoreAll();
-    }
-
-    this.sheetEntries.clear();
-    this.orderedEntries = [];
-    this._hasMajorSheetSynced = false;
-    this._lastSyncMajor = false;
-    if (this.varGraph) this.varGraph.reset();
-    this.baseSheet = null;
-    this._lastBaseCss = '';
-    this._baseLayerName = '';
-    this._siteFixCss = '';
-    this._customCssForHost = '';
-    this.overlaySheet = null;
-    this.varSheet = null;
-    this._lastVarCss = undefined;
-    this._lastVarThemeKey = '';
-    this._lastVarGraphCss = '';
-    this.themeHash = '';
-    this.transformer = null;
-    this._suspendedForPrint = false;
-    this._savedInlineForPrint = false;
-    this._printSavedDataAttrs = null;
-  }
-
   disable(newStatus = 'disabled', reason = 'disabled', keepRootWatcher = false) {
     this.removeEarlyCurtain();
     this.active = false;
@@ -792,27 +661,6 @@ export class DarkLiteEngine {
     };
   }
 
-  _ensureSheetMixin() {
-    if (!_sheetMixed) {
-      _sheetMixed = true;
-      Object.assign(DarkLiteEngine.prototype, sheetMethods);
-    }
-  }
-
-  _ensureRemoteMixin() {
-    if (!_remoteMixed) {
-      _remoteMixed = true;
-      Object.assign(DarkLiteEngine.prototype, remoteMethods);
-    }
-  }
-
-  _ensureShadowMixin() {
-    if (!_shadowMixed) {
-      _shadowMixed = true;
-      Object.assign(DarkLiteEngine.prototype, shadowMethods);
-    }
-  }
-
   _hasActiveVeil() {
     return !!(this.remoteVeilSheet || ((this.curtainSheet || this.curtainEl) && !this.curtainRemoved));
   }
@@ -824,7 +672,7 @@ export class DarkLiteEngine {
   _prefetchPendingLinks() {
     if (!this.active || this.mode !== 'dynamic') return false;
     if (!this.doc || typeof this.doc.querySelectorAll !== 'function') return false;
-    const links = this.doc.querySelectorAll('link[rel~="stylesheet" i]');
+    const links = getHeadStyleLinks(this);
     let needsRemote = false;
     for (let i = 0; i < links.length; i++) {
       if (!links[i].sheet && this._isActiveStyleLink(links[i])) {
@@ -834,13 +682,13 @@ export class DarkLiteEngine {
     }
     if (!needsRemote) return false;
     this._ensureRemoteMixin();
-    return this._prefetchPendingLinks();
+    return remoteMethods._prefetchPendingLinks.call(this);
   }
 
   _refreshCachedRemoteVars() {
     if (!this._lastVarGraphCss || !this.themeHash || this.metrics.sheetsCrossOrigin === 0) return;
     this._ensureRemoteMixin();
-    return this._refreshCachedRemoteVars();
+    return remoteMethods._refreshCachedRemoteVars.call(this);
   }
 
   _emitState() {
@@ -850,46 +698,4 @@ export class DarkLiteEngine {
   }
 }
 
-// Direct prototype forwarding stubs for externally-called lazy mixin methods (zero `_*` string literals so private-prop mangler compacts all 54 names).
-Object.assign(DarkLiteEngine.prototype, curtainMethods, domMethods, {
-  _makeSheet(...a) { this._ensureSheetMixin(); return this._makeSheet(...a); },
-  _setAdopted(...a) { this._ensureSheetMixin(); return this._setAdopted(...a); },
-  _ensureOverlaySheet(...a) { this._ensureSheetMixin(); return this._ensureOverlaySheet(...a); },
-  _getOwnedDocSheets(...a) { this._ensureSheetMixin(); return this._getOwnedDocSheets(...a); },
-  _attachDocumentSheets(...a) { this._ensureSheetMixin(); return this._attachDocumentSheets(...a); },
-  _detachDocumentSheets(...a) { this._ensureSheetMixin(); return this._detachDocumentSheets(...a); },
-  _commitAdoptedOrder(...a) { this._ensureSheetMixin(); return this._commitAdoptedOrder(...a); },
-  _scheduleAdoptedCommit(...a) { this._ensureSheetMixin(); return this._scheduleAdoptedCommit(...a); },
-  _syncAllDocumentSheets(...a) { this._ensureSheetMixin(); return this._syncAllDocumentSheets(...a); },
-  _syncBaseLayerName(...a) { this._ensureSheetMixin(); return this._syncBaseLayerName(...a); },
-  _compileEntry(...a) { this._ensureSheetMixin(); return this._compileEntry(...a); },
-  _setEntryDelta(...a) { this._ensureSheetMixin(); return this._setEntryDelta(...a); },
-  _flushVarSheet(...a) { this._ensureSheetMixin(); return this._flushVarSheet(...a); },
-  _buildShadowBaseCss(...a) { this._ensureSheetMixin(); return this._buildShadowBaseCss(...a); },
-  _getShadowBaseSheet(...a) { this._ensureSheetMixin(); return this._getShadowBaseSheet(...a); },
-
-  _isCrossOriginHref(...a) { this._ensureRemoteMixin(); return this._isCrossOriginHref(...a); },
-  _setRemoteRawCache(...a) { this._ensureRemoteMixin(); return this._setRemoteRawCache(...a); },
-  _getRemoteRawCache(...a) { this._ensureRemoteMixin(); return this._getRemoteRawCache(...a); },
-  _setRemoteCompiledCache(...a) { this._ensureRemoteMixin(); return this._setRemoteCompiledCache(...a); },
-  _takeRemoteCompiled(...a) { this._ensureRemoteMixin(); return this._takeRemoteCompiled(...a); },
-  _takeRemoteCompiledRec(...a) { this._ensureRemoteMixin(); return this._takeRemoteCompiledRec(...a); },
-  _prefetchRemoteUrl(...a) { this._ensureRemoteMixin(); return this._prefetchRemoteUrl(...a); },
-  _watchStylesheetLink(...a) { this._ensureRemoteMixin(); return this._watchStylesheetLink(...a); },
-  _readStorageDeltaStore(...a) { this._ensureRemoteMixin(); return this._readStorageDeltaStore(...a); },
-  _readSessionRemoteDelta(...a) { this._ensureRemoteMixin(); return this._readSessionRemoteDelta(...a); },
-  _writeSessionRemoteDelta(...a) { this._ensureRemoteMixin(); return this._writeSessionRemoteDelta(...a); },
-  _readSessionLocalDelta(...a) { this._ensureRemoteMixin(); return this._readSessionLocalDelta(...a); },
-  _writeSessionLocalDelta(...a) { this._ensureRemoteMixin(); return this._writeSessionLocalDelta(...a); },
-  _queueCrossOriginImports(...a) { this._ensureRemoteMixin(); return this._queueCrossOriginImports(...a); },
-  _registerCachedShadowUses(...a) { this._ensureRemoteMixin(); return this._registerCachedShadowUses(...a); },
-  _compileRemoteRawIntoEntry(...a) { this._ensureRemoteMixin(); return this._compileRemoteRawIntoEntry(...a); },
-  _fetchAndCompileRemote(...a) { this._ensureRemoteMixin(); return this._fetchAndCompileRemote(...a); },
-  _fetchRemoteRaw(...a) { this._ensureRemoteMixin(); return this._fetchRemoteRaw(...a); },
-
-  _buildShadowLeanBaseCss(...a) { this._ensureShadowMixin(); return this._buildShadowLeanBaseCss(...a); },
-  _buildShadowFormCss(...a) { this._ensureShadowMixin(); return this._buildShadowFormCss(...a); },
-  _scanShadowSubtree(...a) { this._ensureShadowMixin(); return this._scanShadowSubtree(...a); },
-  _ensureSharedShadowObserver(...a) { this._ensureShadowMixin(); return this._ensureSharedShadowObserver(...a); },
-  _processShadowRoot(...a) { this._ensureShadowMixin(); return this._processShadowRoot(...a); },
-});
+attachEngineMixins(DarkLiteEngine);

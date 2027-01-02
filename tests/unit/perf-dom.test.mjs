@@ -260,9 +260,11 @@ describe('Phase 2 DOM / Inline Engine / Observer performance optimizations', () 
 
   it('DarkLiteEngine lazy-loads engine-remote and engine-shadow on demand with zero eager imports', () => {
     const engineSrc = fs.readFileSync(new URL('../../src/core/engine.js', import.meta.url), 'utf8');
+    const mixinsSrc = fs.readFileSync(new URL('../../src/core/engine-mixins.js', import.meta.url), 'utf8');
     const domSrc = fs.readFileSync(new URL('../../src/core/engine-dom.js', import.meta.url), 'utf8');
     assert.match(engineSrc, /import\s+\/\*@lazy\*\/\s+\{\s*remoteMethods\s*\}\s+from\s+'\.\/engine-remote\.js'/);
-    assert.match(engineSrc, /import\s+\/\*@lazy\*\/\s+\{\s*shadowMethods\s*\}\s+from\s+'\.\/engine-shadow\.js'/);
+    assert.match(mixinsSrc, /import\s+\/\*@lazy\*\/\s+\{\s*shadowMethods\s*\}\s+from\s+'\.\/engine-shadow\.js'/);
+    assert.ok(!engineSrc.includes("from './engine-shadow.js'"), 'engine.js must not eagerly import engine-shadow.js');
     assert.ok(!domSrc.includes("from './engine-shadow.js'"), 'engine-dom.js must not eagerly import engine-shadow.js');
 
     const doc = {
@@ -626,9 +628,13 @@ describe('Round 2 DOM / Shadow / Inline / Lazy-Sheets optimizations', () => {
 
   it('DarkLiteEngine lazy-loads engine-sheets/remote/shadow via direct mangler-safe stubs with ...args forwarding', () => {
     const engineSrc = fs.readFileSync(new URL('../../src/core/engine.js', import.meta.url), 'utf8');
-    assert.match(engineSrc, /import\s+\/\*@lazy\*\/\s+\{\s*sheetMethods\s*\}\s+from\s+'\.\/engine-sheets\.js'/);
+    const mixinsSrc = fs.readFileSync(new URL('../../src/core/engine-mixins.js', import.meta.url), 'utf8');
+    assert.match(mixinsSrc, /import\s+\/\*@lazy\*\/\s+\{\s*sheetMethods\s*\}\s+from\s+'\.\/engine-sheets\.js'/);
+    assert.ok(!engineSrc.includes("from './engine-sheets.js'"), 'engine.js must not eagerly import engine-sheets.js');
     assert.doesNotMatch(engineSrc, /function\s+installLazyStubs\(/, 'must not use string-array installLazyStubs (breaks private-prop mangling)');
+    assert.doesNotMatch(mixinsSrc, /function\s+installLazyStubs\(/, 'must not use string-array installLazyStubs (breaks private-prop mangling)');
     assert.doesNotMatch(engineSrc, /'_makeSheet'|'_commitAdoptedOrder'|'_processShadowRoot'/, 'lazy stubs must not put _* names in string literals');
+    assert.doesNotMatch(mixinsSrc, /'_makeSheet'|'_commitAdoptedOrder'|'_processShadowRoot'/, 'lazy stubs must not put _* names in string literals');
 
     // Every externally-called lazy mixin entry point must exist on DarkLiteEngine.prototype before mixins load
     for (const k of [

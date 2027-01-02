@@ -147,6 +147,15 @@ export const shadowMethods = {
               }
             }
           }
+          if (m.removedNodes && m.removedNodes.length > 0) {
+            for (let j = 0; j < m.removedNodes.length; j++) {
+              const n = m.removedNodes[j];
+              if (n.nodeType === 1 && (n.tagName === 'IFRAME' || n.childElementCount > 0 || n.shadowRoot)) {
+                this._iframesDirty = true;
+                break;
+              }
+            }
+          }
         } else if (m.type === 'characterData') {
           const parent = m.target && m.target.parentNode;
           if (parent && (parent.tagName === 'STYLE' || parent.tagName === 'style')) {

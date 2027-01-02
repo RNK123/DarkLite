@@ -235,9 +235,15 @@ export const domMethods = {
             }
             continue;
           }
-          if (m.attributeName === 'style' && this.inlineEngine.isSelfStyleMutation(el)) continue;
-          if (m.attributeName === 'style') this.inlineEngine.markExternalStyleMutation(el);
-          if (m.attributeName === 'style' || m.attributeName === 'bgcolor' || m.attributeName === 'color' || m.attributeName === 'fill' || m.attributeName === 'stroke') {
+          if (m.attributeName === 'style') {
+            const ie = this.inlineEngine;
+            const curStyle = el.getAttribute('style') || '';
+            const saved = ie.lastStyleAttr && ie.lastStyleAttr.get(el);
+            if (saved !== undefined && curStyle === saved) continue;
+            if (!curStyle && saved === undefined && !(ie.origStyles && ie.origStyles.has(el))) continue;
+            ie.markExternalStyleMutation(el);
+            this._enqueueAttrNode(el);
+          } else if (m.attributeName === 'bgcolor' || m.attributeName === 'color' || m.attributeName === 'fill' || m.attributeName === 'stroke') {
             this._enqueueAttrNode(el);
           } else if (m.attributeName === 'href' && el.tagName === 'image' && el.namespaceURI === 'http://www.w3.org/2000/svg') {
             if (this.inlineEngine.probedImgs) this.inlineEngine.probedImgs.delete(el);
@@ -481,7 +487,7 @@ export const domMethods = {
             const n = m.removedNodes[j];
             if (n.nodeType === 1 && !n.__dlOwned && n.id !== CURTAIN_ID) {
               if (n.tagName === 'STYLE' || n.tagName === 'LINK') this.pendingSheetSync = true;
-              else if (n.tagName === 'IFRAME' || n.childElementCount > 0) this._iframesDirty = true;
+              else if (n.tagName === 'IFRAME' || n.childElementCount > 0 || n.shadowRoot) this._iframesDirty = true;
             }
           }
           if (m.removedNodes.length > 0) sawRemoved = true;

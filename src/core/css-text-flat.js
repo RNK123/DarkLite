@@ -10,7 +10,7 @@ export const DF_FILL = 32, DF_BORDER_SIDE = 64, DF_BORDER_FULL = 128, DF_BORDER_
 export const DF_COLOR_SCHEME = 2048, DF_URL = 4096, DF_BLEND = 8192, DF_BG_IMG = 16384;
 
 export const COLOR_JUMP_SRC = '(?:[{;]\\s*)(?:color(?:-scheme)?\\s*:|background(?:-color|-image|-clip|-blend-mode)?\\s*:|border-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?(?:-color)?\\s*:|border(?:-color|-image-source)?\\s*:|box-shadow\\s*:|text-shadow\\s*:|outline(?:-color)?\\s*:|fill\\s*:|stroke\\s*:|paint-order\\s*:|column-rule(?:-color)?\\s*:|text-decoration(?:-color)?\\s*:|text-emphasis(?:-color)?\\s*:|scrollbar-color\\s*:|caret-color\\s*:|accent-color\\s*:|stop-color\\s*:|flood-color\\s*:|lighting-color\\s*:|mask(?:-image)?\\s*:|mix-blend-mode\\s*:|-webkit-(?:text-fill-color|text-stroke|text-stroke-color|box-shadow|tap-highlight-color|background-clip|mask|mask-image)\\s*:|--)';
-const DIM_DECL_SRC = '(?:^|[;{\\s])(width|height)\\s*:\\s*([+-]?(?:\\d+\\.?\\d*|\\.\\d+))(px|rem|em|vw|vh|%)?\\s*(?:;|!important|\\s|$)';
+const DIM_DECL_RE = /(?:^|[;{\s])(width|height)\s*:\s*([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|em|vw|vh|%)?\s*(?:;|!important|\s|$)/gi;
 
 export const SCAN_PROP = new Map();
 export const CANON_PROP = new Map();
@@ -121,16 +121,18 @@ export function hasDimKeyword(css, start, end) {
   return H !== -1 && H < end;
 }
 
+const _geomZero = { w: false, h: false };
 export function extractGeometryFlags(rawBody) {
   let flags = 0;
-  const zero = { w: false, h: false };
-  const re = new RegExp(DIM_DECL_SRC, 'gi');
+  _geomZero.w = false;
+  _geomZero.h = false;
+  DIM_DECL_RE.lastIndex = 0;
   let m;
-  while ((m = re.exec(rawBody)) !== null) {
+  while ((m = DIM_DECL_RE.exec(rawBody)) !== null) {
     const isW = m[1].charCodeAt(0) === 119 || m[1].charCodeAt(0) === 87;
-    flags |= parseDimFlag(m[2] + (m[3] || ''), isW, zero);
+    flags |= parseDimFlag(m[2] + (m[3] || ''), isW, _geomZero);
   }
-  if (zero.w && zero.h) flags |= 1;
+  if (_geomZero.w && _geomZero.h) flags |= 1;
   return flags;
 }
 
@@ -269,18 +271,27 @@ export function hasColorPropFast(css, start, end) {
       else if (c0 === 97) hit = c1 === 99;
       else if (c0 === 108) hit = c1 === 105 && (css.charCodeAt(pos + 2) | 32) === 103;
     }
-    const semi = css.indexOf(';', pos);
-    const declEnd = (semi === -1 || semi >= end) ? end : semi;
     if (hit) {
-      const colon = css.indexOf(':', pos);
-      if (colon !== -1 && colon < declEnd) {
+      let colon = -1, declEnd = end;
+      for (let p = pos + 2; p < end; p++) {
+        const ch = css.charCodeAt(p);
+        if (ch === 58) { colon = p; break; }
+        if (ch === 59) { declEnd = p; break; }
+      }
+      if (colon !== -1) {
         let pe = colon;
         while (pe > pos && css.charCodeAt(pe - 1) <= 32) pe--;
         if ((raw0 === 45 && raw1 === 45) || maybeScanProp(css, pos, pe)) return true;
+        declEnd = css.indexOf(';', colon + 1);
+        if (declEnd === -1 || declEnd >= end) return false;
       }
+      if (declEnd >= end) return false;
+      pos = declEnd + 1;
+      continue;
     }
-    if (declEnd >= end) return false;
-    pos = declEnd + 1;
+    const semi = css.indexOf(';', pos);
+    if (semi === -1 || semi >= end) return false;
+    pos = semi + 1;
   }
   return false;
 }

@@ -7,9 +7,14 @@ const UNSAFE_COALESCE_RE =
   /::?-(?:webkit|moz|ms|o)-|::(?:part|slotted)\(|:has\(|:host-context\(|:-internal-|:state\(|:popover-open\b|:open\b|::(?!(?:before|after|first-line|first-letter|selection)(?:$|[^a-z0-9_-]))/i;
 
 export function isUnsafeCoalesceSelector(sel) {
-  if (!sel || sel.indexOf('{') !== -1 || sel.indexOf('}') !== -1) return true;
-  if (sel.indexOf(':') === -1) return false;
-  return UNSAFE_COALESCE_RE.test(sel);
+  if (!sel) return true;
+  let hasColon = false;
+  for (let i = 0, n = sel.length; i < n; i++) {
+    const ch = sel.charCodeAt(i);
+    if (ch === 123 || ch === 125) return true;
+    if (ch === 58) hasColon = true;
+  }
+  return hasColon ? UNSAFE_COALESCE_RE.test(sel) : false;
 }
 
 export function createRuleCoalescer(targetOut) {

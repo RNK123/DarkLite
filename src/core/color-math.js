@@ -11,7 +11,7 @@ import {
   contrastRatio,
   formatCssColor,
 } from './color-parse.js';
-import { rgb255ToOklab } from './color-parse-helpers.js';
+import { rgb255ToOklab, rgb255ToOklabInto, _okL, _okA, _okB } from './color-parse-helpers.js';
 
 export { relativeLuminance, contrastRatio, formatCssColor, rgb255ToOklab };
 
@@ -233,8 +233,8 @@ export class ThemeTransformer {
     if (oklabHit !== undefined) {
       L = oklabHit[0]; oa = oklabHit[1]; ob = oklabHit[2]; C = oklabHit[3];
     } else {
-      const lab = rgb255ToOklab(r, g, b);
-      L = lab[0]; oa = lab[1]; ob = lab[2];
+      rgb255ToOklabInto(r, g, b);
+      L = _okL; oa = _okA; ob = _okB;
       C = Math.sqrt(oa * oa + ob * ob);
       if (isIntRgb) {
         if (_oklabCache.size >= OKLAB_CACHE_MAX) _oklabCache.clear();

@@ -26,12 +26,12 @@ export {
 const SKIP_AT_BLOCKS = new Set(['font-face', 'page', 'counter-style', 'font-feature-values', 'font-palette-values', 'position-try', 'view-transition']);
 const KEYFRAMES_AT_BLOCKS = new Set(['keyframes', '-webkit-keyframes', '-moz-keyframes']);
 const WRAP_AT_BLOCKS = new Set(['media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'document', '-moz-document']);
+const COLOR_JUMP_RE = new RegExp(COLOR_JUMP_SRC, 'gi');
 
 export function scanCssText(css, streamHooks = null) {
   const imports = [];
   const layerStatements = [];
   const n = css.length;
-  const colorJumpRe = new RegExp(COLOR_JUMP_SRC, 'gi');
   const isLarge = !streamHooks && n >= 16384;
   const valIntern = isLarge ? new Map() : null;
   const flatVal = (s) => {
@@ -58,8 +58,8 @@ export function scanCssText(css, streamHooks = null) {
 
   function peekColorHit(from) {
     if (nextCol < from) {
-      colorJumpRe.lastIndex = from;
-      const m = colorJumpRe.exec(css);
+      COLOR_JUMP_RE.lastIndex = from;
+      const m = COLOR_JUMP_RE.exec(css);
       nextCol = m ? m.index : n;
     }
     return nextCol;
@@ -239,6 +239,7 @@ export function scanCssText(css, streamHooks = null) {
       if (nextQ2 < i) { const p = css.indexOf("'", i); nextQ2 = p === -1 ? n : p; }
       const segEnd = Math.min(end, nextAt, nextCm, nextQ1, nextQ2);
       let nextO = -1;
+      let nextSemi = -1;
       while (i < segEnd) {
         while (i < segEnd && (css.charCodeAt(i) <= 32 || css.charCodeAt(i) === 59 || css.charCodeAt(i) === 125)) i++;
         if (i >= segEnd) break;
@@ -247,8 +248,8 @@ export function scanCssText(css, streamHooks = null) {
         const close = css.indexOf('}', i);
         if (close === -1 || close >= segEnd || (close > i && css.charCodeAt(close - 1) === 92)) break;
         if (close < brace) { nextO = brace; i = close + 1; continue; }
-        const semi = css.indexOf(';', i);
-        if (semi !== -1 && semi < brace) { if (semi > i && css.charCodeAt(semi - 1) === 92) break; nextO = brace; i = semi + 1; continue; }
+        const semi = nextSemi >= i ? nextSemi : (nextSemi = css.indexOf(';', i), nextSemi === -1 ? n : nextSemi);
+        if (semi < brace) { if (semi > i && css.charCodeAt(semi - 1) === 92) break; nextO = brace; i = semi + 1; continue; }
         const no = css.indexOf('{', brace + 1);
         nextO = no === -1 ? n : no;
         if (nextO < close) break;

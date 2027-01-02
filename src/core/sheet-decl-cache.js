@@ -1,15 +1,34 @@
 // Declaration cache sentinel replay & seen-property tracking extracted from sheet-decl.js.
 
-const SEEN_KEYS = ['bg', 'bgImg', 'shadow', 'border', 'textShadow', 'fill', 'stroke', 'bgUrl', 'bgImgNone', 'borderImg'];
-
 export function readSeenMask(seen) {
   let m = 0;
-  for (let i = 0; i < 10; i++) if (seen[SEEN_KEYS[i]]) m |= 1 << i;
+  if (seen.bg) m |= 1;
+  if (seen.bgImg) m |= 2;
+  if (seen.shadow) m |= 4;
+  if (seen.border) m |= 8;
+  if (seen.textShadow) m |= 16;
+  if (seen.fill) m |= 32;
+  if (seen.stroke) m |= 64;
+  if (seen.bgUrl) m |= 128;
+  if (seen.bgImgNone) m |= 256;
+  if (seen.borderImg) m |= 512;
   return m;
 }
 
 export function applySeenMask(seen, m) {
-  for (let i = 0; i < 10; i++) if (m & (1 << i)) seen[SEEN_KEYS[i]] = true;
+  if (m & 1) seen.bg = true;
+  if (m & 2) seen.bgImg = true;
+  if (m & 4) seen.shadow = true;
+  if (m & 8) seen.border = true;
+  if (m & 16) seen.textShadow = true;
+  if (m & 32) seen.fill = true;
+  if (m & 64) seen.stroke = true;
+  if (m & 128) seen.bgUrl = true;
+  if (m & 256) seen.bgImgNone = true;
+  if (m & 512) seen.borderImg = true;
+  if (seen.bg && seen.bgImg && seen.bgImgNone && seen.shadow && seen.border && seen.borderImg && seen.textShadow && seen.fill && seen.stroke) {
+    seen._all = true;
+  }
 }
 
 export function shouldSuppressReset(prop, lv, seen) {

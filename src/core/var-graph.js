@@ -221,12 +221,15 @@ export class VarGraph {
 
   addUse(varName, role) {
     if (isShadowVar(varName)) return;
-    const prevDirect = this._directRoles.get(varName) || 0;
-    if ((prevDirect & role) !== role) {
-      this._directRoles.set(varName, prevDirect | role);
-    }
     const prev = this.roles.get(varName) || 0;
-    if ((prev & role) === role) return;
+    if (!this._propagated && (prev & role) === role) return;
+    if (this._propagated) {
+      const prevDirect = this._directRoles.get(varName) || 0;
+      if ((prevDirect & role) !== role) this._directRoles.set(varName, prevDirect | role);
+      if ((prev & role) === role) return;
+    } else {
+      this._directRoles.set(varName, prev | role);
+    }
     this.roles.set(varName, prev | role);
     this.dirty = true;
     this._propagated = false;

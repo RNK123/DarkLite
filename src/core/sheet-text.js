@@ -548,6 +548,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       activeCapUses.push(vn, vr);
       if (onVarUse) onVarUse(vn, vr);
     };
+    let lastAppliedMask = 0;
     const streamHooks = {
       skipForcedColors: !(opts && opts.forcedColors),
       scopeAttr: opts && opts.scopeAttr,
@@ -579,14 +580,19 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             if (noCmInSel) while (se > selStart && css.charCodeAt(se - 1) <= 32) se--;
             const sel = noCmInSel ? css.slice(selStart, se) : stripInlineComments(css.slice(selStart, selEnd)).trim();
             if (!sel) return '';
-            if (canReuseCachedBody(hit, sel, seen, borderedTokens)) {
+            if ((!hit.as && !hit.sv && !hit.gf && !hit.bg && !hit.nc) || canReuseCachedBody(hit, sel, seen, borderedTokens)) {
               stats.totalRules++;
-              if (hit.u && onVarUse) {
-                for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
+              const u = hit.u;
+              if (u && onVarUse) {
+                for (let k = 0, ul = u.length; k < ul; k += 2) onVarUse(u[k], u[k + 1]);
               }
-              if (hit.m && !seen._all) applySeenMask(seen, hit.m);
+              const hm = hit.m;
+              if (hm && !seen._all && hm !== lastAppliedMask) {
+                applySeenMask(seen, hm);
+                lastAppliedMask = hm;
+              }
               stats.rewrittenRules++;
-              recordPlanRule(rawBody, sel);
+              if (planActive) recordPlanRule(rawBody, sel);
               streamHooks._sel = sel;
               streamHooks._body = hit.b;
               return '';

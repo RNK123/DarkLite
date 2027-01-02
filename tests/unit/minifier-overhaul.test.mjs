@@ -76,9 +76,11 @@ test('early-curtain.js: extracted standalone module-free file parses cleanly', (
 });
 
 test('compactJs: strips parens on normal lazy refs and keeps parens after new', () => {
-  const lazyMap = new Map([['fn', '$a().x'], ['Ctor', '$b().y']]);
-  assert.equal(compactJs('fn(1)', { lazyMap }), '$a().x(1)');
-  assert.equal(compactJs('new Ctor(1)', { lazyMap }), 'new($b().y)(1)');
+  const lazyMap = new Map([['fn', 'Ma().x'], ['Ctor', 'Mb().y']]);
+  assert.equal(compactJs('fn(1)', { lazyMap }), 'Ma().x(1)');
+  assert.equal(compactJs('return fn(1)', { lazyMap }), 'return Ma().x(1)');
+  assert.equal(compactJs('fn instanceof Ctor', { lazyMap }), 'Ma().x instanceof Mb().y');
+  assert.equal(compactJs('new Ctor(1)', { lazyMap }), 'new(Mb().y)(1)');
 });
 
 test('compactJs: omits redundant newline between restricted keyword and closing brace', () => {
@@ -102,4 +104,13 @@ test('build.mjs: module IDs never use $ prefix and declarations avoid TDZ let', 
     buildSrc.includes('() => `const{${binds}}=${access};`'),
     'replace() must use a function replacer so $ patterns are never interpreted',
   );
+});
+
+test('compactJs: merges consecutive let/const statements safely', () => {
+  assert.equal(compactJs('const a=1;const b=2;let c=a+b;'), 'let a=1,b=2,c=a+b;');
+  assert.equal(compactJs('const{a}=x;const[b]=y;'), 'let{a}=x,[b]=y;');
+  assert.equal(compactJs('let a=1;{let b=2;}'), 'let a=1;{let b=2}');
+  assert.equal(compactJs('for(let i=0;i<3;i++){let x=i;let y=x*2;}'), 'for(let i=0;i<3;i++){let x=i,y=x*2}');
+  const out = compactJs('const fn=()=>{const a=1;const b=2;return a+b;};const r=fn();r');
+  assert.equal(vm.runInNewContext(out), 3);
 });

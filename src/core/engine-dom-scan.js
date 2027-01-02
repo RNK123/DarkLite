@@ -1,7 +1,7 @@
 // Extracted initial DOM scan, shadow-root time-sliced scan, queue helpers,
 // MAIN-world hook dispatch, and pending flush attached to DarkLiteEngine.prototype via engine-dom.js.
 
-import { resetPendingQueues } from './engine-sheet-utils.js';
+import { resetPendingQueues, acquireAdoptedLock, releaseAdoptedLock } from './engine-sheet-utils.js';
 import { NON_SHADOW_TAGS } from './engine-dom-constants.js';
 
 export const domScanMethods = {
@@ -69,37 +69,47 @@ export const domScanMethods = {
       const total = all.length;
       if (total > 0) {
         if (total <= 256) {
-          for (let i = 0; i < total; i++) {
-            const el = all[i];
-            if (el && !NON_SHADOW_TAGS.has(el.tagName)) {
-              const sr = el.shadowRoot;
-              if (sr) this._processShadowRoot(sr);
-            }
-          }
-        } else {
-          const scanChunk = (startIdx, budgetMs) => {
-            let end = startIdx > 0 ? performance.now() + budgetMs : 0;
-            const curLen = all.length;
-            for (let i = startIdx; i < curLen; i++) {
-              if (i > startIdx && (i & 255) === 0) {
-                const now = performance.now();
-                if (!end) end = now + budgetMs;
-                else if (now >= end) {
-                  const nextIdx = i;
-                  const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
-                  this._initialShadowScanRaf = schedule(() => {
-                    this._initialShadowScanRaf = 0;
-                    if (!this.active || this.mode !== 'dynamic') return;
-                    scanChunk(nextIdx, 4.0);
-                  });
-                  return;
-                }
-              }
+          acquireAdoptedLock(this.doc);
+          try {
+            for (let i = 0; i < total; i++) {
               const el = all[i];
               if (el && !NON_SHADOW_TAGS.has(el.tagName)) {
                 const sr = el.shadowRoot;
                 if (sr) this._processShadowRoot(sr);
               }
+            }
+          } finally {
+            releaseAdoptedLock(this.doc);
+          }
+        } else {
+          const scanChunk = (startIdx, budgetMs) => {
+            let end = startIdx > 0 ? performance.now() + budgetMs : 0;
+            const curLen = all.length;
+            acquireAdoptedLock(this.doc);
+            try {
+              for (let i = startIdx; i < curLen; i++) {
+                if (i > startIdx && (i & 255) === 0) {
+                  const now = performance.now();
+                  if (!end) end = now + budgetMs;
+                  else if (now >= end) {
+                    const nextIdx = i;
+                    const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+                    this._initialShadowScanRaf = schedule(() => {
+                      this._initialShadowScanRaf = 0;
+                      if (!this.active || this.mode !== 'dynamic') return;
+                      scanChunk(nextIdx, 4.0);
+                    });
+                    return;
+                  }
+                }
+                const el = all[i];
+                if (el && !NON_SHADOW_TAGS.has(el.tagName)) {
+                  const sr = el.shadowRoot;
+                  if (sr) this._processShadowRoot(sr);
+                }
+              }
+            } finally {
+              releaseAdoptedLock(this.doc);
             }
           };
           scanChunk(0, 2.0);
@@ -244,16 +254,21 @@ export const domScanMethods = {
       if (this._pendingShadowSet) this._pendingShadowSet.clear();
       processedShadowRoots = new Set();
       const srBudgetEnd = isUrgent ? performance.now() + 2.5 : Infinity;
-      for (let i = 0; i < unique.length; i++) {
-        if (i === 0 || performance.now() < srBudgetEnd) {
-          const sr = unique[i];
-          processedShadowRoots.add(sr);
-          this._processShadowRoot(sr);
-        } else {
-          for (let j = i; j < unique.length; j++) this._enqueueShadowRoot(unique[j]);
-          this._scheduleBatch();
-          break;
+      acquireAdoptedLock(this.doc);
+      try {
+        for (let i = 0; i < unique.length; i++) {
+          if (i === 0 || performance.now() < srBudgetEnd) {
+            const sr = unique[i];
+            processedShadowRoots.add(sr);
+            this._processShadowRoot(sr);
+          } else {
+            for (let j = i; j < unique.length; j++) this._enqueueShadowRoot(unique[j]);
+            this._scheduleBatch();
+            break;
+          }
         }
+      } finally {
+        releaseAdoptedLock(this.doc);
       }
     }
 

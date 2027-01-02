@@ -54,6 +54,9 @@ function extractFirstLayerFromRules(rules) {
  * such as Tailwind v4 `@layer properties { ... }`.
  */
 export function resolveEarliestLayerName(opts = {}) {
+  // Fast exit: when full raw CSS text is supplied and contains no `@layer`, avoid walking
+  // thousands of C++ CSSStyleRule wrappers via CSSOM (`rules[i]`).
+  if (opts.rawCss && opts.rawCss.indexOf('@layer') === -1) return '';
   const fromRules = extractFirstLayerFromRules(opts.rules);
   if (fromRules) return fromRules;
   if (opts.rawCss) {

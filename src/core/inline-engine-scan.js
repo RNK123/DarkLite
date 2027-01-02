@@ -134,7 +134,7 @@ export const inlineScanMethods = {
       }
 
       let inCoveredRoot = false;
-      if (processedRoots) {
+      if (processedRoots && processedRoots.size > 0) {
         let p = el.parentElement;
         while (p) { if (processedRoots.has(p)) { inCoveredRoot = true; break; } p = p.parentElement; }
       }

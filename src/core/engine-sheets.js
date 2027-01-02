@@ -134,7 +134,8 @@ export const sheetMethods = {
           appendRuleCount: 0,
           scopeAttr: '',
           importSheets: [],
-          firstLayer: '',
+          firstLayer: reused && reused.firstLayer !== undefined ? reused.firstLayer : '',
+          _reusedFirstLayer: reused ? reused.firstLayer : undefined,
           crossOrigin: false,
           cached: false,
           stats: { totalRules: 0, rewrittenRules: 0, skippedRules: 0 },
@@ -344,7 +345,9 @@ export const sheetMethods = {
           entry.cached = true;
           const st = cachedLocal.st || [0, 0, 0];
           entry.stats = { totalRules: st[0], rewrittenRules: st[1], skippedRules: st[2] };
-          entry.firstLayer = resolveEarliestLayerName({ rules, compiledCss: cachedLocal.css }) || cachedLocal.fl || '';
+          entry.firstLayer = cachedLocal.fl !== undefined
+            ? cachedLocal.fl
+            : resolveEarliestLayerName({ rules, compiledCss: cachedLocal.css });
           entry.cssBytes = cachedLocal.css.length;
           entry.css = (this.useAdopted && cachedLocal.css.length > 16384) ? '' : cachedLocal.css;
           this._setEntryDelta(entry, cachedLocal.css, 's');
@@ -433,11 +436,15 @@ export const sheetMethods = {
       entry.crossOrigin = false;
       entry.cached = false;
       entry.stats = res.stats;
-      entry.firstLayer = resolveEarliestLayerName({
-        rules,
-        rawCss: usedRawText,
-        compiledCss: res.css,
-      });
+      if (usedText && !styleTextChanged && !usedRawText && entry._reusedFirstLayer !== undefined) {
+        entry.firstLayer = entry._reusedFirstLayer;
+      } else {
+        entry.firstLayer = resolveEarliestLayerName({
+          rules,
+          rawCss: usedRawText,
+          compiledCss: res.css,
+        });
+      }
       entry.cssBytes = res.css.length;
       // Avoid retaining huge delta CSS strings in JS heap when Constructable Stylesheets + appendSheet handle incremental inserts
       entry.css = (this.useAdopted && res.css.length > 16384) ? '' : res.css;

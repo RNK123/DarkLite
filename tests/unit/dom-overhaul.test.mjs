@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { getHeadStyleLinks } from '../../src/core/engine-sheet-utils.js';
+import { resolveEarliestLayerName } from '../../src/core/engine-sheets-collect.js';
 import { analyzeMonochromeSvgText } from '../../src/core/inline-logo-svg-analysis.js';
 import { inlineSvgMethods } from '../../src/core/inline-svg.js';
 import { iframeMethods } from '../../src/core/engine-iframes.js';
@@ -116,6 +117,19 @@ test('scanUiIcons shares visited Set with _scanFormCheckControls', () => {
   ctx.scanUiIcons(formEl);
   assert.equal(formChecks, 1);
   assert.equal(chromeChecks, 0);
+});
+
+test('resolveEarliestLayerName skips CSSOM rule walk when rawCss has no @layer', () => {
+  let ruleAccessed = false;
+  const rules = new Proxy([{ type: 1 }], {
+    get(target, prop) {
+      if (prop === '0') ruleAccessed = true;
+      return Reflect.get(target, prop);
+    },
+  });
+  const layer = resolveEarliestLayerName({ rules, rawCss: '.a{color:red}', compiledCss: '' });
+  assert.equal(layer, '');
+  assert.equal(ruleAccessed, false);
 });
 
 test('attachEngineMixins installs non-recursive forwarding stubs', () => {

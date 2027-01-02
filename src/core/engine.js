@@ -16,7 +16,7 @@ import /*@lazy*/ {
 } from './sheet-base-css.js';
 import /*@lazy*/ { InlineEngine } from './inline-engine.js';
 import { resolveSiteState, getCustomCssForHost } from './site-rules.js';
-import { SUPPORTS_ADOPTED, isActiveStyleLink, updateStyleSheet, getHeadStyleLinks } from './engine-sheet-utils.js';
+import { SUPPORTS_ADOPTED, isActiveStyleLink, updateStyleSheet, getHeadStyleLinks, acquireAdoptedLock, releaseAdoptedLock } from './engine-sheet-utils.js';
 import /*@lazy*/ { remoteMethods } from './engine-remote.js';
 import { attachEngineMixins } from './engine-mixins.js';
 
@@ -321,6 +321,7 @@ export class DarkLiteEngine {
             ruleCount: entry.ruleCount,
             baseRuleCount: entry._baseRuleCount,
             rethemePlan: entry._rethemePlan || null,
+            firstLayer: entry.firstLayer,
           });
         }
       }
@@ -419,10 +420,15 @@ export class DarkLiteEngine {
 
     // Re-theme ONLY previously-known shadow roots (skip redundant element walks since inlineEngine.retheme() already updated them!)
     if (prevShadowRefs) {
-      for (let i = 0; i < prevShadowRefs.length; i++) {
-        const sr = prevShadowRefs[i].deref();
-        if (sr) this._processShadowRoot(sr, true, isRetheme);
-        else this.shadowRefs.delete(prevShadowRefs[i]);
+      acquireAdoptedLock(this.doc);
+      try {
+        for (let i = 0; i < prevShadowRefs.length; i++) {
+          const sr = prevShadowRefs[i].deref();
+          if (sr) this._processShadowRoot(sr, true, isRetheme);
+          else this.shadowRefs.delete(prevShadowRefs[i]);
+        }
+      } finally {
+        releaseAdoptedLock(this.doc);
       }
     }
 

@@ -101,7 +101,7 @@ export function compactJs(src, transformOpts = null) {
         const isObjKey = pk < tokens.length && tokens[pk].t === ':' && lastTok !== '?';
         if (!isObjKey) {
           const ref = lazyMap.get(tk.t);
-          emit(lastTok === 'new' ? `(${ref})` : ref, 'p');
+          emit(lastTok === 'new' ? `(${ref})` : ref, lastTok === 'new' ? 'p' : 'id');
           continue;
         }
       }

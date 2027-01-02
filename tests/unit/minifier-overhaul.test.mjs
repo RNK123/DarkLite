@@ -76,9 +76,11 @@ test('early-curtain.js: extracted standalone module-free file parses cleanly', (
 });
 
 test('compactJs: strips parens on normal lazy refs and keeps parens after new', () => {
-  const lazyMap = new Map([['fn', '$a().x'], ['Ctor', '$b().y']]);
-  assert.equal(compactJs('fn(1)', { lazyMap }), '$a().x(1)');
-  assert.equal(compactJs('new Ctor(1)', { lazyMap }), 'new($b().y)(1)');
+  const lazyMap = new Map([['fn', 'Ma().x'], ['Ctor', 'Mb().y']]);
+  assert.equal(compactJs('fn(1)', { lazyMap }), 'Ma().x(1)');
+  assert.equal(compactJs('return fn(1)', { lazyMap }), 'return Ma().x(1)');
+  assert.equal(compactJs('fn instanceof Ctor', { lazyMap }), 'Ma().x instanceof Mb().y');
+  assert.equal(compactJs('new Ctor(1)', { lazyMap }), 'new(Mb().y)(1)');
 });
 
 test('compactJs: omits redundant newline between restricted keyword and closing brace', () => {

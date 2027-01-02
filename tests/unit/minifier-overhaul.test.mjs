@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { minify, mangleModuleBody, manglePrivateProps, tokenize } from '../../scripts/minify-mangle.mjs';
+import { compactJs } from '../../scripts/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -72,4 +73,22 @@ test('early-curtain.js: extracted standalone module-free file parses cleanly', (
   const src = fs.readFileSync(filePath, 'utf8');
   assert.ok(!/^\s*(?:import|export)\s/m.test(src), 'early-curtain.js must be module-free');
   assert.doesNotThrow(() => new vm.Script(src, { filename: filePath }));
+});
+
+test('compactJs: strips parens on normal lazy refs and keeps parens after new', () => {
+  const lazyMap = new Map([['fn', '$a().x'], ['Ctor', '$b().y']]);
+  assert.equal(compactJs('fn(1)', { lazyMap }), '$a().x(1)');
+  assert.equal(compactJs('new Ctor(1)', { lazyMap }), 'new($b().y)(1)');
+});
+
+test('compactJs: omits redundant newline between restricted keyword and closing brace', () => {
+  const out = compactJs('for(let i=0;i<2;i++){continue\n}');
+  assert.equal(out, 'for(let i=0;i<2;i++){continue}');
+  assert.doesNotThrow(() => new vm.Script(out));
+});
+
+test('compactJs: omits redundant newline between + and string literal', () => {
+  const out = compactJs("const s = 'a' +\n'b';");
+  assert.equal(out, "let s='a'+'b';");
+  assert.doesNotThrow(() => new vm.Script(out));
 });

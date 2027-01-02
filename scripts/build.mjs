@@ -56,10 +56,11 @@ export function compactJs(src, transformOpts = null) {
     if (out.length > 0) {
       if (pendingNl) {
         const keepNl =
-          RESTRICTED_KW.has(lastTok) ||
+          (RESTRICTED_KW.has(lastTok) && tok !== '}' && tok !== ';') ||
           tok === '++' || tok === '--' ||
+          (lastTok === '+' && kind === 'str' ? false :
           (!NO_ASI_AFTER.has(lastTok) && !NO_ASI_BEFORE.has(tok) &&
-            !(lastTok === '}' && STMT_KW_AFTER_CLOSE.has(tok)));
+            !(lastTok === '}' && STMT_KW_AFTER_CLOSE.has(tok))));
         if (keepNl) out += '\n';
         else if (needsSpace(lastTok, lastKind, tok, kind)) out += ' ';
       } else if (needsSpace(lastTok, lastKind, tok, kind)) {
@@ -98,7 +99,11 @@ export function compactJs(src, transformOpts = null) {
         let pk = i + 1;
         while (pk < tokens.length && tokens[pk].k === 'nl') pk++;
         const isObjKey = pk < tokens.length && tokens[pk].t === ':' && lastTok !== '?';
-        if (!isObjKey) { emit(lazyMap.get(tk.t), 'p'); continue; }
+        if (!isObjKey) {
+          const ref = lazyMap.get(tk.t);
+          emit(lastTok === 'new' ? `(${ref})` : ref, 'p');
+          continue;
+        }
       }
       if (tk.t === 'const' && lastTok !== '.' && lastTok !== '?.') {
         let pk = i + 1;
@@ -239,9 +244,17 @@ function bundleIife(entryPath, opts = {}) {
     rec.deps = deps;
     rec.body = src;
     rec.exports = exports;
-    rec.id = `__m${order.length.toString(36)}`;
+    rec.id = `$${base62(order.length)}`;
     order.push(rec);
     return rec;
+  }
+
+  function base62(n) {
+    const chars = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    if (n < 62) return chars[n];
+    let s = '';
+    do { s = chars[n % 62] + s; n = Math.floor(n / 62); } while (n > 0);
+    return s;
   }
 
   const entryRec = parseModule(absEntry);
@@ -273,6 +286,9 @@ function bundleIife(entryPath, opts = {}) {
     }
   }
 
+  const protectedModuleNames = new Set(['_L']);
+  for (let i = 0; i < order.length; i++) protectedModuleNames.add(order[i].id);
+
   const chunks = [];
   for (let i = 0; i < order.length; i++) {
     const rec = order[i];
@@ -286,33 +302,51 @@ function bundleIife(entryPath, opts = {}) {
     const resolvedLazy = new Map();
     for (const [localName, info] of rec.lazyMap) {
       const access = info.depRec.eager ? info.depRec.id : `${info.depRec.id}()`;
-      resolvedLazy.set(localName, `(${access}.${info.depRec.exportKeyMap.get(info.expName)})`);
+      resolvedLazy.set(localName, `${access}.${info.depRec.exportKeyMap.get(info.expName)}`);
     }
     const isConstantsFile = path.basename(rec.filePath) === 'constants.js';
     const compact = opts.compact !== false
       ? compactJs(body, { lazyMap: resolvedLazy, foldRole: !isConstantsFile })
       : body.trim();
     if (i === order.length - 1 && rec.exports.length === 0) {
-      const finalBody = opts.compact !== false ? mangleModuleBody(compact) : compact;
-      chunks.push(finalBody);
+      const finalBody = opts.compact !== false ? mangleModuleBody(compact, protectedModuleNames) : compact;
+      chunks.push({ kind: 'entry', text: finalBody });
     } else {
       const activeExports = rec.exports
         .filter((e) => rec.usedExports.has(e.expName))
         .map((e) => `${rec.exportKeyMap.get(e.expName)}:${e.localName}`);
-      const withReturn = `${compact}\nreturn{${activeExports.join(',')}};`;
-      const finalBody = opts.compact !== false ? mangleModuleBody(withReturn) : withReturn;
+      const withReturn = `${compact}${compact.endsWith('}') || compact.endsWith(';') ? '' : '\n'}return{${activeExports.join(',')}};`;
+      const finalBody = opts.compact !== false ? mangleModuleBody(withReturn, protectedModuleNames) : withReturn;
       if (rec.eager) {
-        chunks.push(`const ${rec.id}=(()=>{${finalBody}})();`);
+        chunks.push({ kind: 'decl', text: `${rec.id}=(()=>{${finalBody}})()` });
       } else {
         // Lazy memoized module thunk: uncalled modules stay in V8 PreParser (zero bytecode, zero heap alloc!)
-        const cId = `_c${i.toString(36)}`;
-        chunks.push(`let ${cId};function ${rec.id}(){return ${cId}||=(()=>{${finalBody}})();}`);
+        chunks.push({ kind: 'decl', text: `${rec.id}=_L(()=>{${finalBody}})`, lazy: true });
       }
     }
   }
 
+  const hasLazy = chunks.some((c) => c.lazy);
+  const parts = [];
+  if (hasLazy) parts.push('let _L=(f,c)=>()=>c||=f();');
+  let pendingDecls = [];
+  const flushDecls = () => {
+    if (pendingDecls.length > 0) {
+      parts.push(`let ${pendingDecls.join(',')};`);
+      pendingDecls = [];
+    }
+  };
+  for (const ch of chunks) {
+    if (ch.kind === 'decl') pendingDecls.push(ch.text);
+    else {
+      flushDecls();
+      parts.push(ch.text);
+    }
+  }
+  flushDecls();
+
   const banner = opts.banner ? opts.banner + '\n' : '';
-  const bundled = `${banner}(()=>{'use strict';${chunks.join('\n')}})();\n`;
+  const bundled = `${banner}(()=>{'use strict';${parts.join('')}})();\n`;
   return opts.compact !== false ? manglePrivateProps(bundled) + '\n' : bundled;
 }
 

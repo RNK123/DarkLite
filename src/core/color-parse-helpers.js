@@ -505,21 +505,21 @@ export function labToRgb255(L, a, b) {
   return xyzD50ToRgb255(xr * 0.9642956764295677, yr, zr * 0.8251046025104602);
 }
 
-// Zero-allocation OKLab out-slots for transformRgba hot path
-export let _okL = 0, _okA = 0, _okB = 0;
+// Zero-allocation OKLab out-buffer for transformRgba hot path (const array ref for IIFE bundler compatibility)
+export const _okOut = [0, 0, 0];
 export function rgb255ToOklabInto(r, g, b) {
   const lr = srgb255ToLinear(r), lg = srgb255ToLinear(g), lb = srgb255ToLinear(b);
   const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
   const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
   const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-  _okL = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
-  _okA = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
-  _okB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  _okOut[0] = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+  _okOut[1] = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+  _okOut[2] = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
 }
 
 export function rgb255ToOklab(r, g, b) {
   rgb255ToOklabInto(r, g, b);
-  return [_okL, _okA, _okB];
+  return [_okOut[0], _okOut[1], _okOut[2]];
 }
 export { rgb255ToOklab as rgb255ToOklabLocal };
 

@@ -548,7 +548,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       activeCapUses.push(vn, vr);
       if (onVarUse) onVarUse(vn, vr);
     };
-    let lastAppliedMask = 0;
+    let appliedMasks = 0;
+    const cacheCandidate = { as: false, sv: false, gf: 0, bg: false, nc: false };
     const streamHooks = {
       skipForcedColors: !(opts && opts.forcedColors),
       scopeAttr: opts && opts.scopeAttr,
@@ -587,9 +588,9 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
                 for (let k = 0, ul = u.length; k < ul; k += 2) onVarUse(u[k], u[k + 1]);
               }
               const hm = hit.m;
-              if (hm && !seen._all && hm !== lastAppliedMask) {
+              if (hm && !seen._all && (hm & ~appliedMasks) !== 0) {
                 applySeenMask(seen, hm);
-                lastAppliedMask = hm;
+                appliedMasks |= hm;
               }
               stats.rewrittenRules++;
               if (planActive) recordPlanRule(rawBody, sel);
@@ -612,7 +613,10 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
         const hasBg = (flatRes.dFlags & (DF_BG | DF_BG_IMG | DF_BG_CLIP)) !== 0;
         const hasSvg = (flatRes.dFlags & (DF_STROKE | DF_FILL)) !== 0;
-        const cacheCandidate = { as: false, sv: hasSvg, gf: flatRes.gFlags, bg: hasBg, nc: hasShadowOnly };
+        cacheCandidate.sv = hasSvg;
+        cacheCandidate.gf = flatRes.gFlags;
+        cacheCandidate.bg = hasBg;
+        cacheCandidate.nc = hasShadowOnly;
         const canCacheBody = rawBody !== null &&
           !flatRes.hasVarDef &&
           (flatRes.dFlags & (DF_COLOR_SCHEME | DF_URL | DF_BLEND | DF_MASK)) === 0 &&

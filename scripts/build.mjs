@@ -239,7 +239,7 @@ function bundleIife(entryPath, opts = {}) {
     rec.deps = deps;
     rec.body = src;
     rec.exports = exports;
-    rec.id = `__m${order.length}`;
+    rec.id = `__m${order.length.toString(36)}`;
     order.push(rec);
     return rec;
   }
@@ -305,7 +305,8 @@ function bundleIife(entryPath, opts = {}) {
         chunks.push(`const ${rec.id}=(()=>{${finalBody}})();`);
       } else {
         // Lazy memoized module thunk: uncalled modules stay in V8 PreParser (zero bytecode, zero heap alloc!)
-        chunks.push(`let _c${i};function ${rec.id}(){return _c${i}||(_c${i}=(()=>{${finalBody}})());}`);
+        const cId = `_c${i.toString(36)}`;
+        chunks.push(`let ${cId};function ${rec.id}(){return ${cId}||=(()=>{${finalBody}})();}`);
       }
     }
   }

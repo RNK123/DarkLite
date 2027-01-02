@@ -333,7 +333,18 @@ export const inlineUiIconMethods = {
     // For text-only chrome controls (e.g. plain `<a href="#">link</a>`), inspect ::before/::after
     // pseudo-elements WITHOUT forcing a `getBoundingClientRect()` layout read!
     if (isChromeSelf && el.childElementCount === 0 && el.textContent && el.textContent.trim().length > 0) {
+      const isBareA = el.tagName === 'A' && !el.className && !el.id &&
+        !(el.hasAttribute && (el.hasAttribute('style') || el.hasAttribute('role') || el.hasAttribute('data-dl-pseudo-bar'))) &&
+        !isSelectedTabEl(el);
+      const pTag = isBareA && el.parentElement ? el.parentElement.tagName : '';
+      const isBareBodyA = isBareA && (pTag === 'DIV' || pTag === 'P' || pTag === 'LI' || pTag === 'TD');
+      if (isBareBodyA && surfaceCache && surfaceCache._bareAMiss >= 16) return;
+      const beforeLen = writes ? writes.length : 0;
       this._inspectPseudoBars(el, true, surfaceCache, writes, isSelectedTabEl(el), pseudoBatch);
+      if (isBareBodyA && surfaceCache) {
+        if ((writes ? writes.length : 0) === beforeLen) surfaceCache._bareAMiss = (surfaceCache._bareAMiss || 0) + 1;
+        else surfaceCache._bareAMiss = -1e9;
+      }
       return;
     }
 

@@ -18,6 +18,59 @@ export const inlineScanMethods = {
     if (!root || typeof root.querySelectorAll !== 'function') return;
 
     const smart = !!this.smartIcons;
+    // Fast single-pass direct-element walk for small ShadowRoots (<= 16 elements):
+    // avoids 1x querySelectorAll + redundant scheduleUiIconScan when no UI chrome/media exists!
+    if (root.nodeType === 11 && root.children && typeof root.children.length === 'number') {
+      const stack = [];
+      const top = root.children;
+      for (let i = top.length - 1; i >= 0; i--) stack.push(top[i]);
+      const collected = [];
+      let tooBig = false;
+      while (stack.length > 0) {
+        const el = stack.pop();
+        if (!el || el.nodeType !== 1) continue;
+        collected.push(el);
+        if (collected.length > 16) { tooBig = true; break; }
+        const kids = el.children;
+        if (kids && kids.length > 0) {
+          for (let j = kids.length - 1; j >= 0; j--) stack.push(kids[j]);
+        }
+      }
+      if (!tooBig) {
+        let hasUiTarget = false;
+        for (let i = 0; i < collected.length; i++) {
+          const el = collected[i];
+          const tag = el.tagName;
+          if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'LINK' || tag === 'META' || tag === 'SLOT') continue;
+          if (smart && tag === 'IMG') {
+            hasUiTarget = true;
+            this.checkImage(el);
+            if (el.hasAttribute && el.hasAttribute('style')) this.processElement(el, 'IMG');
+            continue;
+          }
+          const isSvg = tag.charCodeAt(0) >= 97 && el.namespaceURI === 'http://www.w3.org/2000/svg';
+          if (isSvg) {
+            hasUiTarget = true;
+            this.processElement(el, tag);
+          } else {
+            if ((el.hasAttribute && el.hasAttribute('style')) || LEGACY_COLOR_TAGS.has(tag)) {
+              this.processElement(el, tag);
+            }
+            if (!hasUiTarget && (
+              tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SUMMARY' || tag === 'LABEL' ||
+              tag === 'HEADER' || tag === 'NAV' || tag === 'ASIDE' || tag === 'SVG' || tag === 'CANVAS' ||
+              tag === 'I' || tag === 'SPAN' ||
+              (el.hasAttribute && (el.hasAttribute('role') || el.hasAttribute('aria-checked')))
+            )) {
+              hasUiTarget = true;
+            }
+          }
+        }
+        if (hasUiTarget) this.scheduleUiIconScan(root);
+        return;
+      }
+    }
+
     const els = root.querySelectorAll(smart ? INLINE_SELECTOR_WITH_IMG : INLINE_SELECTOR);
     const n = els.length;
     const handleNode = (el) => {

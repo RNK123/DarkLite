@@ -382,11 +382,14 @@ export const inlineControlMethods = {
       // Fast-reject transparent or image-backed controls before calling `_invCtrlFgSig` / `_invCtrlPosSelSig`.
       const isFastTransparent = !bgCss || bgCss === 'rgba(0, 0, 0, 0)' || bgCss === 'transparent';
       if ((bgImg && bgImg !== 'none') || isFastTransparent) {
+        if (isFastTransparent && (!bgImg || bgImg === 'none') && isBarePlainA(el)) bareTransparentA++;
         if (this.invStableClassCache && this.invStableClassCache.size === 0) {
           if (cached || strippedMark) reject();
           else this.invCtrlState.set(el, { sig, sheetGen: curGen, inverted: false, bgCss, bgImg });
           return;
         }
+      } else if (isBarePlainA(el)) {
+        bareTransparentA = -1e9;
       }
       if (posSelSig === undefined) posSelSig = this._invCtrlPosSelSig(el);
       if (fgCss === undefined) fgCss = this._invCtrlFgSig(el, cs);
@@ -534,6 +537,9 @@ export const inlineControlMethods = {
     };
 
     // Pure read-only pass: lazy candidate expansion & zero DOM writes inside this loop
+    let bareTransparentA = 0;
+    const isBarePlainA = (el) => el.tagName === 'A' && !el.className && !el.id &&
+      !(el.hasAttribute && (el.hasAttribute('style') || el.hasAttribute('role') || el.hasAttribute('data-state') || el.hasAttribute('aria-selected') || el.hasAttribute('aria-current') || el.hasAttribute('aria-pressed') || el.hasAttribute('aria-checked')));
     const seen = new Set();
     const visitedWrappers = new Set();
     let idx = 0;
@@ -549,6 +555,7 @@ export const inlineControlMethods = {
       idx++;
       if (!el.isConnected || INV_CTRL_EXCLUDED_TAGS.has(el.tagName)) return;
       const alreadyMarked = el.getAttribute('data-dl-inv-ctrl') === '1';
+      if (!alreadyMarked && bareTransparentA >= 16 && isBarePlainA(el)) return;
       const sig = this._invCtrlSig(el);
       const cached = this.invCtrlState.get(el);
       if (cached && cached.sig === sig && cached.sheetGen === curGen) {

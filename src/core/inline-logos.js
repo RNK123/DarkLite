@@ -465,10 +465,18 @@ export const inlineLogoMethods = {
     const isSvgImg = /\.svg(?:[?#]|$)/i.test(resolvedSrc);
     const nw = img.naturalWidth;
     const nh = img.naturalHeight;
+    const inUiChrome = !!(img.closest && img.closest('button,a,header,nav'));
+    // Fast-reject large non-logo raster photos BEFORE calling getBoundingClientRect() or canvas!
+    if (!isSvgImg && !inUiChrome && nw >= 256 && nh >= 160) {
+      const hint = resolvedSrc + ' ' + (img.alt || '') + ' ' + (typeof img.className === 'string' ? img.className : '');
+      if (!/logo|wordmark|brand|icon|math|tex|formula/i.test(hint)) {
+        this.probedImgs.add(img);
+        return;
+      }
+    }
     const rect = (!img.width && !img.height && img.getBoundingClientRect) ? img.getBoundingClientRect() : null;
     const layoutW = img.width || (rect && rect.width > 0 ? rect.width : 0);
     const layoutH = img.height || (rect && rect.height > 0 ? rect.height : 0);
-    const inUiChrome = !!(img.closest && img.closest('button,a,header,nav'));
     // Unlaid-out / display:none responsive logo (e.g. desktop SVG logo before header CSS finishes):
     // don't permanently blacklist it by falling back to oversized Figma naturalWidth (e.g. 456x96)!
     if (isSvgImg && inUiChrome && layoutW === 0 && layoutH === 0 && (nw > MAX_LOGO_W || nh > MAX_LOGO_H || nw * nh > MAX_LOGO_AREA)) {

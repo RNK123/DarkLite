@@ -7,6 +7,8 @@ import { analyzeMonochromeSvgText } from '../../src/core/inline-logo-svg-analysi
 import { inlineSvgMethods } from '../../src/core/inline-svg.js';
 import { iframeMethods } from '../../src/core/engine-iframes.js';
 import { inlineUiIconMethods } from '../../src/core/inline-ui-icons.js';
+import { inlineScanMethods } from '../../src/core/inline-engine-scan.js';
+import { inlineLogoMethods } from '../../src/core/inline-logos.js';
 import { attachEngineMixins } from '../../src/core/engine-mixins.js';
 
 test('getHeadStyleLinks caches querySelectorAll within a single microtask tick', async () => {
@@ -140,4 +142,55 @@ test('attachEngineMixins installs non-recursive forwarding stubs', () => {
   assert.equal(typeof Dummy.prototype._ensureShadowMixin, 'function');
   assert.equal(typeof Dummy.prototype._teardownDynamic, 'function');
   assert.equal(typeof Dummy.prototype._makeSheet, 'function');
+});
+
+test('scanRoot single-pass small ShadowRoot walk avoids QSA and skips UI scan when no UI targets exist', () => {
+  let qsaCalls = 0;
+  let uiScanCalls = 0;
+  const processed = [];
+  const div = { nodeType: 1, tagName: 'DIV', children: [], hasAttribute: (a) => a === 'style' };
+  const sr = { nodeType: 11, children: [div], querySelectorAll() { qsaCalls++; return []; } };
+  const ctx = {
+    ...inlineScanMethods,
+    smartIcons: true,
+    processElement(el) { processed.push(el); },
+    scheduleUiIconScan() { uiScanCalls++; },
+  };
+  ctx.scanRoot(sr);
+  assert.equal(qsaCalls, 0);
+  assert.equal(processed.length, 1);
+  assert.equal(uiScanCalls, 0);
+
+  const btn = { nodeType: 1, tagName: 'BUTTON', children: [], hasAttribute: () => false };
+  const sr2 = { nodeType: 11, children: [btn], querySelectorAll() { qsaCalls++; return []; } };
+  ctx.scanRoot(sr2);
+  assert.equal(qsaCalls, 0);
+  assert.equal(uiScanCalls, 1);
+});
+
+test('_probeLogoNow fast-rejects large non-logo raster photos before getBoundingClientRect', () => {
+  let rectCalls = 0;
+  const img = {
+    isConnected: true,
+    complete: true,
+    naturalWidth: 640,
+    naturalHeight: 220,
+    width: 0,
+    height: 0,
+    currentSrc: 'https://example.com/sample-photo.png',
+    alt: 'Sunset landscape',
+    className: 'hero-img',
+    closest: () => null,
+    getAttribute: () => null,
+    getBoundingClientRect() { rectCalls++; return { width: 640, height: 220 }; },
+  };
+  const ctx = {
+    ...inlineLogoMethods,
+    smartIcons: true,
+    transformer: {},
+    probedImgs: new WeakSet(),
+  };
+  ctx._probeLogoNow(img);
+  assert.equal(rectCalls, 0);
+  assert.equal(ctx.probedImgs.has(img), true);
 });

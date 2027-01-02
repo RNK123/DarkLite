@@ -2,7 +2,7 @@
 // Lazy-loaded on demand when compiling >= 4 KB inline <style> sheets, cross-origin <link> CSS,
 // or lossy CSSOM pending-substitution shorthands (small pages skip parsing/compiling this module!).
 
-import { ROLE, isShadowVar, PROP_ROLE } from './constants.js';
+import { ROLE, isShadowVar } from './constants.js';
 import { parseColor, splitWhitespaceTopLevel } from './color-parse.js';
 import {
   scanCssText,
@@ -33,14 +33,11 @@ import {
   classifyColorSwatchSelector,
   flushBorderSides,
   applySeenMask,
-  SVG_TEXT_HALO_SEL_RE,
-  SVG_BG_FILL_SEL_RE,
   G_ZERO,
   G_SMALL_W,
   G_SMALL_H,
   isThinBarGeometry,
   combineNestedSelector,
-  isLightNeutral,
   isLightOnlyColorScheme,
   isPureWhiteBg,
   rewriteTriangleBorderVal,
@@ -54,9 +51,10 @@ import {
   isNonCardShadowSelector,
   doesBorderMatchBg,
 } from './sheet-decl.js';
-import { extractBgImageValue, resolveCssUrls } from './sheet-url.js';
 import { stripPrintFromMedia, TEXT_GRADIENT_SEL_RE, collectBorderedTokens, matchesBorderedToken } from './sheet-decl-helpers.js';
 import { createRuleCoalescer } from './sheet-coalesce.js';
+import { computeSvgRuleFlags, preserveOrResolveBgImage, canReuseCachedBody } from './sheet-rule-core.js';
+import { computeBodySeenMask, emitKeyframesList, resolveImportsList } from './sheet-text-helpers.js';
 
 const _textRoleCtx = { swatchKind: 0, isTextClip: false, isMaskIconRule: false, isThinBarRule: false, isSmallIconBox: false, isPartialIconBorder: false, hasLightSvgStrokeHalo: false, isSvgBgFillSel: false, gFlags: 0, isCssText: true };
 const _textBorderScratch = [null, null, null, null];
@@ -67,23 +65,6 @@ const BORDER_TRANSP_RE = /\btransparent\b/i;
 const ONLY_NONE_RE = /^\s*none\s*$/i;
 const ONLY_NONE_ZERO_RE = /^\s*(?:none|0(?:px)?)\s*$/i;
 const WORD_NONE_RE = /\bnone\b/i;
-
-function computeBodySeenMask(body, dFlags) {
-  let m = 0;
-  if (dFlags & DF_BG) m |= 1;
-  if (dFlags & (DF_BORDER_SIDE | DF_BORDER_FULL | DF_BORDER_COLOR)) m |= 8;
-  if (dFlags & DF_SHADOW) m |= 4;
-  if (dFlags & DF_FILL) m |= 32;
-  if (dFlags & DF_STROKE) m |= 64;
-  if (body.indexOf('background') !== -1) {
-    if (body.indexOf('background-image:') !== -1 || body.indexOf('background:') !== -1) m |= 2;
-    if (body.indexOf('background-image:none') !== -1) m |= 256;
-  }
-  if (body.indexOf('text-shadow:') !== -1) m |= 16;
-  if (body.indexOf('border-image') !== -1) m |= 512;
-  if (!(m & 8) && body.indexOf('outline') !== -1) m |= 8;
-  return m;
-}
 
 
 /**
@@ -197,15 +178,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         }
         let decl = rewriteDeclaration(prop, d[1], d[2], transformer, varUseCb, declOpts, 0, seen);
         if (prop === 'background-image' || prop === 'background') {
-          if (seen && seen.bgImgNone && (!decl || (decl.indexOf('background-image:') === -1 && decl.indexOf('background:') === -1))) {
-            const preserved = extractBgImageValue(prop, d[1], baseHref);
-            if (preserved) {
-              seen.bgImg = true;
-              decl = (decl || '') + `background-image:${preserved}${d[2] ? '!important' : ''};`;
-            }
-          } else if (decl && baseHref && (decl.indexOf('url(') !== -1 || decl.indexOf('URL(') !== -1)) {
-            decl = resolveCssUrls(decl, baseHref);
-          }
+          decl = preserveOrResolveBgImage(decl, prop, d[1], d[2], seen, baseHref, true);
         }
         if (decl) {
           if (prop === 'background' && decl.startsWith('background:')) {
@@ -282,13 +255,8 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     const isThinBarRule = isThinBarGeometry(gFlags, fullSel);
     const elevateWhite = !isTextClip && !isMaskIconRule && !isThinBarRule && hasShadow && !!transformer.elevatedCss;
     const hasSvgPaint = !!rawStrokeVal || !!rawFillVal;
-    const isSvgTextHaloRule = hasSvgPaint && (
-      hasPaintOrderStroke ||
-      SVG_TEXT_HALO_SEL_RE.test(fullSel) ||
-      (!!rawStrokeVal && !!rawFillVal && isLightNeutral(rawStrokeVal, 0.85, 24) && isLightNeutral(rawFillVal, 0.85, 24))
-    );
-    const hasLightSvgStrokeHalo = isSvgTextHaloRule && !!rawStrokeVal && isLightNeutral(rawStrokeVal, 0.65, 36);
-    const isSvgBgFillSel = !!rawFillVal && SVG_BG_FILL_SEL_RE.test(fullSel);
+    computeSvgRuleFlags(fullSel, hasPaintOrderStroke, rawStrokeVal, rawFillVal, _textRoleCtx);
+    const { hasLightSvgStrokeHalo, isSvgBgFillSel } = _textRoleCtx;
     const isTriangleRule =
       (isZeroBox && solidBorderSides >= 1 && transpBorderSides >= 1) ||
       (solidBorderSides === 1 && transpBorderSides >= 2 && hasThickOrMissingBorderWidth(solidBorderVal));
@@ -397,15 +365,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
           : opts;
       let decl = rewriteDeclaration(prop, val, imp, transformer, varUseCb, declOpts, roleOverride, seen);
       if (prop === 'background-image' || prop === 'background') {
-        if (seen && seen.bgImgNone && (!decl || (decl.indexOf('background-image:') === -1 && decl.indexOf('background:') === -1))) {
-          const preserved = extractBgImageValue(prop, val, baseHref);
-          if (preserved) {
-            seen.bgImg = true;
-            decl = (decl || '') + `background-image:${preserved}${imp ? '!important' : ''};`;
-          }
-        } else if (decl && baseHref && (decl.indexOf('url(') !== -1 || decl.indexOf('URL(') !== -1)) {
-          decl = resolveCssUrls(decl, baseHref);
-        }
+        decl = preserveOrResolveBgImage(decl, prop, val, imp, seen, baseHref, true);
       }
       if (!decl) continue;
       if (prop === 'background' && decl.startsWith('background:')) {
@@ -482,7 +442,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       }
       if (node.t === 'k') {
         coalescer.flush();
-        const kfCss = emitKeyframesList(node.h, node.c);
+        const kfCss = emitKeyframesList(node.h, node.c, transformer, onVarUse, opts, seen, stats);
         if (kfCss) parts.push(kfCss);
         i++;
         continue;
@@ -518,78 +478,6 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     }
     coalescer.flush();
     return parts.join('');
-  }
-
-  function emitKeyframesList(header, frames) {
-    let anyChanged = false;
-    const frameParts = [];
-    for (let f = 0; f < frames.length; f++) {
-      const fr = frames[f];
-      let fBody = '';
-      for (let k = 0; k < fr.d.length; k++) {
-        const [prop, val, imp] = fr.d[k];
-        if (PROP_ROLE.has(prop) || prop === 'text-emphasis') {
-          const rew = rewriteDeclaration(prop, val, imp, transformer, onVarUse, opts, 0, seen);
-          if (rew) {
-            anyChanged = true;
-            if (!rew.startsWith(prop + ':')) fBody += `${prop}:${val}${imp ? '!important' : ''};`;
-            fBody += rew;
-            continue;
-          }
-        }
-        fBody += `${prop}:${val}${imp ? '!important' : ''};`;
-      }
-      frameParts.push(`${fr.s}{${fBody}}`);
-    }
-    if (!anyChanged) return '';
-    stats.totalRules++;
-    stats.rewrittenRules++;
-    return `${header}{${frameParts.join('')}}`;
-  }
-
-  function resolveImports(rawImports) {
-    const crossOriginImports = [];
-    for (let i = 0; i < rawImports.length; i++) {
-      const imp = rawImports[i];
-      let rest = (imp.media || '').trim();
-      const wrappers = [];
-      let matchedCond = true;
-      while (matchedCond && rest) {
-        matchedCond = false;
-        const lm = rest.match(/^layer(?:\(\s*([^)]*)\s*\))?(?:\s+|$)/i);
-        if (lm) {
-          const ln = lm[1] ? lm[1].trim() : '';
-          wrappers.push(ln ? `@layer ${ln}` : '@layer');
-          rest = rest.slice(lm[0].length).trim();
-          matchedCond = true;
-          continue;
-        }
-        const sm = rest.match(/^supports\(\s*/i);
-        if (sm) {
-          const prevLen = rest.length;
-          let depth = 1, si = sm[0].length;
-          while (si < rest.length && depth > 0) {
-            const sc = rest.charCodeAt(si);
-            if (sc === 40) depth++;
-            else if (sc === 41) depth--;
-            si++;
-          }
-          const sup = rest.slice(sm[0].length, si - 1).trim();
-          if (sup) wrappers.push(`@supports (${sup})`);
-          rest = rest.slice(si).trim();
-          if (rest.length < prevLen) matchedCond = true;
-        }
-      }
-      if (rest) {
-        const cleanM = stripPrintFromMedia(rest);
-        if (cleanM === null || isPrefersDarkMedia(cleanM)) continue;
-        if (cleanM && !/^\s*all\s*$/i.test(cleanM)) wrappers.push(`@media ${cleanM}`);
-      }
-      let abs = imp.url;
-      try { abs = new URL(imp.url, baseHref || undefined).href; } catch {}
-      crossOriginImports.push({ url: abs, wrappers });
-    }
-    return crossOriginImports;
   }
 
   // Fast-path: re-emit a large flat stylesheet from its compact deduplicated retheme plan
@@ -660,6 +548,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       activeCapUses.push(vn, vr);
       if (onVarUse) onVarUse(vn, vr);
     };
+    let lastAppliedMask = 0;
     const streamHooks = {
       skipForcedColors: !(opts && opts.forcedColors),
       scopeAttr: opts && opts.scopeAttr,
@@ -672,7 +561,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       },
       emitKeyframes(header, frames) {
         planActive = false;
-        return emitKeyframesList(header, frames);
+        return emitKeyframesList(header, frames, transformer, onVarUse, opts, seen, stats);
       },
       emitFlatRule(css, selStart, selEnd, noCmInSel, bodyStart, bodyEnd, wrappers) {
         if (planActive && wrappers && wrappers.length > 0) planActive = false;
@@ -691,22 +580,22 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
             if (noCmInSel) while (se > selStart && css.charCodeAt(se - 1) <= 32) se--;
             const sel = noCmInSel ? css.slice(selStart, se) : stripInlineComments(css.slice(selStart, selEnd)).trim();
             if (!sel) return '';
-            if ((!hit.as || seen._all) &&
-                (!hit.sv || (!SVG_TEXT_HALO_SEL_RE.test(sel) && !SVG_BG_FILL_SEL_RE.test(sel))) &&
-                (!hit.gf || !isThinBarGeometry(hit.gf, sel)) &&
-                (!hit.bg || sel.length < 6 || ((!((sel.length >= 12 && sel.indexOf('-') !== -1) && TEXT_GRADIENT_SEL_RE.test(sel))) && !COLOR_SWATCH_HINT_RE.test(sel)))) {
-              if (!hit.nc || (!isNonCardShadowSelector(sel) && (!borderedTokens.size || !matchesBorderedToken(sel, borderedTokens)))) {
-                stats.totalRules++;
-                if (hit.u && onVarUse) {
-                  for (let k = 0; k < hit.u.length; k += 2) onVarUse(hit.u[k], hit.u[k + 1]);
-                }
-                if (hit.m && !seen._all) applySeenMask(seen, hit.m);
-                stats.rewrittenRules++;
-                recordPlanRule(rawBody, sel);
-                streamHooks._sel = sel;
-                streamHooks._body = hit.b;
-                return '';
+            if ((!hit.as && !hit.sv && !hit.gf && !hit.bg && !hit.nc) || canReuseCachedBody(hit, sel, seen, borderedTokens)) {
+              stats.totalRules++;
+              const u = hit.u;
+              if (u && onVarUse) {
+                for (let k = 0, ul = u.length; k < ul; k += 2) onVarUse(u[k], u[k + 1]);
               }
+              const hm = hit.m;
+              if (hm && !seen._all && hm !== lastAppliedMask) {
+                applySeenMask(seen, hm);
+                lastAppliedMask = hm;
+              }
+              stats.rewrittenRules++;
+              if (planActive) recordPlanRule(rawBody, sel);
+              streamHooks._sel = sel;
+              streamHooks._body = hit.b;
+              return '';
             }
           }
         }
@@ -722,13 +611,12 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
         if (!sel) return '';
         const hasShadowOnly = (flatRes.dFlags & DF_SHADOW) !== 0;
         const hasBg = (flatRes.dFlags & (DF_BG | DF_BG_IMG | DF_BG_CLIP)) !== 0;
+        const hasSvg = (flatRes.dFlags & (DF_STROKE | DF_FILL)) !== 0;
+        const cacheCandidate = { as: false, sv: hasSvg, gf: flatRes.gFlags, bg: hasBg, nc: hasShadowOnly };
         const canCacheBody = rawBody !== null &&
           !flatRes.hasVarDef &&
-          (flatRes.gFlags === 0 || !isThinBarGeometry(flatRes.gFlags, sel)) &&
           (flatRes.dFlags & (DF_COLOR_SCHEME | DF_URL | DF_BLEND | DF_MASK)) === 0 &&
-          ((flatRes.dFlags & (DF_STROKE | DF_FILL)) === 0 || (!SVG_TEXT_HALO_SEL_RE.test(sel) && !SVG_BG_FILL_SEL_RE.test(sel))) &&
-          (!hasBg || sel.length < 6 || ((!((sel.length >= 12 && sel.indexOf('-') !== -1) && TEXT_GRADIENT_SEL_RE.test(sel))) && !COLOR_SWATCH_HINT_RE.test(sel))) &&
-          (!hasShadowOnly || (!isNonCardShadowSelector(sel) && (!borderedTokens.size || !matchesBorderedToken(sel, borderedTokens))));
+          canReuseCachedBody(cacheCandidate, sel, seen, borderedTokens);
         let body;
         if (canCacheBody) {
           if (sharedBodyCache.size >= 8192) {
@@ -803,7 +691,7 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
       scanned: null,
       flatPlan,
       layerStatements: streamRes.layerStatements,
-      crossOriginImports: resolveImports(streamRes.imports),
+      crossOriginImports: resolveImportsList(streamRes.imports, baseHref),
       stats,
     };
   }
@@ -814,5 +702,5 @@ export function compileCssText(cssText, sheetId, transformer, varGraph, opts = n
     css = scanned.layerStatements.join('\n') + (css ? '\n' + css : '');
   }
 
-  return { css, scanned, layerStatements: scanned.layerStatements, crossOriginImports: resolveImports(scanned.imports), stats };
+  return { css, scanned, layerStatements: scanned.layerStatements, crossOriginImports: resolveImportsList(scanned.imports, baseHref), stats };
 }

@@ -3,6 +3,7 @@
 // Pure helpers live in ./color-parse-helpers.js (re-exported below).
 
 import {
+  IN_RE,
   WS_RE,
   clamp,
   srgb255ToLinear,
@@ -136,7 +137,7 @@ function interpHue(h1, h2, k2, mode) {
 
 function parseColorMix(body) {
   const args = splitTopLevel(body, ',');
-  if (args.length !== 3 || !/^\s*in\s+/i.test(args[0])) return null;
+  if (args.length !== 3 || !IN_RE.test(args[0])) return null;
   const p1 = parseColorMixPart(args[1]);
   const p2 = parseColorMixPart(args[2]);
   if (!p1 || !p2) return null;
@@ -246,8 +247,13 @@ export function parseColor(input) {
     const named = getNamedColors();
     let packed = named.get(s);
     if (packed === undefined) {
+      let hasUpper = false;
+      for (let i = 0; i < len; i++) {
+        const cc = s.charCodeAt(i);
+        if (cc >= 65 && cc <= 90) { hasUpper = true; break; }
+      }
+      if (!hasUpper) return null;
       const lower = s.toLowerCase();
-      if (lower === s) return null;
       if (lower === 'transparent') return TUPLE_TRANSPARENT;
       packed = named.get(lower);
       if (packed === undefined) return null;

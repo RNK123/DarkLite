@@ -184,13 +184,24 @@ export function buildBasePaletteVarsCss(transformer) {
  * earliest named layer so author `@layer` utilities and components always win over fallback defaults.
  * Pass `{ usePaletteVars: true }` as `opts` to reference `:root` `--_dl-*` vars emitted in `varSheet`.
  */
+const _baseCssCache = new Map();
+const BASE_CSS_CACHE_MAX = 32;
+
 export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = '', includeOverlay = true, isSubframe = false, baseLayerName = '', opts = null) {
-  const resolvedPalette = resolvePalette(transformer);
   const useVars = !!(opts && opts.usePaletteVars);
-  const { bg, text, surface, elevated, border, link, visited, muted, placeholder, markBg, selBg } =
-    useVars ? VAR_PALETTE : resolvedPalette;
   const dim = Math.max(50, Math.min(100, Number(theme.imageDim ?? 100)));
   const layerName = baseLayerName && SAFE_LAYER_NAME_RE.test(baseLayerName) ? baseLayerName : '';
+  const smartIcons = !!theme.smartIcons;
+  const cacheKey = transformer && transformer.hash
+    ? `${transformer.hash}|${useVars ? 1 : 0}|${dim}|${includeOverlay ? 1 : 0}|${isSubframe ? 1 : 0}|${smartIcons ? 1 : 0}|${layerName}|${siteFixCss.length}:${siteFixCss}|${customCss.length}:${customCss}`
+    : '';
+  if (cacheKey) {
+    const hit = _baseCssCache.get(cacheKey);
+    if (hit !== undefined) return hit;
+  }
+  const resolvedPalette = resolvePalette(transformer);
+  const { bg, text, surface, elevated, border, link, visited, muted, placeholder, markBg, selBg } =
+    useVars ? VAR_PALETTE : resolvedPalette;
 
   const rootDecls = isSubframe
     ? `color:${text};`
@@ -247,6 +258,13 @@ export function buildBaseCss(transformer, theme, siteFixCss = '', customCss = ''
   if (siteFixCss) css += '\n' + siteFixCss;
   if (customCss) css += '\n' + customCss;
 
+  if (cacheKey) {
+    if (_baseCssCache.size >= BASE_CSS_CACHE_MAX) {
+      const oldest = _baseCssCache.keys().next().value;
+      _baseCssCache.delete(oldest);
+    }
+    _baseCssCache.set(cacheKey, css);
+  }
   return css;
 }
 
